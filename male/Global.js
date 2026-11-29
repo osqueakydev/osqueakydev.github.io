@@ -38,6 +38,16 @@ class worldError extends Error {
 class tileMatrixError extends Error {
     constructor(msg) { super(msg); this.name = "TileMatrix"; }
 }
+// Thrown by MALOnline (male/onlineServices.js). `code` says what went wrong
+// ('not_signed_in', 'no_permission', 'network', ...); `cause` is the original error.
+class onlineError extends Error {
+    constructor(msg, code = 'server', cause) {
+        super(msg);
+        this.name = "MALE|Online";
+        this.code = code;
+        if (cause !== undefined) this.cause = cause;
+    }
+}
 
 // ============================================
 // UTILITY FUNCTIONS
@@ -307,6 +317,7 @@ class World {
     static get gyroKeyboard() { return World.active ? World.active.gyroKeyboard : undefined; }
     static get debugMode()    { return World.active ? World.active.debugMode    : false; }
     static get language()     { return World.active ? World.active.language     : 'english'; }
+    static get online()       { return World.active ? World.active.online       : null; }
 
     // ---------- Language helpers (static, no instance needed) ----------
 
@@ -531,6 +542,9 @@ class World {
                 terminalVelocity: 2000,
             },
             input: { device: 'keyboard', style: 'gyro' },
+            // Online services (male/onlineServices.js): what world.connectOnline() uses
+            // when its options leave something out (url, key, game, storageKey, ...).
+            online: typeof MALOnline !== 'undefined' ? MALOnline.defaults() : {},
             // Language. Names are lowercase English names ('english', 'spanish', ...);
             // codes like 'es' or 'pt-BR' are accepted anywhere and turned into names.
             //   user:   the player's languages, most preferred first (from the browser;
@@ -763,6 +777,8 @@ class World {
                 if (this.controller && this.controller.connected) {
                     this.controller.update();
                 }
+                // Online events (signedIn, profile, ...) and play time, before game logic.
+                if (typeof MALOnline !== 'undefined') MALOnline.tick(this, this._tickDeltaSeconds);
                 if (typeof Scene !== 'undefined' && Scene.tick) {
                     Scene.tick(this._tickDeltaSeconds);
                 }
@@ -993,7 +1009,26 @@ class World {
         if (World.active === this) {
             World.active = (World._instances && World._instances[0]) ? World._instances[0] : null;
         }
+        if (typeof MALOnline !== 'undefined') MALOnline.worldStopped(this);
         return this;
+    }
+
+    // ==================== ONLINE SERVICES ====================
+
+    /**
+     * Connects this world to Supabase through MALOnline (male/onlineServices.js):
+     *   world.connectOnline({ url, key, game: 'world_of_theaya' })
+     * Options it leaves out come from world.defaults.online. Returns the MALOnline
+     * client, which is world.online from then on. Its events run on this world's ticks.
+     */
+    connectOnline(options = {}) {
+        if (typeof MALOnline === 'undefined') throw new worldError('male/onlineServices.js is not loaded');
+        return MALOnline.connect(Object.assign({}, this.defaults.online, options, { world: this }));
+    }
+
+    /** The MALOnline client of this world (connectOnline / MALOnline.connect), or null. */
+    get online() {
+        return typeof MALOnline !== 'undefined' ? MALOnline.of(this) : null;
     }
 
     /** Makes this the active world (used by the static proxies). */

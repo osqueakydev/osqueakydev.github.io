@@ -5652,6 +5652,326 @@ class uiTextBox extends UI {
     }
 }
 
+// ============================================
+// UI DROP DOWN
+// ============================================
+// A button that shows the picked option and, when clicked, opens a list of options under it:
+//
+//   new dropDown(x, y, width, height, options, ...scenes)
+//   x, y      center of the closed button, in canvas pixels (like every UI object)
+//   options   an array of options (or an options object, see below). An option is a string
+//             (its own value and label) or { value, label, enabled }.
+//
+//   const lang = new dropDown(200, 80, 220, 32, [{ value:'en', label:'English' }, { value:'nl', label:'Nederlands' }], "menu");
+//   lang.value = 'en';                                  // set from code (no events)
+//   lang.on("change", e => setLanguage(e.value));       // the player picked another option
+//
+// Mouse (autoMouse true, the default): click the button to open / close the list, click an option
+// to pick it, click anywhere else to close it; the mouse wheel scrolls a list longer than maxVisible.
+// A game with its own click handling sets autoMouse = false and drives it with toggle(),
+// openList(), close(), select(i) and hitTest(point) (optionRect(i) gives each row's rectangle).
+//
+// Drawing: in a scene it is drawn by Scene.render like any UI object. A game that draws its HUD by
+// hand calls dd.render() itself (dd.place(left, top, w, h) moves it by its top-left corner), or
+// renderButton() and renderList() separately so the open list can be drawn on top of what comes
+// after the button. inPlace = true draws in the current p5 transform (inside the game's own
+// translate / scroll) instead of screen space. A drop down that hasn't been drawn for a moment
+// counts as hidden: its list closes and it ignores the mouse. Rotation isn't supported.
+//
+// The list opens downward, or upward when there's no room below (direction 'down' / 'up' / 'auto').
+//
+// Fields: options, value, selectedIndex, selected (the option object), isOpen (read only),
+//         placeholder (shown with nothing picked), maxVisible, direction, autoMouse, inPlace, enabled,
+//         format.text { font, size, style, color }, format.padding, format.radius, format.rowHeight (0 = height),
+//         format.colors { base, hover, open, disabled, outline, outlineOpen, list, listOutline,
+//                         optionHover, optionSelected, textDisabled, arrow, placeholder }
+// Methods: openList(), close(), toggle(), select(index, source), selectValue(value, source), indexOf(value),
+//          place(left, top, w, h), listRect(), optionRect(index), visibleRange(), scrollBy(rows), hitTest(p)
+// Events:  change { value, index, option, previous, source }, open, close
+// Static:  dropDown.opened (the drop down whose list is open, or null; one at a time)
+//
+// Options (instead of the array): { options, value, placeholder, maxVisible, direction, autoMouse,
+// inPlace, format: {...}, onChange: fn, ... } - nested objects are merged into the defaults.
+class dropDown extends UI {
+    static instances = [];
+    static opened = null;
+    static _drawSeq = 0;
+    static _bound = false;
+    static HIDDEN_AFTER = 250;  // ms without being drawn = hidden
+
+    constructor(x, y, w, h, options = [], ...scenes){
+        super(x, y, w, h, ...scenes);
+        this.cursorType = "pointer";
+        this._options = [];
+        this._index = -1;
+        this.placeholder = "";
+        this.maxVisible = 8;
+        this.direction = "auto";
+        this.autoMouse = true;
+        this.inPlace = false;
+        this._scroll = 0;            // first option row shown (long lists)
+        this._drawnAt = -Infinity;
+        this._seq = 0;
+        this._up = false;            // the list opened upward
+        this.format.text = { font: 'sans-serif', size: 13, style: null, color: '#f0f0f0' };
+        this.format.colors = {
+            base: '#3d7347', hover: '#4f8f5a', open: '#4f8f5a', disabled: '#3a3d44',
+            outline: null, outlineOpen: '#ffd75e',
+            list: '#1b2029', listOutline: 'rgba(255,255,255,0.3)',
+            optionHover: 'rgba(255,255,255,0.12)', optionSelected: '#3d7347',
+            textDisabled: '#8c8c8c', arrow: '#ffffff', placeholder: 'rgba(255,255,255,0.55)',
+        };
+        this.format.padding = 10;
+        this.format.radius = 6;
+        this.format.rowHeight = 0;
+        if (Array.isArray(options)) this.options = options;
+        else {
+            const o = Object.assign({}, options), v = o.value;
+            delete o.value;
+            if (o.options) { this.options = o.options; delete o.options; }
+            this._applyOptions(o);
+            if (v !== undefined) this.value = v;
+        }
+        dropDown.instances.push(this);
+        dropDown._bindMouse();
+    }
+
+    // ---------- options + value ----------
+
+    get options() { return this._options; }
+    set options(list) {
+        const was = this.value;
+        this._options = (list || []).map((o) => (o && typeof o === "object")
+            ? { value: o.value, label: o.label != null ? String(o.label) : String(o.value), enabled: o.enabled !== false }
+            : { value: o, label: String(o), enabled: true });
+        this._index = this.indexOf(was);
+        this._scroll = 0;
+    }
+    get selectedIndex() { return this._index; }
+    set selectedIndex(i) { this._index = Number.isInteger(i) && i >= 0 && i < this._options.length ? i : -1; }
+    get selected() { return this._options[this._index] || null; }
+    get value() { const o = this.selected; return o ? o.value : null; }
+    set value(v) { this._index = this.indexOf(v); }
+    indexOf(value) { return this._options.findIndex((o) => o.value === value); }
+    get isOpen() { return dropDown.opened === this; }
+    /** Shown on screen right now (drawn within the last HIDDEN_AFTER ms, active, visible)? */
+    get shown() {
+        return !this.deleted && this.active && this.rendering.visible && performance.now() - this._drawnAt < dropDown.HIDDEN_AFTER;
+    }
+
+    /** Pick option i (an event only when it changed). Returns true when it changed. */
+    select(i, source = "script") {
+        const o = this._options[i];
+        if (!o || !o.enabled || i === this._index) return false;
+        const previous = this.value;
+        this._index = i;
+        this.emit("change", { value: o.value, index: i, option: o, previous, source });
+        return true;
+    }
+    selectValue(value, source = "script") { return this.select(this.indexOf(value), source); }
+
+    // ---------- open / close ----------
+
+    openList() {
+        if (!this.enabled || this.deleted || this.isOpen || !this._options.length) return false;
+        if (dropDown.opened) dropDown.opened.close();
+        dropDown.opened = this;
+        // start scrolled so the picked option shows
+        const n = this._visibleCount();
+        this._scroll = Math.max(0, Math.min(this._options.length - n, this._index - Math.floor(n / 2)));
+        this._up = this._opensUp();
+        this.emit("open");
+        return true;
+    }
+    close() {
+        if (!this.isOpen) return false;
+        dropDown.opened = null;
+        this.emit("close");
+        return true;
+    }
+    toggle() { return this.isOpen ? this.close() : this.openList(); }
+
+    /** Move / resize by the top-left corner (handy for HUDs laid out from the corner). */
+    place(left, top, w = this.width, h = this.height) {
+        this.width = w; this.height = h;
+        this.x = left + w / 2; this.y = top + h / 2;
+        return this;
+    }
+
+    // ---------- layout ----------
+
+    _rowH() { return this.format.rowHeight > 0 ? this.format.rowHeight : this.height; }
+    _visibleCount() { return Math.max(1, Math.min(this._options.length, this.maxVisible > 0 ? this.maxVisible : this._options.length)); }
+    _opensUp() {
+        if (this.direction === "up") return true;
+        if (this.direction !== "auto" || typeof height !== "number") return false;
+        const listH = this._visibleCount() * this._rowH() + 4, top = this.y - this.height / 2, bottom = top + this.height;
+        return bottom + listH > height && top - listH >= 0;
+    }
+    /** [first, end) of the option rows shown. */
+    visibleRange() {
+        const n = this._visibleCount();
+        this._scroll = Math.max(0, Math.min(this._options.length - n, this._scroll));
+        return [this._scroll, this._scroll + n];
+    }
+    scrollBy(rows) { this._scroll += Math.round(rows); this.visibleRange(); }
+    /** The open list's rectangle { x, y, w, h } (top-left), in the drop down's own space. */
+    listRect() {
+        const h = this._visibleCount() * this._rowH() + 4, left = this.x - this.width / 2, top = this.y - this.height / 2;
+        return { x: left, y: this._up ? top - h - 2 : top + this.height + 2, w: this.width, h };
+    }
+    /** Option i's row { x, y, w, h } in the open list, or null when it's scrolled out of view. */
+    optionRect(i) {
+        const [a, b] = this.visibleRange();
+        if (i < a || i >= b) return null;
+        const L = this.listRect(), rh = this._rowH();
+        return { x: L.x + 2, y: L.y + 2 + (i - a) * rh, w: L.w - 4, h: rh };
+    }
+    /** What a point is on: { part: 'button' } | { part: 'option', index } | { part: 'list' } (its edge) | null. */
+    hitTest(p) {
+        if (!p) return null;
+        if (UI.contains(this, p)) return { part: "button" };
+        if (!this.isOpen) return null;
+        const L = this.listRect(), inside = (r) => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
+        if (!inside(L)) return null;
+        const [a, b] = this.visibleRange();
+        for (let i = a; i < b; i++) if (inside(this.optionRect(i))) return { part: "option", index: i };
+        return { part: "list" };
+    }
+
+    // ---------- mouse ----------
+
+    /** One set of window listeners for every drop down with autoMouse (in a scene or drawn by hand). */
+    static _bindMouse() {
+        if (dropDown._bound || typeof window === "undefined") return;
+        dropDown._bound = true;
+        const pointFor = (dd, e) => {
+            const p = UI.toCanvas(e.clientX, e.clientY);
+            if (dd.ignoreCamera === false) { const c = UI._cameraPosition(); p.x += c.x; p.y += c.y; }
+            return p;
+        };
+        window.addEventListener("mousedown", (e) => {
+            if (e.button !== 0 || UI._consoleOwns(UI.toCanvas(e.clientX, e.clientY))) return;
+            const open = dropDown.opened;
+            if (open && open.autoMouse) {   // the open list is on top of everything
+                const h = open.shown ? open.hitTest(pointFor(open, e)) : null;
+                if (h && h.part === "option") { open.select(h.index, "mouse"); open.close(); }
+                else if (h && h.part === "button") open.close();
+                else if (!h) open.close();
+                if (h) { e.preventDefault(); return; }
+            }
+            // the topmost shown button under the pointer (drawn last = on top)
+            let hit = null;
+            for (const d of dropDown.instances) {
+                if (!d.autoMouse || !d.shown || !d.enabled || d === open) continue;
+                if (UI.contains(d, pointFor(d, e)) && (!hit || d._seq > hit._seq)) hit = d;
+            }
+            if (hit) { e.preventDefault(); hit.openList(); }
+        });
+        window.addEventListener("wheel", (e) => {
+            const open = dropDown.opened;
+            if (!open || !open.autoMouse || !open.shown) return;
+            const h = open.hitTest(pointFor(open, e));
+            if (h && h.part !== "button") open.scrollBy(Math.sign(e.deltaY));
+        }, { passive: true });
+    }
+
+    // ---------- per tick / drawing ----------
+
+    update(deltaTime = 1 / 60) {
+        super.update(deltaTime);
+        if (this.isOpen && (!this.enabled || !this.shown)) this.close();
+    }
+
+    /** The button, and the list on top of it when open. */
+    render() {
+        this.renderButton();
+        if (this.isOpen) this.renderList();
+    }
+
+    /** Runs fn in the drop down's drawing space: screen space (or the camera's frame), or the current transform with inPlace. */
+    _inSpace(fn) {
+        push();
+        if (!this.inPlace) {
+            resetMatrix();
+            if (this.ignoreCamera === false) { const c = UI._cameraPosition(); translate(-c.x, -c.y); }
+        }
+        rectMode(CORNER);
+        try { fn(); } finally { pop(); }
+    }
+    _useFont() { const t = this.format.text; textFont(t.font); textSize(t.size); textStyle(t.style || NORMAL); }
+    /** The label shortened with "…" to fit w. */
+    _fit(s, w) {
+        if (textWidth(s) <= w) return s;
+        while (s.length > 1 && textWidth(s + "…") > w) s = s.slice(0, -1);
+        return s + "…";
+    }
+
+    renderButton() {
+        if (this.deleted || !this.active || !this.rendering.visible) return;
+        // not drawn for a while (its menu was closed): it opens closed again
+        if (this.isOpen && performance.now() - this._drawnAt > dropDown.HIDDEN_AFTER) this.close();
+        this._drawnAt = performance.now();
+        this._seq = ++dropDown._drawSeq;
+        const c = this.format.colors, t = this.format.text, pad = this.format.padding;
+        const left = this.x - this.width / 2, top = this.y - this.height / 2, open = this.isOpen;
+        const p = UI.pointer(this), over = this.enabled && p && UI.contains(this, p);
+        this._inSpace(() => {
+            noStroke();
+            fill(!this.enabled ? c.disabled : open ? c.open : over ? c.hover : c.base);
+            const oc = open ? c.outlineOpen : c.outline;
+            if (oc) { stroke(oc); strokeWeight(1.5); }
+            rect(left, top, this.width, this.height, this.format.radius || 0);
+            noStroke();
+            // the arrow on the right: down while closed; while open it points back at the button (up for a list below it)
+            const ax = left + this.width - pad - 5, ay = this.y, s = Math.min(5, this.height / 5);
+            fill(this.enabled ? c.arrow : c.textDisabled);
+            const down = open ? this._up : true;
+            if (down) triangle(ax - s, ay - s / 2, ax + s, ay - s / 2, ax, ay + s / 2 + 1);
+            else triangle(ax - s, ay + s / 2, ax + s, ay + s / 2, ax, ay - s / 2 - 1);
+            // the picked option's label (or the placeholder)
+            this._useFont();
+            textAlign(LEFT, CENTER);
+            const o = this.selected, label = o ? o.label : this.placeholder;
+            fill(!this.enabled ? c.textDisabled : o ? t.color : c.placeholder);
+            text(this._fit(label || "", this.width - pad * 2 - 16), left + pad, this.y + 1);
+        });
+    }
+
+    renderList() {
+        if (!this.isOpen || this.deleted || !this.active || !this.rendering.visible) return;
+        const c = this.format.colors, t = this.format.text, pad = this.format.padding;
+        const L = this.listRect(), [a, b] = this.visibleRange(), p = UI.pointer(this);
+        const h = this.enabled && p ? this.hitTest(p) : null;
+        this._inSpace(() => {
+            fill(c.list); stroke(c.listOutline); strokeWeight(1);
+            rect(L.x, L.y, L.w, L.h, this.format.radius || 0);
+            noStroke();
+            this._useFont();
+            textAlign(LEFT, CENTER);
+            for (let i = a; i < b; i++) {
+                const r = this.optionRect(i), o = this._options[i];
+                if (i === this._index) { fill(c.optionSelected); rect(r.x, r.y, r.w, r.h, 4); }
+                else if (h && h.part === "option" && h.index === i && o.enabled) { fill(c.optionHover); rect(r.x, r.y, r.w, r.h, 4); }
+                fill(o.enabled ? t.color : c.textDisabled);
+                text(this._fit(o.label, r.w - pad * 2), r.x + pad, r.y + r.h / 2 + 1);
+            }
+            // more above / below: a small arrow at the list's edge
+            fill(c.arrow);
+            const mx = L.x + L.w - pad;
+            if (a > 0) triangle(mx - 4, L.y + 8, mx + 4, L.y + 8, mx, L.y + 4);
+            if (b < this._options.length) triangle(mx - 4, L.y + L.h - 8, mx + 4, L.y + L.h - 8, mx, L.y + L.h - 4);
+        });
+    }
+
+    delete() {
+        if (this.isOpen) dropDown.opened = null;
+        const i = dropDown.instances.indexOf(this);
+        if (i > -1) dropDown.instances.splice(i, 1);
+        super.delete();
+    }
+}
+
 
 
 

@@ -2971,6 +2971,127 @@ const UnitTests = (function () {
         });
     }
 
+    // ---- onlineServices.js: MALOnline (only on pages that load it; no network: a fake supabase-js) ----
+    function testOnline() {
+        if (typeof MALOnline === 'undefined') return;
+        const O = MALOnline;
+        const codeOf = fn => { try { fn(); return 'ok'; } catch (e) { return e.code || e.message; } };
+        const fakeLib = {
+            createClient: () => ({
+                auth: {
+                    onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }),
+                    getSession: async () => ({ data: { session: null } }),
+                },
+                from() {}, rpc() {}, storage: { from() {} }, channel() {}, removeChannel() {},
+            }),
+        };
+        suite("MALOnline: rules", () => {
+            test("avatar preset names", () => O.validate.avatar('fox') && O.validate.avatar('dragon_2') && !O.validate.avatar('Fox') && !O.validate.avatar('http://x.png'));
+            test("usernames", () => O.validate.username('Theaya_fan') && !O.validate.username('ab') &&
+                !O.validate.username('has space') && !O.validate.username('x'.repeat(25)));
+            test("game ids, slots, stat names", () => O.validate.gameId('world_of_theaya') && !O.validate.gameId('World') &&
+                O.validate.slot('auto-1') && !O.validate.slot('a/b') && O.validate.statKey('mobs.killed') && !O.validate.statKey('Kills'));
+            test("save paths are {user}/{game}/{slot}.bin", () => O.savePath('u1', 'world_of_theaya', '2') === 'u1/world_of_theaya/2.bin');
+            test("toCamel", () => JSON.stringify(O.toCamel({ display_name: 'a', avatar_url: 'b', id: 1 })) === '{"displayName":"a","avatarUrl":"b","id":1}');
+        });
+        suite("MALOnline: permissions", () => {
+            const defaults = { user: ['saves.write', 'chat.send'], moderator: ['saves.write', 'chat.send', 'moderation.reset_stats'] };
+            const all = ['saves.write', 'chat.send', 'moderation.reset_stats', 'games.manage'];
+            const of = (role, overrides) => O.resolvePermissions({ role, defaults, overrides, all }).join(',');
+            test("a role's defaults", () => of('user', {}) === 'chat.send,saves.write');
+            test("an admin's change takes one away", () => of('user', { 'chat.send': false }) === 'saves.write');
+            test("an admin's change grants one", () => of('user', { 'moderation.reset_stats': true }) === 'chat.send,moderation.reset_stats,saves.write');
+            test("admins have everything", () => of('admin', { 'chat.send': false }) === all.slice().sort().join(','));
+        });
+        suite("MALOnline: errors", () => {
+            const c = e => O.wrapError(e).code;
+            test("Postgres / PostgREST codes", () => c({ code: '42501', message: 'x' }) === 'no_permission' &&
+                c({ code: '23505', message: 'dup' }) === 'conflict' && c({ code: 'PGRST116', message: 'x' }) === 'not_found');
+            test("Auth codes", () => c({ code: 'invalid_credentials', message: 'x' }) === 'wrong_login' &&
+                c({ code: 'weak_password', message: 'x' }) === 'weak_password' && c({ status: 429, message: 'x' }) === 'rate_limited');
+            test("offline -> 'network'", () => c(new TypeError('Failed to fetch')) === 'network');
+            test("missing tables / functions -> 'not_set_up'", () => c({ code: 'PGRST202', status: 404, message: 'Could not find the function' }) === 'not_set_up' &&
+                c({ code: 'PGRST205', status: 404, message: 'Could not find the table' }) === 'not_set_up');
+            test("Storage RLS -> 'no_permission'", () => c({ statusCode: '400', message: 'new row violates row-level security policy' }) === 'no_permission');
+        });
+        suite("MALOnline: client", () => {
+            test("connect() without url / key -> 'not_configured'", () => codeOf(() => new O({ supabase: fakeLib })) === 'not_configured');
+            test("a library without createClient -> 'no_library'", () =>
+                codeOf(() => new O({ url: 'u', key: 'k', supabase: {} })) === 'no_library');
+            test("a bad game id is refused", () => codeOf(() => new O({ url: 'u', key: 'k', game: 'Bad Id', supabase: fakeLib })) === 'invalid_input');
+            const client = new O({ url: 'https://unit.test', key: 'k', game: 'unit_test', supabase: fakeLib, storageKey: 'unit.test.auth' });
+            try {
+                test("every built-in module is there", () => ['auth', 'profiles', 'settings', 'permissions', 'admin', 'games', 'saves', 'stats', 'friends', 'presence', 'realtime']
+                    .every(m => client[m] && O.modules().includes(m)));
+                test("signed out: can() is false and the role is null", () => !client.signedIn && !client.can('saves.write') && client.permissions.role === null);
+                test("can() reads the cached permissions; admins can do anything", () => {
+                    client.me = { role: 'user' }; client._perms = new Set(['saves.write']);
+                    const user = client.can('saves.write') && !client.can('chat.send');
+                    client.me = { role: 'admin' };
+                    const admin = client.can('chat.send');
+                    client.me = null; client._perms = new Set();
+                    return user && admin;
+                });
+                test("gameOf() uses connect's game or { game }", () => client.gameOf() === 'unit_test' &&
+                    client.gameOf({ game: 'other_game' }) === 'other_game' && codeOf(() => client.gameOf({ game: 'No!' })) === 'invalid_input');
+                test("defineModule adds to existing clients", () => {
+                    O.defineModule('unitTestModule', (o) => ({ owner: o }));
+                    return client.unitTestModule && client.unitTestModule.owner === client;
+                });
+                test("reserved module names are refused", () => codeOf(() => O.defineModule('ready', () => ({}))) === 'invalid_input');
+                test("errors are onlineError (Global.js)", () => O.wrapError({ code: '42501', message: 'x' }) instanceof onlineError);
+                test("events wait for a tick", () => {
+                    let got = 0;
+                    const off = client.on('unitTest', () => got++);
+                    client.emit('unitTest');
+                    const before = got;
+                    client.tick(0);
+                    off();
+                    return before === 0 && got === 1;
+                });
+                test("play time counts ticks while signed in", () => {
+                    const sent = [], real = client.games.recordPlay;
+                    client.games.recordPlay = async (s) => { sent.push(s); };
+                    try {
+                        const stop = client.games.trackPlayTime({ every: 1 });
+                        client.tick(5);                        // signed out: not counted
+                        client.user = { id: 'unit-user' };
+                        client.tick(0.6); client.tick(0.6);   // 1.2 s -> sends 1, keeps 0.2
+                        stop();                                // 0.2 s: nothing whole to send
+                        return sent.join() === '1';
+                    } finally { client.games.recordPlay = real; client.user = null; }
+                });
+                test("the world knows its client (world.online)", () => !World.active ||
+                    (client.world === World.active && World.active.online === client && typeof World.active.defaults.online === 'object'));
+            } finally {
+                client.close();
+            }
+        });
+    }
+
+    // ---- avatars.js: MALAvatars (only on pages that load it) ----
+    function testAvatars() {
+        if (typeof MALAvatars === 'undefined') return;
+        const A = MALAvatars;
+        suite("MALAvatars: presets", () => {
+            test("there are presets, the default among them", () => A.list().length >= 8 && A.has(A.DEFAULT));
+            test("every id fits profiles.avatar (a-z, 0-9, _, up to 32)", () => A.list().every(p => /^[a-z0-9_]{1,32}$/.test(p.id)));
+            test("ids are unique", () => new Set(A.list().map(p => p.id)).size === A.list().length);
+            test("an unknown or empty name falls back to the default", () => A.get('no_such_avatar').id === A.DEFAULT && A.get(null).id === A.DEFAULT);
+            test("every preset draws inside its circle", () => {
+                const cv = document.createElement('canvas'); cv.width = cv.height = 40;
+                const ctx = cv.getContext('2d');
+                return A.list().every(p => {
+                    ctx.clearRect(0, 0, 40, 40);
+                    A.draw(ctx, p.id, 0, 0, 40);
+                    const corner = ctx.getImageData(1, 1, 1, 1).data[3], middle = ctx.getImageData(20, 20, 1, 1).data[3];
+                    return corner === 0 && middle === 255;   // clipped to the circle, filled in the middle
+                });
+            });
+            test("toDataURL gives a PNG", () => A.toDataURL('fox', 32).startsWith('data:image/png'));
+        });
+    }
+
     function testBackground() {
         suite("World: background settings", () => {
             const sandbox = (fn) => {
@@ -3054,6 +3175,8 @@ const UnitTests = (function () {
         testLanguage();
         testBackground();
         testEncryption();
+        testOnline();
+        testAvatars();
 
         // Aggregate into a grouped structure.
         const suites = {};

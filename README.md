@@ -1,132 +1,97 @@
-# MAL_Graphics_Engine v1.0.0
+# MALE: a browser 2D game engine
 
-Image + audio object library. One file, no dependencies, no link to the MALE engine files.
-Works **standalone** (Canvas 2D) and **with p5.js**, from a **server** or straight from **disk (file://)**.
+MALE is a 2D game engine in plain JavaScript on top of [p5.js](https://p5js.org/). There is no build step, no bundler and no module system: every file is a classic `<script>` that declares globals. Pages run straight from disk (`file://`) as well as over http, and the home page is the GitHub Pages landing page.
 
-Angles are in **degrees**.
+**Games in this repo**
 
-## Install
-
-Put this folder at `libs/MAL_Graphics_Engine/` in your project and add one tag to `index.html`
-(after p5, before your engine files if they will use it):
-
-```html
-<script src="libs/MAL_Graphics_Engine/MAL_Graphics_Engine.js"></script>
-```
-
-The global is `MAL_Graphics_Engine` (also `MAL` if that name is free).
-
-## Objects
-
-| Class | Made with | What it is |
+| Game | Page | Entry file |
 |---|---|---|
-| `MAL_Image`  | `MAL.image(src, opts)`  | drawable image: x/y, angle, scale, anchor, alpha, flip, hit-test, crop, tint |
-| `MAL_Sprite` | `MAL.sprite(src, opts)` | an image cut into frames + named animations |
-| `MAL_Audio`  | `MAL.sound(src, opts)`  | sound with overlapping plays, loop, fade, volume groups |
+| Shooter demo | `shooter_demo.html` | `shooterGameDemo.js` |
+| World of Theaya | `world_of_theaya.html` | `world_of_theaya.js` |
 
-`src` can be a path, a data-URI, an embedded name, an `<img>`, a `<canvas>`, an ImageBitmap or a `p5.Image`.
-Audio `src` can be a list of fallbacks: `['boom.ogg', 'boom.mp3']`.
+`index.html` is the home page and game picker. Each game's pause menu has a "Return to Home Page" button. To add a game, copy a game page, change its last `<script>` tag and add a card to `index.html`.
 
-### MAL_Image options
-`name, x, y, width, height, angle, scale | scaleX/scaleY, anchorX, anchorY (0..1), alpha, flipX, flipY, smoothing (false = crisp pixels), visible, onload, onerror`
+---
 
-Methods: `draw(target?)`, `drawAt(x,y,w,h,target?)`, `drawRegion(...)`, `setPosition`, `setAnchor`, `setScale`, `setSize`, `setAngle`, `center()`,
-`contains(x,y)`, `bounds()`, `corners()`, `clone()`, `crop(x,y,w,h)`, `tinted(color, strength)`, `getPixel(x,y)`, `toDataURL()`, `toCanvas()`, `toP5Image()`.
-Use `await img.ready` before `crop` / `tinted`.
+# Engine
 
-### MAL_Sprite (extends MAL_Image)
-```js
-const coin = MAL.sprite('coin.png', {
-  frameWidth: 32, frameHeight: 32,
-  animations: {
-    spin:  { from: 0, to: 3, fps: 8 },
-    pop:   { frames: [4, 5, 6], fps: 12, loop: false, next: 'spin' }
-  },
-  play: 'spin',
-  onAnimationEnd: (name, sprite) => {}
-});
-coin.draw();            // advances by real time automatically
-coin.play('pop');       // coin.pause() / resume() / stop() / setFrame(n)
-```
-Driving it from a fixed-timestep loop instead: pass `autoUpdate: false` and call `coin.update(dtSeconds)`.
+## What is in it
 
-### MAL_Audio
-```js
-const boom  = MAL.sound('boom.wav', { volume: 0.8, pool: 4 });
-const theme = MAL.sound(['theme.ogg', 'theme.mp3'], { loop: true, group: 'music' });
+| File | What it does |
+|---|---|
+| `male/Global.js` | `World`: the game loop (fixed-timestep ticks plus a render every frame), settings, language system, error classes |
+| `male/scene.js` | `Scene`: scripts, pause, scene clock, draw order |
+| `male/objects.js` | `shell` → `geometryObject` → `Hitbox`, `gameObject`, `Entity`, `Player`, and the UI classes (`UI`, `uiButton`, `uiTextBox`, `dropDown`) |
+| `male/item.js` | `Item`, built from components (`Durability`, `Attack`, `Mining`, `Firearm`, …), and `Inventory` |
+| `male/inputs.js` | `getInput('key@r')`, `mouse@left`, `stick@left:x`, virtual `KeyboardStick`, rebindable default binds |
+| `male/Camera.js`, `male/helperFunctions.js` | camera and collision math |
+| `male/MALEngine_Encryption.js` | sealed `.malengine` data files |
+| `male/onlineServices.js` + `onlineServices.sql` | `MALOnline`: accounts and cloud data on Supabase |
+| `male/avatars.js` | `MALAvatars`: preset profile pictures |
+| `male/devConsole.js`, `male/yaml.js`, `male/unitTests.js` | in-game developer console, YAML reader, unit tests |
+| `libs/MAL_Graphics_Engine.js` | stand-alone image, sprite and audio library (docs: [libs/MAL_Graphics_Engine_README.md](libs/MAL_Graphics_Engine_README.md)) |
 
-const voice = boom.play({ rate: 1.2 });   // returns a MAL_Voice (or null)
-voice.stop();  voice.fadeTo(0, 1, true);  // fade out over 1s then stop
-theme.play();  theme.fadeTo(0.2, 2);
-```
-Options: `volume, loop, rate, group, pool, onBusy ('steal' | 'ignore'), name`.
-`play()` options: `volume, loop, rate, start, onend, queue`.
+Script load order matters: `libs/p5.js` → `libs/MAL_Graphics_Engine.js` → `male/Global.js` → `helperFunctions.js` → `inputs.js` → `Camera.js` → `item.js` → `objects.js` → `scene.js` → (`MALEngine_Encryption.js`, `libs/supabase.js`, `onlineServices.js`, `onlineConfig.js` on pages that use them) → `yaml.js` → `devFiles.js` → `devConsole.js` → `unitTests.js` → the game file. `CLAUDE.md` has the full architecture notes.
 
-Global audio: `MAL.setVolume('master' | 'music' | 'sfx' | <group>, 0..1)`, `MAL.mute()`, `MAL.unmute()`, `MAL.toggleMute()`,
-`MAL.stopAllSounds()`, `MAL.pauseAllSounds()`, `MAL.resumeAllSounds()`.
+## Engine updates
 
-Browsers refuse sound until the player has clicked / pressed a key / touched the page. Looping sounds (music) and
-`play({queue:true})` wait and start on the first interaction by themselves; one-shot sounds are dropped.
+### Accounts and cloud data (new)
+- **`MALOnline`** (`male/onlineServices.js`): one account system for every game on the site. Sign up, sign in, password reset, profiles, account and per-game settings, **cloud saves**, statistics and leaderboards, play-time tracking, **friends** and **online status**, and **roles with permissions** (user, moderator, admin). Built on Supabase Auth, PostgreSQL with Row Level Security and Storage. Run `male/onlineServices.sql` once in a Supabase project to build the database.
+- `world.connectOnline({ url, key, game })` gives a World its client. Events run on the world's ticks, and every failure is an `onlineError` with a `code`.
+- `onlineConfig.js` holds the project URL and the public anon key. While it is empty, accounts are off and games keep their saves in the browser.
+- The **home page now has a sign-in screen** shared by every game; players can also play as a guest.
+- **`MALAvatars`** (`male/avatars.js`): preset profile pictures, drawn by name on any 2D canvas.
 
-## Loading
+### Sealed save files (new)
+- **`MALEngine_Encryption`** (`male/MALEngine_Encryption.js`): turns any JSON value or bytes into a `.malengine` file that is compressed (LZ77), encrypted (ChaCha20) and sealed with HMAC-SHA-256. An edited file throws `MALEncryptionError` instead of loading. Plain synchronous JS, so it works on `file://` and also in Node.
 
-```js
-await MAL.load({
-  images:  { ship: 'ship.png', bg: { src: 'bg.png', smoothing: false } },
-  sprites: { coin: { src: 'coin.png', frameWidth: 32, frameHeight: 32 } },
-  sounds:  { boom: 'boom.wav', theme: { src: 'theme.mp3', loop: true, group: 'music' } }
-}, { onProgress: (done, total, name) => {} });
+### Input
+- Default binds are an `action -> { keyboard, controller, mobile }` table: `world.defineBinds({...})`, `world.setBind(action, input)`, read with `getInput('default@<action>')`.
 
-MAL.images.ship.draw();   MAL.sounds.boom.play();     // named assets are filed in the registries
-MAL.get('coin');          MAL.remove('boom');
-MAL.setBasePath('assets/');                           // prefix for relative paths
-await MAL.ready();  MAL.progress;                     // everything created so far
-```
-A failed asset never throws: it logs an error, sets `.failed`, and an image draws a magenta/black marker
-(`MAL.showMissing = false` to hide it).
+### UI
+- `uiTextBox`: a typed text field (a hidden `<input>` does the editing, so native shortcuts and IME work). `dropDown`: a drop-down list.
 
-## Using it standalone (no p5)
+### World loop
+- `world.whenHidden` / `world.whenUnfocused` (`'run'` or `'pause'`), a background timer so hidden tabs keep ticking, and `onHidden` / `onShown` / `onFocusLost` / `onFocusGained` hooks.
+- A language system (`world.addDialog`) used by World of Theaya for English, Japanese and Dutch.
 
-```js
-const app = MAL.run({
-  width: 640, height: 360, background: '#111',
-  setup(ctx, canvas) { ship = MAL.image('ship.png', { x: 100, y: 100 }); },
-  update(dt) { ship.angle += 90 * dt; },
-  draw(ctx, dt) { ship.draw(); }
-});
-```
-Or bring your own canvas: `MAL.setContext(myCanvasOrCtx)`, or `MAL.createCanvas(w, h)`; or pass a target to any draw: `img.draw(ctx)`.
+### Tests
+- Browser unit tests in `male/unitTests.js` (`runUnitTests()` in the devtools console) now also cover the encryption, binds and online modules.
 
-## Using it with p5.js
+---
 
-* **Global mode** - nothing to set up; MAL draws on p5's canvas. In `preload()` call `MAL.holdP5()` after creating assets
-  so p5 waits for them (p5 1.x). In p5 2.x use `async function setup() { await MAL.ready(); ... }`.
-* **Instance mode** - `new p5((p) => { MAL.attachP5(p); ... })`.
-* **p5.Graphics** - `img.draw(myGraphics)`.
-* **WEBGL canvases** - supported through p5's own `image()`, but only over http (see below).
+# World of Theaya
 
-## file:// (opening index.html from disk)
+A survival and crafting game in a hex world: gather, build, farm, cook, fight, level up skills. Languages: English, Japanese (日本語) and Dutch (Nederlands).
 
-* Images load through `<img>`; audio plays through `<audio>`. No `fetch`, no Web Audio decoding, and `crossOrigin` is not set - all of those break on `file://`.
-* Browsers treat every `file://` image as cross-origin, so:
-  * `getPixel()` / `toDataURL()` return `null` (a one-time console warning explains why),
-  * **p5 WEBGL cannot use image textures** from disk (same limit as p5's own `loadImage`). Canvas 2D is unaffected.
-* To bake assets into a script (no loose files at all): `MAL.embed('coin', 'data:image/png;base64,...')`, then `MAL.image('coin')`.
+## 1.0.0 "Uploaded To the Clouds"
 
-## Logging into the engine's message log (optional)
+- **Cloud saves.** Sign in on the home page and the game auto-saves to your account, so you can carry on from any device. Saving and loading `.malengine` files still works as before.
+- **Accounts, friends and online status** through the new `MALOnline`, with preset avatars.
+- **Old saves keep working.** Every 0.5.x save loads in 1.0.0 and is brought up to date.
+- The version shown in the menu now includes the release name.
 
-```js
-MAL.setLogger((level, ...args) => new Message(args.join(' ')));
-```
+## 0.5.x
 
-## Files
+- **Saved games**: pause menu > Save Game downloads a sealed `.malengine` file; load from the start menu, the pause menu, or by dropping a file on the page. Saves are stamped with the game version and upgraded across patches.
+- **Difficulty**: easy / normal / hard / brutal, chosen on New Game or in Settings. It changes drop and loot luck, storms, food poisoning, creature AI and hostile structures.
+- **Controls**: every action can be rebound, with a page each for keyboard and controller. A controller moves an on-screen cursor and navigates menus; **Settings > Input device** picks auto, keyboard or controller.
+- **Mouse cursors** that change with what is under the pointer.
+- **Goblin camps**: structures built at world generation that respawn if wiped out. Goblins fight as a group (calling for help, mustering, surrounding, archers, falling back to heal).
+- **Smarter creatures**: AI levels dumb, smart and genius (genius creatures size up a fight, wait for an opening, or retreat and recover). Creatures of the dark burn in the sun and stay in caves by day, except under rain clouds. Chickens lay eggs you pick up by hand.
+- **Food and drink**: a kitchen table for dishes that need no heat, a cooking pot for heated ones, thirst, drinks (smoothies, juices, teas, milk) and `fine_food` dishes with instant health or regeneration.
+- **Search bar** in every station's recipe list. Japanese names can be searched by their reading (斧 / おの / `ono`).
+- **Stations with their own menu** (the heart stone), and machines with input, output and fuel slots.
+- **Dutch** (Nederlands) added as the third language. Thank you Tom, I owe you one.
 
-```
-MAL_Graphics_Engine/
-  MAL_Graphics_Engine.js     the library
-  README.md
-  examples/
-    standalone.html          no p5
-    p5_example.html          p5 global mode (expects ../../p5.js, i.e. libs/p5.js)
-    assets/                  test image, sprite sheet and two sounds
-```
+## 0.2.0
+
+- First public version of World of Theaya: procedural world, items, blocks, crops, creatures, skills, crafting and weather, with an English / Japanese text system.
+
+---
+
+# Running and testing
+
+- Open `index.html` (or any game page) in a browser, from disk or over http.
+- While editing `.yaml` files, run `node tools/syncDevFiles.js --watch`. It rewrites `male/devFiles.js`, which is generated, so never edit it by hand.
+- Tests run in the browser: `runUnitTests()` in the devtools console, or `UnitTests.run()` for the structured result.

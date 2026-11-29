@@ -17,8 +17,7 @@
     <link rel="stylesheet" type="text/css" href="style.css">
     <title>World of Theaya v0.2.0 - MALE Engine</title>
     <!-- Every on-screen text of the game, per language (plain data; the loading screen below reads it too) -->
-    <script src="world_of_theaya_text.js?v=0.5.2" charset="utf-8"></script>
-    <script src="world_of_theaya_text_nl.js?v=0.5.2" charset="utf-8"></script>
+    <script src="world_of_theaya_text.js?v=1.0.0" charset="utf-8"></script>
   </head>
   <body>
     <!-- Loading screen: visible as soon as the page starts, shown again before a new game / tutorial reloads the page (see Loading in world_of_theaya.js) -->
@@ -55,25 +54,29 @@
     </main>
 
     <!-- Engine core (load order matters) -->
-    <script src="male/Global.js?v=0.5.2"></script>
-    <script src="male/helperFunctions.js?v=0.5.2"></script>
-    <script src="male/inputs.js?v=0.5.2"></script>
-    <script src="male/Camera.js?v=0.5.2"></script>
-    <script src="male/item.js?v=0.5.2"></script>
-    <script src="male/objects.js?v=0.5.2"></script>
-    <script src="male/scene.js?v=0.5.2"></script>
+    <script src="male/Global.js?v=1.0.0"></script>
+    <script src="male/helperFunctions.js?v=1.0.0"></script>
+    <script src="male/inputs.js?v=1.0.0"></script>
+    <script src="male/Camera.js?v=1.0.0"></script>
+    <script src="male/item.js?v=1.0.0"></script>
+    <script src="male/objects.js?v=1.0.0"></script>
+    <script src="male/scene.js?v=1.0.0"></script>
     <!-- Sealed .malengine data files (save games); standalone, see the top of the file -->
-    <script src="male/MALEngine_Encryption.js?v=0.5.2"></script>
+    <script src="male/MALEngine_Encryption.js?v=1.0.0"></script>
+    <!-- Accounts and cloud saves (MALOnline); the project is set in onlineConfig.js (empty = accounts off) -->
+    <script src="libs/supabase.js?v=1.0.0"></script>
+    <script src="male/onlineServices.js?v=1.0.0"></script>
+    <script src="onlineConfig.js?v=1.0.0"></script>
 
     <!-- Debug tools: YAML reader, embedded data files, and the console -->
-    <script src="male/yaml.js?v=0.5.2"></script>
-    <script src="male/devFiles.js?v=0.5.2"></script>
-    <script src="male/devConsole.js?v=0.5.2"></script>
+    <script src="male/yaml.js?v=1.0.0"></script>
+    <script src="male/devFiles.js?v=1.0.0"></script>
+    <script src="male/devConsole.js?v=1.0.0"></script>
 
     <!-- Unit tests must come after all engine classes exist -->
-    <script src="male/unitTests.js?v=0.5.2"></script>
+    <script src="male/unitTests.js?v=1.0.0"></script>
 
     <!-- Game entry point last -->
-    <script src="world_of_theaya.js?v=0.5.2"></script>
+    <script src="world_of_theaya.js?v=1.0.0"></script>
   </body>
 </html>

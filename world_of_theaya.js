@@ -13,14 +13,17 @@ function setup(){
     // Controls: every action's default bind goes through the engine (world.defineBinds), then the player's
     // saved changes go on top. See THEAYA_BINDS / Binds (section 11, "Controls").
     Binds.install(world);
+    // Accounts (MALOnline, onlineConfig.js): cloud auto saves while signed in on the home page. See TheayaOnline (12c).
+    TheayaOnline.connect(world);
 }
 
 /* ---------------------------------------------------------------------
  * 0. Text + language
  *   All on-screen text lives in world_of_theaya_text.js:
- *     THEAYA_TEXT   key -> { english, japanese }   ({name} placeholders get filled in)
- *     THEAYA_NAMES  element / biome / weather id -> { english?, japanese }
+ *     THEAYA_TEXT   key -> { english, japanese, dutch }   ({name} placeholders get filled in)
+ *     THEAYA_NAMES  element / biome / weather id -> { english?, japanese, dutch }
  *     THEAYA_WORDS  word -> japanese, for names built from ids ('iron_pickaxe' -> 鉄のツルハシ)
+ *     THEAYA_WORDS_NL  word -> Dutch (adj / noun / thing), for names built from ids ('iron_pickaxe' -> IJzeren houweel)
  *   T(key, vars)  the text in the current language (World language system: world.getText)
  *   nameOf(id)    the display name of an item, block, creature, skill, biome, weather...
  *   The language is chosen in Settings (pause menu > Settings) and saved in localStorage.
@@ -260,10 +263,17 @@ const NameSearch = (() => {
 /** Player settings (pause menu > Settings), kept between visits (the page reloads for a new game). */
 const Settings = {
     storageKey: 'theaya.settings',
-    data: { language: null, doubleClickMs: 130, cursorSpeed: 900, difficulty: 'normal' },   // doubleClickMs: see DoubleClick (0 = off); cursorSpeed: see Pad; difficulty: see Difficulty
+    // doubleClickMs: see DoubleClick (0 = off); cursorSpeed: see Pad; difficulty: see Difficulty; padCursor / snapSpeed: see PadSnap; padDeadzone: see Pad.dead
+    data: { language: null, doubleClickMs: 130, cursorSpeed: 900, difficulty: 'normal', padCursor: 'free', snapSpeed: 18, padDeadzone: 0.15 },
     doubleClickRange: { min: 0, max: 500, step: 10 },
     cursorSpeedRange: { min: 200, max: 2000, step: 50 },   // the controller's cursor at full tilt, px per second
-    cursorSpeed(){ const R = this.cursorSpeedRange, v = Number(this.data.cursorSpeed); return Number.isFinite(v) ? Math.max(R.min, Math.min(R.max, v)) : 900; },
+    snapSpeedRange: { min: 4, max: 40, step: 1 },          // snap mode: the selection's steps per second at full tilt
+    padDeadzoneRange: { min: 0.05, max: 0.5, step: 0.01 },  // the sticks' dead zone (0..1 of the way out)
+    /** A number setting kept inside its range (`fallback` when it isn't a number). */
+    ranged(key, R, fallback){ const v = Number(this.data[key]); return Number.isFinite(v) ? Math.max(R.min, Math.min(R.max, v)) : fallback; },
+    cursorSpeed(){ return this.ranged('cursorSpeed', this.cursorSpeedRange, 900); },
+    snapSpeed(){ return this.ranged('snapSpeed', this.snapSpeedRange, 18); },
+    padDeadzone(){ return this.ranged('padDeadzone', this.padDeadzoneRange, 0.15); },
     load(){ try{ Object.assign(this.data, JSON.parse(localStorage.getItem(this.storageKey) || '{}')); } catch(e){ /* private mode / file:// without storage */ } },
     save(){ try{ localStorage.setItem(this.storageKey, JSON.stringify(this.data)); } catch(e){} },
     setLanguage(id){
@@ -1079,10 +1089,13 @@ const WORLD_SEED      = 5201314;      // the menu's backdrop world, and the tuto
  *     small change to the save's contents (a new field, a renamed one) only needs a patch number and its fix.
  *   - A save from a newer version is refused ('newer'), and one from an older major.minor too ('older').
  *   - Saves made before the stamp count as SaveVersion.LEGACY (0.5.0).
+ *   - Exception: every 0.5.x save still loads in 1.0.x. It first gets the 0.5 patches it is missing
+ *     (up to SaveVersion.LAST_05), then counts as 1.0.0.
  *   To ship a small change: bump the patch in GAME_VERSION and, when old saves need fixing up, add
  *   SAVE_PATCHES[<new patch>] = data => { ...edit data in place... }.
  */
-const GAME_VERSION = '0.5.2';
+const GAME_VERSION = '1.0.0';
+const GAME_VERSION_NAME = 'Uploaded To the Clouds';   // 1.0.0
 /** Save fix-ups by patch number: SAVE_PATCHES[x] turns a 0.5.(x-1) save into a 0.5.x one (edits `data` in place). */
 const SAVE_PATCHES = {
     // 0.5.1: structures are saved as { list, gone } (gone = when each type ran out, so goblin camps can come back)
@@ -1092,6 +1105,7 @@ const SAVE_PATCHES = {
 };
 const SaveVersion = {
     LEGACY: '0.5.0',
+    LAST_05: 2,   // the last 0.5.x patch with a SAVE_PATCHES entry
     /** 'a.b.c' -> [a, b, c], or null when it isn't a version. */
     parse(v){ const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(typeof v === 'string' ? v.trim() : ''); return m ? m.slice(1).map(Number) : null; },
     /** The version a save was made with (LEGACY when it has no stamp), or null when its stamp is broken. */
@@ -1100,6 +1114,7 @@ const SaveVersion = {
     problem(data){
         const v = this.of(data), g = this.parse(GAME_VERSION);
         if(!v) return 'damaged';
+        if(v[0] === 0 && v[1] === 5 && g[0] >= 1) return null;   // 0.5.x saves are brought up to date by upgrade()
         for(let k = 0; k < 3; k++){
             if(v[k] > g[k]) return 'newer';
             if(v[k] < g[k]) return k < 2 ? 'older' : null;   // an older patch is fine: upgrade() brings it up to date
@@ -1109,7 +1124,12 @@ const SaveVersion = {
     /** Runs the patches the save is missing and stamps it with this version. Returns the version it was made with. */
     upgrade(data){
         const from = this.of(data), to = this.parse(GAME_VERSION), was = from.join('.');
-        for(let x = from[2] + 1; x <= to[2]; x++) if(SAVE_PATCHES[x]) SAVE_PATCHES[x](data);
+        let start = from[2] + 1;
+        if(from[0] === 0 && from[1] === 5){   // a 0.5.x save: finish the 0.5 patches, then it is 1.0.0
+            for(let x = start; x <= this.LAST_05; x++) if(SAVE_PATCHES[x]) SAVE_PATCHES[x](data);
+            start = 1;
+        }
+        for(let x = start; x <= to[2]; x++) if(SAVE_PATCHES[x]) SAVE_PATCHES[x](data);
         data.gameVersion = GAME_VERSION;
         return was;
     },
@@ -1126,6 +1146,7 @@ const saveOpts = () => ({ key: SAVE_FILE.key, type: SAVE_FILE.type, maxBytes: SA
 /** A failed load (MALEncryptionError or any error) -> the code of its 'load.err.<code>' text. */
 function saveErrorCode(e){
     const codes = { not_malengine:'notSave', wrong_type:'wrongGame', tampered:'tampered', unsupported_version:'newer', too_big:'tooBig' };
+    if(typeof onlineError !== 'undefined' && e instanceof onlineError) return 'cloud';   // a cloud save that couldn't be downloaded (AutoSave)
     if(e && codes[e.code]) return codes[e.code];
     return e && e.name === 'MALEncryptionError' ? 'damaged' : 'read';
 }
@@ -1184,6 +1205,51 @@ const SaveStash = {
     },
 };
 /**
+ * Refreshing the page carries on the game: when the page goes away (pagehide) during a game that can be saved, it
+ * is saved into SaveStash with a RESUME marker, and if the next page load is a reload, LAUNCH opens that save just
+ * like '#load'. Any other next load (a link, Back) throws it away. Reloads the game means as a fresh start (Restart,
+ * Main Menu, a new game, loading a file, Return to Home Page) call skip() first, so they never resume.
+ */
+const ReloadResume = {
+    RESUME: SAVE_FILE.stashKey + '.resume',
+    off: false,
+    /** The next page unload is on purpose: don't save it for resuming. */
+    skip(){ this.off = true; },
+    /** pagehide (after AutoSave.onHide): stash the game being played for the reload. */
+    onPageHide(){
+        if(this.off || typeof AutoSave === 'undefined' || !AutoSave.can()) return;
+        let bytes = AutoSave.lastBytes && performance.now() - AutoSave.lastAt < 1000 ? AutoSave.lastBytes : null;   // AutoSave.onHide just made it
+        if(!bytes){
+            try { bytes = MALEngine_Encryption.encode(SaveGame.capture(), saveOpts()); }
+            catch(e){ console.error('Saving for the reload failed:', e); return; }
+        }
+        if(!SaveStash.put(bytes)) return;
+        try { sessionStorage.setItem(this.RESUME, '1'); } catch(e){ try { window.name = ''; } catch(e2){} }   // no marker: don't leave the stash in window.name
+    },
+    /** Back from the browser's page cache (the game kept running): the stash isn't needed. */
+    onPageShow(e){
+        if(!e.persisted) return;
+        this.off = false;
+        try { sessionStorage.removeItem(this.RESUME); } catch(e2){}
+        SaveStash.take();
+    },
+    /** At load (LAUNCH): was the game stashed for this page load? True only for a reload; the marker is always removed. */
+    take(){
+        let marked = false;
+        try { marked = sessionStorage.getItem(this.RESUME) === '1'; sessionStorage.removeItem(this.RESUME); } catch(e){}
+        if(!marked) return false;
+        let type = '';
+        try {
+            const nav = performance.getEntriesByType && performance.getEntriesByType('navigation')[0];
+            type = nav ? nav.type : (performance.navigation && performance.navigation.type === 1 ? 'reload' : '');
+        } catch(e){}
+        if(type === 'reload') return true;
+        SaveStash.take();   // not a reload: throw the stashed game away
+        return false;
+    },
+};
+window.addEventListener('pageshow', e => ReloadResume.onPageShow(e));
+/**
  * How this page was opened (the URL hash), see the start menu in section 12b:
  *   (nothing)      the start menu: Tutorial / New Game / Load Saved Game
  *   #new           the start menu, already on the New Game screen
@@ -1192,10 +1258,12 @@ const SaveStash = {
  *   #load          the save file in SaveStash: its seed's world, with the save laid over it (section 12c)
  * The world is made once at load, so the menu starts a game by setting the hash and reloading the page
  * (that also keeps Restart on the same seed, and works from file://).
+ * A plain reload of a game in progress (ReloadResume) loads the game as it was, whatever the hash says.
  */
 const LAUNCH = (() => {
     let h = '';
     try { h = decodeURIComponent((location.hash || '').replace(/^#/, '')); } catch(e){ h = ''; }
+    if(ReloadResume.take()) h = 'load';
     if(h === 'tutorial') return { mode:'tutorial', seed: WORLD_SEED };
     if(h === 'load'){
         const r = SaveStash.open();
@@ -2271,7 +2339,7 @@ const Cursor = {
         // p5's cursor() writes on the canvas itself (the engine's uiTextBox does on hover): put ours back
         const cv = document.querySelector('canvas');
         if(cv && cv.style.cursor !== v) cv.style.cursor = v;
-        this.padImage(pad ? kind : null);
+        this.padImage(pad && !PadSnap.on() ? kind : null);   // (snap mode: no cursor, the selection is drawn instead)
     },
     /** The controller's cursor: the same image, as an <img> that follows Pad.x / Pad.y (null hides it). */
     padImage(kind){
@@ -2279,14 +2347,17 @@ const Cursor = {
         if(!kind){ if(el) el.style.display = 'none'; return; }
         if(!el){
             el = this._padEl = document.createElement('img');
-            Object.assign(el.style, { position: 'fixed', pointerEvents: 'none', zIndex: 999, width: this.size + 'px', height: this.size + 'px', left: '0', top: '0' });
+            Object.assign(el.style, { position: 'fixed', pointerEvents: 'none', zIndex: 999, width: this.size + 'px', height: this.size + 'px', left: '0', top: '0', willChange: 'transform' });
             document.body.appendChild(el);
         }
         const k = this.kinds[kind] || this.kinds.default, [hx, hy] = k.hotspot.map(v => Math.round(v * this.size / 32));
         const src = `${this.dir}${this.size * 2}/cursor_${kind}.png`;
         if(el.dataset.kind !== kind){ el.dataset.kind = kind; el.src = src; }
         el.style.display = '';
-        el.style.transform = `translate(${Math.round(this.padX - hx)}px, ${Math.round(this.padY - hy)}px)`;
+        // on the screen's own pixels, not whole CSS pixels: finer steps on a high-DPI screen, and still sharp
+        // (an image at a position between real pixels is drawn blurred)
+        const dpr = window.devicePixelRatio || 1, px = v => Math.round(v * dpr) / dpr;
+        el.style.transform = `translate(${px(this.padX - hx)}px, ${px(this.padY - hy)}px)`;
     },
     /** Give an element (the start menu's seed <input>) a cursor of its own. */
     style(el, kind){ el.style.cursor = this.css(kind); },
@@ -4476,7 +4547,7 @@ function generateWorld(seed = WORLD_SEED){
 /* ---------------------------------------------------------------------
  * 8. Player + survival
  * --------------------------------------------------------------------- */
-const theayaScene = new Scene(SCENE_ID, '#1f4f80', { exe: (dt) => gameTick(dt) }, () => drawTerrain());
+const theayaScene = new Scene(SCENE_ID, '#1f4f80', { exe: (dt) => gameTick(dt) }, () => { Pad.frame(); drawTerrain(); });   // (Pad.frame: the controller's cursor moves every frame, before the world and HUD draw)
 generateWorld(LAUNCH.seed);
 
 const _spawnPos = areaZones.home.toWorld(Theaya.spawn.x, Theaya.spawn.y);
@@ -4531,16 +4602,123 @@ player.package(Entity.Packages.living(), Entity.Packages.speed(), {
     }
 });
 if(player.rendering) player.rendering.color = '#f3d9a4';
-// The 'player' texture (see 3a. Textures): drawn in a box twice the player's size, turned to where it walks.
+/**
+ * The player model: a small top-down adventurer drawn like the creatures (see drawMob), so it fits the world.
+ * It faces where it walks, or what it's working on / fighting, and shows what it wears (armor colors) and holds.
+ * A pale ring on the ground and a blue tunic keep it easy to spot on grass, sand and in caves.
+ * The 'player' texture (see 3a. Textures) replaces it (or is drawn over it with `over`), in a box twice the player's size.
+ */
+const PLAYER_LOOK = {
+    skin: '#f3d9a4', hair: '#5a3a22', tunic: '#3f7fb5', belt: '#6b4a2a', boots: '#5a4030', pants: '#4a3e34',
+    scarf: '#d8603a',   // a scarf trailing behind: the player's bright color
+    ring: [255, 246, 214],
+};
+function drawPlayerModel(p, angle, moving){
+    const L = PLAYER_LOOK, s = Math.max(player.transform.scale.x, player.transform.scale.y) * 1.05, t = performance.now() / 1000;
+    const fx = Math.cos(angle), fy = Math.sin(angle), px = -fy, py = fx;   // forward / sideways (+px = its left)
+    const sneak = isSneaking(), at = (f, sd, ox = p.x, oy = p.y) => [ox + fx * s * f + px * s * sd, oy + fy * s * f + py * s * sd];
+    const tint = slot => { const it = player.gear[slot] && player.gear[slot].getSlot(0); return it ? Items.look(it).color : null; };
+    const step = moving ? Math.sin(t * 11) : 0;
+    // working / fighting: the right hand swings toward the target
+    let swing = 0;
+    if(Act.job) swing = Math.max(0, Math.sin(t * 9));
+    else if(Act.combat){ const w = weaponInfo(heldItem()), since = w.cooldown - (Act.attackCd || 0); if(Act.attackCd > 0 && since < 0.25) swing = Math.sin(since / 0.25 * Math.PI); }
+    push();
+    // ground: shadow + a soft ring so the player stands out
+    noStroke(); fill(0, 0, 0, 60); ellipse(p.x + 2, p.y + s * 0.45, s * 1.6, s * 0.6);
+    noFill(); stroke(...L.ring, sneak ? 40 : 90); strokeWeight(1.5); circle(p.x, p.y, s * 1.9);
+    // feet: step in turn while walking (boots show their color)
+    const boots = tint('feet') || L.boots;
+    stroke(shade(boots, -0.35)); strokeWeight(1.2); fill(boots);
+    for(const side of [-1, 1]){ const [x, y] = at(-0.05 + 0.28 * step * side, 0.26 * side); circle(x, y, s * 0.32); }
+    // scarf tails behind, fluttering a little
+    const flutter = Math.sin(t * (moving ? 9 : 3)) * 0.12;
+    noStroke(); fill(L.scarf);
+    { const [ax, ay] = at(-0.18, 0.1), [bx, by] = at(-0.18, -0.12), [cx, cy] = at(-0.78, 0.1 + flutter); triangle(ax, ay, bx, by, cx, cy); }
+    // legs (leggings show) + tunic / chestplate, broad across the shoulders
+    const legs = tint('legs'), body = tint('chest') || L.tunic;
+    if(legs){ stroke(shade(legs, -0.4)); strokeWeight(1.2); fill(legs); const [x, y] = at(-0.12, 0); ellipse(x, y, s * 1.0, s * 1.0); }
+    push(); translate(p.x, p.y); rotate(angle);
+    stroke(shade(body, -0.45)); strokeWeight(1.3); fill(body); ellipse(0, 0, s * (sneak ? 0.7 : 0.8), s * 1.3);
+    stroke(tint('chest') ? shade(body, -0.3) : L.belt); strokeWeight(s * 0.13); line(-s * 0.2, s * 0.5, s * 0.2, -s * 0.5);   // satchel strap across the chest
+    pop();
+    // hands: the left swings with the step, the right holds the item and swings at work
+    const lh = at(0.25 - 0.15 * step, 0.58), rh = at(0.25 + 0.15 * step + 0.35 * swing, -0.58 + 0.18 * swing);
+    drawHeldItem(heldItem(), rh[0], rh[1], s, fx, fy, px, py, angle);
+    stroke(shade(L.skin, -0.35)); strokeWeight(1.1); fill(L.skin);
+    circle(lh[0], lh[1], s * 0.28); circle(rh[0], rh[1], s * 0.28);
+    // head: hair (or a helmet) over the back, eyes to the front
+    const [kx, ky] = at(0.1, 0), helm = tint('head'), hr = s * 0.58;
+    stroke(shade(L.skin, -0.35)); strokeWeight(1.2); fill(L.skin); circle(kx, ky, hr);
+    fill(helm || L.hair); stroke(shade(helm || L.hair, -0.4));
+    arc(kx, ky, hr * 1.06, hr * 1.06, angle + Math.PI * 0.6, angle + Math.PI * 1.4, CHORD);
+    if(helm){ noStroke(); fill(shade(helm, 0.25)); const [hx, hy] = at(0.02, 0); circle(hx, hy, s * 0.14); }   // a shine on the helmet
+    noStroke(); fill('#2a2a2a');
+    for(const side of [-1, 1]){ const [ex, ey] = at(0.3, 0.11 * side); circle(ex, ey, 2); }
+    // hurt flash, like the creatures
+    const since = performance.now() - (GameUI.hurtAt || 0);
+    if(since < 160){ noStroke(); fill(255, 40, 40, 140 * (1 - since / 160)); circle(p.x, p.y, s * 1.5); }
+    pop();
+}
+/** The held item in the player's right hand at (hx, hy), pointing forward. Drawn from the item's icon kind. */
+function drawHeldItem(item, hx, hy, s, fx, fy, px, py, angle){
+    if(!item) return;
+    const look = Items.look(item), col = look.color, dk = shade(col, -0.4), handle = '#7a5532';
+    const tip = (f, sd = 0) => [hx + fx * s * f + px * s * sd, hy + fy * s * f + py * s * sd];
+    switch(look.icon){
+        case 'sword': {
+            const [ex, ey] = tip(0.95);
+            stroke(dk); strokeWeight(3.4); line(hx, hy, ex, ey);
+            stroke(col); strokeWeight(2.2); line(hx, hy, ex, ey);
+            const [a1, b1] = tip(0.08, 0.16), [a2, b2] = tip(0.08, -0.16);
+            stroke('#4a4a4a'); strokeWeight(2.5); line(a1, b1, a2, b2);   // the guard
+            break;
+        }
+        case 'pickaxe': case 'axe': case 'hoe': case 'shovel': {
+            const [ex, ey] = tip(0.75);
+            stroke(handle); strokeWeight(2.6); line(hx, hy, ex, ey);
+            stroke(dk); strokeWeight(1.1); fill(col);
+            if(look.icon === 'pickaxe'){ const [a, b] = tip(0.62, 0.32), [c, d] = tip(0.62, -0.32); noFill(); stroke(col); strokeWeight(2.8); line(a, b, ex, ey); line(ex, ey, c, d); }
+            else if(look.icon === 'axe'){ const [a, b] = tip(0.55, 0), [c, d] = tip(0.62, -0.3), [e, f] = tip(0.82, -0.28); triangle(a, b, c, d, e, f); }
+            else if(look.icon === 'hoe'){ const [a, b] = tip(0.75, -0.25); stroke(col); strokeWeight(2.8); line(ex, ey, a, b); }
+            else { const [a, b] = tip(0.88); ellipse(a, b, s * 0.3, s * 0.3); }
+            break;
+        }
+        case 'bow': case 'crossbow': {
+            const [bx, by] = tip(0.1);
+            noFill(); stroke(shade(col, -0.2)); strokeWeight(2.2);
+            arc(bx, by, s * 1.1, s * 1.1, angle - 1.1, angle + 1.1);
+            stroke(230, 225, 210, 200); strokeWeight(1);
+            line(bx + Math.cos(angle - 1.1) * s * 0.55, by + Math.sin(angle - 1.1) * s * 0.55, bx + Math.cos(angle + 1.1) * s * 0.55, by + Math.sin(angle + 1.1) * s * 0.55);
+            break;
+        }
+        default: {   // anything else: a small lump of its color in the hand
+            const [cx, cy] = tip(0.2);
+            stroke(dk); strokeWeight(1); fill(col); circle(cx, cy, s * 0.32);
+        }
+    }
+}
 {
     const engineRender = player.render;
     player.render = function(...args){
         const p = this.effectivePosition, mot = Textures.motion(this, p.x, p.y);
+        // face the job / the creature being fought when standing still, else where it walks; turn smoothly
+        let want = mot.angle;
+        if(!mot.moving){
+            if(Act.job){ const c = Theaya.zone.toWorld(Act.job.x, Act.job.y); want = Math.atan2(c.y - p.y, c.x - p.x); }
+            else if(Act.combat && Act.combat.mob && Act.combat.mob.alive){ const m = Act.combat.mob; want = Math.atan2(m.py - p.y, m.px - p.x); }
+        }
+        const now = performance.now(), dt = Math.min(100, now - (this._faceAt || now));
+        this._faceAt = now;
+        if(this._face === undefined) this._face = want;
+        const TAU = Math.PI * 2, wrap = a => ((a % TAU) + TAU * 1.5) % TAU - Math.PI;   // into -PI..PI
+        this._face = wrap(this._face + wrap(want - this._face) * Math.min(1, 0.016 * dt));
         const tex = Textures.pick('player', 'main', [mot.moving && 'moving']);
-        if(!tex || tex.s.over) engineRender.apply(this, args);
+        if(this.active && (!tex || tex.s.over)) drawPlayerModel(p, this._face, mot.moving);
+        else if(!this.active && (!tex || tex.s.over)) engineRender.apply(this, args);
         if(tex && this.active){
             const sc = this.transform.scale, size = Math.max(sc.x, sc.y) * 2;
-            Textures.draw(null, tex, p.x, p.y, size, size, { angle: mot.angle, animate: true });
+            Textures.draw(null, tex, p.x, p.y, size, size, { angle: this._face, animate: true });
         }
     };
 }
@@ -5120,10 +5298,12 @@ function finishMine(j){
 
 /* ----- Farming ----- */
 const isHoe = item => !!(item && item.get && item.get('mining') && item.get('mining').classes.includes('hoe') && !item.isBroken);
-/** Grass with nothing on it (ferns get cleared) that the player isn't standing on. */
+/** Grass with nothing on it (ferns get cleared) that the player isn't standing on, in a biome whose ground is dirt
+ *  (biomes[...].floorResource: not cave stone or desert sand). */
 function canTill(x, y){
     const g = groundAt(x, y), def = blockDefAt(x, y), pc = playerCell();
     if(!g || !g.passable || Theaya.ground[cellIndex(x, y)] !== FLOOR) return { ok:false, reason: T('till.onlyGrass') };
+    if(biomes[Theaya.biome[cellIndex(x, y)]]?.floorResource !== 'dirt') return { ok:false, reason: T('till.onlyDirt') };
     if(def && !def.replaceable) return { ok:false, reason: T('cell.inTheWay') };
     if(isFoundation(cellIndex(x, y))) return { ok:false, reason: T('foundation.noTill') };
     if(pc && pc.x === x && pc.y === y) return { ok:false, reason: T('cell.standingHere') };
@@ -8591,11 +8771,15 @@ function resetRecipeSearch(){ RecipeSearch.blur(); RecipeSearch.clear(); }
  * Not actions (always the same): clicking menus, slots and buttons (left mouse button, or the controller's `move`
  * bind), Shift+click / Shift+Craft (the Shift key) and the mouse wheel (hotbar). Using a held item on a cell and
  * attacking a creature are part of `move`: they follow its bind.
- * Controller only: `cursor` (a stick: moves the on-screen cursor, see Pad), `hotbarprev` / `hotbarnext`; sneaking
- * toggles (press once to start, again to stop) instead of being held. No double-click on a controller.
- * In menus the controller also works like a console game's (PadNav): the other stick jumps between the options,
- * slots and buttons, `interact` selects, and with a station open the bumpers switch between it and the backpack.
- * Action ids are lower case.
+ * Controller only: `cursor` (a stick: moves the on-screen cursor, see Pad, or the selection, see PadSnap),
+ * `hotbarprev` / `hotbarnext`; sneaking toggles (press once to start, again to stop) instead of being held. No
+ * double-click on a controller.
+ * In menus the controller also works like a console game's (PadNav): the D-pad goes through the options, slots and
+ * buttons (actions bound to the D-pad wait while it does), the other stick jumps from panel to panel (backpack,
+ * station, hotbar, tutorial...), `move` (the "Selection" action, A) selects, and with a station open the bumpers
+ * also switch between it and the backpack. With Settings > Controls > Controller cursor on "Snap to cells" there's no cursor
+ * at all (PadSnap): the `cursor` stick moves a selection from cell to cell (and through menus).
+ * Action ids are lower case (`move` keeps its id: saved binds use it; it's called "Selection" on screen).
  */
 const THEAYA_BINDS = {
     move:      'mouse@left',     // walk to the cell under the mouse (or use the held item there / attack a creature)
@@ -8611,13 +8795,13 @@ const THEAYA_BINDS = {
 };
 /** The controller's binds (engine names: 'select' = A, 'back' = B, 'primary' = X, 'secondary' = Y on an Xbox layout). */
 const THEAYA_PAD_BINDS = {
-    cursor:     'stick@left',        // moves the on-screen cursor (a stick only)
-    move:       'trigger@right',     // walk / use the held item / attack; also clicks menus (like the left mouse button)
-    wheel:      'trigger@left',      // the action wheel; also right-clicks menus (a stack's item menu)
-    interact:   'button@select',     // ...and in a menu: select what the cursor is on (PadNav)
-    use:        'button@primary',
+    cursor:     'stick@left',        // moves the on-screen cursor / the selection (a stick only)
+    move:       'button@select',     // "Selection": walk / use the held item / attack; also selects in menus (like the left mouse button)
+    wheel:      'button@primary',    // the action wheel; also right-clicks menus (a stack's item menu)
+    interact:   'trigger@right',     // open the station next to you / close it
+    use:        'trigger@left',
     inventory:  'button@secondary',
-    skills:     'dpad@down',
+    skills:     'dpad@down',         // (in menus the D-pad goes through the options instead, see PadNav)
     sneak:      'button@leftstick',  // toggles sneaking
     close:      'button@back',
     pause:      'button@menu',
@@ -8790,55 +8974,117 @@ const InputDevice = {
 };
 
 /**
- * The controller: an on-screen cursor moved by the `cursor` stick (it stands in for the mouse: mouse.rawX / rawY
+ * The controller: an on-screen cursor moved by the `cursor` stick every frame (frame(); it stands in for the mouse: mouse.rawX / rawY
  * follow it; Cursor.padImage draws it with the game's cursor images), sneak toggling, list scrolling (push the cursor against a list's top / bottom edge),
- * the other stick (menu navigation in menus, see PadNav), and catching a button for the Controls panel.
+ * the D-pad and the other stick (going through menus and from panel to panel, see PadNav), and catching a button for the Controls panel.
  * It's "active" from the moment the controller is used until the real mouse moves; while active the game shows
  * its cursor and the controller's button names. The Input device setting changes that (InputDevice): 'keyboard'
  * keeps it asleep, 'controller' keeps it awake while a controller is connected.
+ * With the Controller cursor setting on "Snap to cells" there's no free cursor: PadSnap puts Pad.x / y (and so the
+ * mouse) on the selected cell or menu option instead.
  */
 const Pad = {
     active: false,
     x: 0, y: 0,          // the cursor (screen px)
     sneak: false,        // sneaking, toggled with the controller's sneak bind
     wheelPick: null,     // the action wheel option the other stick picked (its index): the cursor stays on it (drawWheel)
-    _t: 0, _scroll: 0, _captured: new Set(),
+    /** The sticks' dead zone (Settings > Controls > Controller: Stick dead zone): a stick pushed less than this counts as
+     *  not pushed. Every stick the game reads goes through dead() first, so the other stick thresholds in Pad / PadNav /
+     *  PadSnap / MenuView are measured from the dead zone's edge (0) to all the way (1). */
+    get deadzone(){ return Settings.padDeadzone(); },
+    vx: 0, vy: 0,        // the cursor's speed (px per second), easing toward what the stick asks for (see frame)
+    /** How quickly the cursor's speed follows the stick, in seconds (0 = at once): `start` when it speeds up or turns
+     *  (a short ramp, so a twitch of the stick doesn't fling it), `stop` when it slows down. `stop` is kept short so the
+     *  cursor stops where the stick is let go: from full speed it glides about cursorSpeed * stop px (900 * 0.012 = 11). */
+    smoothing: { start: 0.05, stop: 0.012 },
+    frames: 0,           // frames drawn (PadNav.settle waits for a menu's first frame)
+    _t: 0, _ft: 0, _scroll: 0, _captured: new Set(),
     connected(){ return typeof controller !== 'undefined' && !!controller && controller.connected; },
     /** A controller is connected and the Input device setting listens to it. */
     enabled(){ return this.connected() && InputDevice.pad(); },
-    /** Keys.update(), every tick: move the cursor, wake up when the controller is used. */
+    /** Keys.update(), every tick: wake up when the controller is used, the other stick (PadNav) and list scrolling.
+     *  The cursor itself moves every frame, in frame(). */
     update(){
         const now = performance.now(), dt = Math.min(0.1, (now - (this._t || now)) / 1000);
         this._t = now;
         if(!this.enabled()){ if(this.active) this.sleep(); return; }
-        const st = getInput(Binds.get('cursor', 'controller') + ':axis') || { x: 0, y: 0 };
-        const sx = st.x || 0, sy = st.y || 0, m = Math.hypot(sx, sy), dz = 0.15;
+        const st = this.dead(getInput(Binds.get('cursor', 'controller') + ':axis')), sy = st.y, m = Math.hypot(st.x, sy);
         const pressing = (controller.buttons || []).some(b => b && b.pressed);
-        if(!this.active && (m > dz || pressing || InputDevice.mode === 'controller')) this.wake();
+        if(!this.active && (m > 0 || pressing || InputDevice.mode === 'controller')) this.wake();
         if(!this.active) return;
         let scroll = 0;   // list rows per second this tick (handleInput scrolls the list under the cursor)
-        if(m > dz){
-            this.wheelPick = null;   // the cursor leaves the wheel option the other stick picked
-            const k = Math.pow((Math.min(1, m) - dz) / (1 - dz), 1.6) / m * Settings.cursorSpeed() * dt;   // gentle near the middle, for aiming
-            this.x = Math.max(0, Math.min(width - 1, this.x + sx * k));
-            let ny = Math.max(0, Math.min(height - 1, this.y + sy * k));
-            // edge scrolling: pushing the cursor past a list's top / bottom edge scrolls it instead (until its end)
-            const list = uiHitAll(this.x, this.y).find(r => r.kind === 'panel' && r.scroll);
-            if(list && Math.abs(sy) > 0.3){
-                const at = GameUI.scroll[list.scroll] || 0, edge = 14;
-                if(sy < 0 && ny < list.y + edge && at > 0){ ny = list.y + edge; scroll = sy * 12; }
-                else if(sy > 0 && ny > list.y + list.h - edge && at < (list.maxScroll || 0)){ ny = list.y + list.h - edge; scroll = sy * 12; }
-            }
-            this.y = ny;
+        const ns = this.dead(getInput(`stick@${this.otherStick()}:axis`));
+        if(PadSnap.on()){   // no cursor: the sticks and the D-pad move the selection (PadSnap)
+            PadSnap.tick(st, ns);
+        } else {
+            // edge scrolling: the cursor pushed against a list's top / bottom edge (frame() holds it there) scrolls the list (until its end)
+            if(Math.abs(sy) > 0.18 && this.edgeAt(this.x, this.y, this.y, sy)) scroll = sy * 12;
+            if(m > 0 || PadNav.open()) PadNav.hud = false;   // (moving the cursor takes it off the HUD's panels)
+            PadNav.tick(ns);   // the D-pad goes through the menu, the other stick switches panels (PadNav)
         }
-        // the other stick: in a menu it jumps to the next thing to select (PadNav), elsewhere it scrolls the list under the cursor
-        const ns = getInput(`stick@${this.otherStick()}:axis`) || { x: 0, y: 0 };
-        if(!PadNav.update(ns.x || 0, ns.y || 0) && Math.abs(ns.y || 0) > 0.35) scroll += ns.y * 14;
         if(scroll) this._scroll = Math.max(-2, Math.min(2, this._scroll + scroll * dt));
         else this._scroll = 0;
-        this.moveTo(this.x, this.y);
+        if(PadSnap.onCell()) PadSnap.pin();
+        else this.moveTo(this.x, this.y);   // (the camera may have moved: mouse.x / y follow)
     },
-    /** The stick that doesn't move the cursor ('left' / 'right'): menu navigation (PadNav). */
+    /**
+     * Every frame, before anything is drawn (the scene's render script): the cursor stick moves the cursor. It's done
+     * on frames, not on the 50-a-second game ticks, so it moves as smoothly as the screen redraws, like the real mouse
+     * (on ticks it stood still on some frames and jumped on others). The stick is read straight from the browser
+     * (stick()), since the engine only refreshes its copy of the controller on ticks.
+     */
+    frame(){
+        const now = performance.now(), dt = this._ft ? Math.min(0.1, (now - this._ft) / 1000) : 0;
+        this._ft = now;
+        this.frames++;
+        if(!this.active || !this.enabled()){ this.vx = this.vy = 0; return; }
+        if(PadSnap.on()){ this.vx = this.vy = 0; if(PadSnap.onCell()) PadSnap.pin(); return; }   // no cursor: it stays on the selected cell
+        const { x: sx, y: sy } = this.dead(this.stick(Binds.get('cursor', 'controller')));
+        const m = Math.hypot(sx, sy);
+        let tx = 0, ty = 0;   // the speed the stick asks for
+        if(m > 0){
+            const k = Math.pow(m, 1.6) / m * Settings.cursorSpeed();   // gentle near the middle, for aiming
+            tx = sx * k; ty = sy * k;
+        }
+        const tau = Math.hypot(tx, ty) < Math.hypot(this.vx, this.vy) ? this.smoothing.stop : this.smoothing.start;
+        const a = tau > 0 ? 1 - Math.exp(-dt / tau) : 1;
+        this.vx += (tx - this.vx) * a; this.vy += (ty - this.vy) * a;
+        if(m === 0 && Math.hypot(this.vx, this.vy) < 2){ this.vx = this.vy = 0; return; }   // stopped: it stays where PadNav / the wheel put it
+        if(m > 0) this.wheelPick = null;   // the cursor leaves the wheel option the other stick picked
+        let x = Math.max(0, Math.min(width - 1, this.x + this.vx * dt));
+        let y = Math.max(0, Math.min(height - 1, this.y + this.vy * dt));
+        const edge = Math.abs(sy) > 0.18 && this.edgeAt(x, this.y, y, sy);   // held at a list's edge while the list scrolls (update)
+        if(edge) y = edge.y;
+        const view = MenuView.edge(x, y, sx, sy, dt);   // ...or at the edge of a menu too big for the window, which scrolls
+        if(view){ x = view.x; y = view.y; }
+        this.moveTo(x, y);
+    },
+    /** A stick ({ x, y }) with the dead zone taken out: 0 inside it, then stretched so its edge is 0 and all the way is 1. */
+    dead(s){
+        const x = (s && s.x) || 0, y = (s && s.y) || 0, m = Math.hypot(x, y), dz = this.deadzone;
+        if(m <= dz) return { x: 0, y: 0 };
+        const k = Math.min(1, (m - dz) / (1 - dz)) / m;   // (a square stick gate's corners go past 1: kept at 1)
+        return { x: x * k, y: y * k };
+    },
+    /** A stick's position ('stick@left' / 'stick@right'), read from the browser now (the engine's copy is from the last tick). */
+    stick(input){
+        const side = input === 'stick@right' ? 'right' : 'left', i = side === 'right' ? 2 : 0;
+        const gp = navigator.getGamepads ? navigator.getGamepads()[controller.index] : null;
+        if(gp && gp.axes) return { x: gp.axes[i] || 0, y: gp.axes[i + 1] || 0 };
+        const s = controller.getStick(side) || {};
+        return { x: s.x || 0, y: s.y || 0 };
+    },
+    /** The scrollable list under (x, y) when `ny` is at or past its top (dir < 0) / bottom (dir > 0) edge and it can still
+     *  scroll that way: { list, y } with the y the cursor is held at. Else null. */
+    edgeAt(x, y, ny, dir){
+        const list = uiHitAll(x, y).find(r => r.kind === 'panel' && r.scroll);
+        if(!list) return null;
+        const at = GameUI.scroll[list.scroll] || 0, edge = 14;
+        if(dir < 0 && ny <= list.y + edge && at > 0) return { list, y: list.y + edge };
+        if(dir > 0 && ny >= list.y + list.h - edge && at < (list.maxScroll || 0)) return { list, y: list.y + list.h - edge };
+        return null;
+    },
+    /** The stick that doesn't move the cursor ('left' / 'right'): the panel stick (PadNav). */
     otherStick(){ return Binds.get('cursor', 'controller') === 'stick@right' ? 'left' : 'right'; },
     /** Put the cursor at (x, y) on screen; the mouse follows it. */
     moveTo(x, y){
@@ -8850,9 +9096,11 @@ const Pad = {
         this.active = true;
         this.x = Math.max(0, Math.min(width - 1, mouse.rawX || width / 2));
         this.y = Math.max(0, Math.min(height - 1, mouse.rawY || height / 2));
+        this.vx = this.vy = 0;
+        PadSnap.reset();   // (snap mode: the selection starts on the player's cell, or on the open menu)
         Cursor.pad = true;
     },
-    sleep(){ this.active = false; this.wheelPick = null; Cursor.pad = false; },   // (Cursor.set shows the real cursor again and hides the controller's)
+    sleep(){ this.active = false; this.wheelPick = null; this.vx = this.vy = 0; Cursor.pad = false; },   // (Cursor.set shows the real cursor again and hides the controller's)
     /** Whole list rows the right stick scrolled since last asked. */
     takeScroll(){ const n = Math.trunc(this._scroll); this._scroll -= n; return n; },
     /** Controller inputs held right now (a stick counts when pushed most of the way). */
@@ -8891,53 +9139,118 @@ for(const type of ['mousemove', 'mousedown', 'mouseup', 'click', 'dblclick', 'wh
 
 /**
  * Menus with a controller, the way console games do them. While a menu is open (the action wheel, the backpack,
- * a station, the item menu, the pause / settings menus, the level-up pick, the start menu), the stick that doesn't
- * move the cursor (the right stick by default, Pad.otherStick) puts the cursor on the next thing that can be selected:
- *   - the action wheel: the option in the direction the stick points (straight up = the option drawn straight above
- *     the cell), like an emote wheel. It stays picked when the stick is let go (Pad.wheelPick: drawWheel keeps the
- *     cursor on it while the wheel moves with the camera); moving the cursor stick drops it;
- *   - other menus: the nearest slot, button, slider or recipe row that way (held, it repeats). At the top / bottom row
- *     of a recipe list the list scrolls before the cursor leaves it; on a slider, left / right move it a step.
- * The controller's `interact` bind (A) selects what the cursor is on, like a left click (Keys.update). With only the
- * backpack / a station open and the cursor over the world, it still opens / closes stations as usual.
- * With a station open, the bumpers (`hotbarprev` / `hotbarnext`) switch between the backpack and the station instead
- * of changing the hotbar slot; each side keeps the slot it was left on.
+ * a station, the item menu, the pause / settings menus, the level-up pick, the start menu):
+ *   - the D-pad puts the cursor on the next thing that can be selected that way: the nearest slot, button, slider or
+ *     recipe row (held, it repeats). At the top / bottom row of a recipe list the list scrolls before the cursor
+ *     leaves it; on a slider, left / right move it a step. While the D-pad goes through a menu, the actions bound to
+ *     it wait (they get it back once it's let go with no menu open; see tick);
+ *   - the stick that doesn't move the cursor (the right stick by default, Pad.otherStick) is the panel stick: pushed
+ *     a way, it jumps to the panel there (the backpack, the armor, hand crafting or the open station, the hotbar, the
+ *     tutorial...; see groups), back on what it was on when it left that panel (else where the panel starts). A menu
+ *     of one panel (the pause menu, the item menu, the level-up pick) has nothing to switch to: there the panel stick
+ *     goes through the options like the D-pad;
+ *   - the action wheel: the option in the direction the stick or the D-pad points (straight up = the option drawn
+ *     straight above the cell), like an emote wheel. It stays picked when the stick is let go (Pad.wheelPick:
+ *     drawWheel keeps the cursor on it while the wheel moves with the camera); moving the cursor stick drops it.
+ * With no menu open the panel stick takes the cursor onto the HUD's panels (the hotbar, the clock and calendar, the
+ * tutorial's buttons) and the D-pad goes through them (`hud`), until the cursor stick moves it again.
+ * The controller's `move` bind (the "Selection" action, A) selects what the cursor is on, like a left click
+ * (Keys.update); over the world it walks there as usual.
+ * With a station open, the bumpers (`hotbarprev` / `hotbarnext`) also switch between the backpack and the station
+ * instead of changing the hotbar slot; each side keeps the slot it was left on.
+ * Snap mode (PadSnap) works the same way (its cursor stick also goes through menus), and settle() keeps the selection
+ * on something in a menu, since there's no cursor to see.
  */
 const PadNav = {
-    dir: null, next: 0,   // the direction the stick is held ('L' 'R' 'U' 'D') and when it repeats (performance.now ms)
-    last: {},             // where the cursor was left on each side ('inv' / 'station'): { ref } for a slot, else { x, y }
+    rep: {},              // each input's held direction (see repeat / flick): rep.dpad, rep.stick, rep.panel, rep.flick
+    last: {},             // where the cursor was left on each side ('inv' / 'station', the bumpers): { ref } for a slot, else { x, y }
+    visits: [],           // where the cursor was left in each panel, newest first (the panel stick goes back there): { ref } / { x, y }
     sliders: ['slider', 'itemSlider', 'dumpSlider'],
+    panelKinds: ['panel', 'itemMenu', 'confirmDelete', 'calendar', 'clock'],   // regions that are panels (see groups)
+    hud: false,           // going through the HUD's panels with no menu open (see tick; snap mode: PadSnap.focus 'hud')
+    _skip: new Set(),     // D-pad buttons held since before it started going through a menu: they count once let go
+    _key: null, _at: 0, _back: null,   // settle(): which menus were open, the frame they changed on, where a pop-up was opened from
+    _cache: null,         // targets / groups of the last frame drawn (GameUI.regions is rebuilt every frame)
     /** A menu the controller can go through is open. */
     open(){
         return !!(Menu.active || GameUI.paused || GameUI.choice || GameUI.wheel || GameUI.inventoryOpen || GameUI.station || GameUI.itemMenu || GameUI.confirmDelete);
     },
-    on(){ return Pad.active && !Binds.listening && this.open(); },
-    /** The controller's interact button selects (a left click) right now instead of interacting (see Keys.update). */
-    clicks(){
-        if(!this.on()) return false;
-        if(Menu.active || GameUI.paused || GameUI.choice || GameUI.wheel || GameUI.itemMenu || GameUI.confirmDelete) return true;
-        return !!uiHit(Pad.x, Pad.y);   // the backpack / a station: on the HUD it clicks, over the world it interacts as usual
+    on(){ return Pad.active && !Binds.listening && (this.hud || this.open()); },
+    /** The backpack / a station is the menu on top (nothing over it: no pop-up, wheel, pause or level-up pick). */
+    bag(){
+        return !!((GameUI.inventoryOpen || GameUI.station) && !Menu.active && !GameUI.wheel && !GameUI.itemMenu && !GameUI.confirmDelete && !GameUI.paused && !GameUI.choice);
     },
     /** A station is open with the backpack: the bumpers switch between the two (not the hotbar slot). */
     panels(){
         return !!(Pad.active && GameUI.station && GameUI.inventoryOpen && !GameUI.wheel && !GameUI.itemMenu && !GameUI.confirmDelete && !GameUI.paused && !GameUI.choice);
     },
-    /** Pad.update, every tick, with the other stick's position. Returns true while it's going through a menu. */
-    update(sx, sy){
+    /**
+     * Pad.update (free cursor) / PadSnap.tick, every tick. ps = the panel stick, cs = a stick that also goes through
+     * the options (snap mode's cursor stick, in a menu); both come in with the dead zone taken out (Pad.dead: 0 = its
+     * edge, 1 = all the way). The D-pad is read here. Returns true while it's going through a menu or the HUD.
+     */
+    tick(ps, cs = null){
         if(!GameUI.wheel) Pad.wheelPick = null;
-        if(!this.on()){ this.dir = null; return false; }
-        const m = Math.hypot(sx, sy), now = performance.now();
-        if(GameUI.wheel){ this.dir = null; if(m > 0.5) this.pickWheel(sx, sy); return true; }
-        if(m < 0.35) this.dir = null;
-        else if(m > 0.6 || this.dir){
-            let d = Math.abs(sx) >= Math.abs(sy) ? (sx > 0 ? 'R' : 'L') : (sy > 0 ? 'D' : 'U');
-            const v = { L: -sx, R: sx, U: -sy, D: sy };
-            if(this.dir && d !== this.dir && v[this.dir] > 0.35 && v[d] < v[this.dir] + 0.25) d = this.dir;   // near a diagonal: keep going the same way
-            if(d !== this.dir){ this.dir = d; this.next = now + 320; this.step(d); }
-            else if(now >= this.next){ this.next = now + 110; this.step(d); }
+        if(!Pad.active || Binds.listening){ this.rep = {}; return false; }   // (the Controls panel catches the D-pad as a bind)
+        const menu = this.open(), dp = this.dpad(menu || this.hud);
+        if(GameUI.wheel){   // the option the D-pad / the stick points at (snap mode: either stick)
+            const s = cs && Math.hypot(cs.x, cs.y) > Math.hypot(ps.x, ps.y) ? cs : ps;
+            if(dp) this.pickWheel(dp.x, dp.y);
+            else if(Math.hypot(s.x, s.y) > 0.41) this.pickWheel(s.x, s.y);
+            return true;
         }
+        if(!menu && !this.hud){   // nothing open: the panel stick goes onto the HUD panel that way
+            this.rep.dpad = this.rep.stick = this.rep.panel = null;
+            this.flick(ps, (ux, uy) => { if(this.toPanel(ux, uy)) this.hud = true; });
+            return false;
+        }
+        this.repeat('dpad', dp);
+        if(cs) this.repeat('stick', cs);
+        // the panel stick: over to another panel, or through the options when there's only the one panel (the pause menu...)
+        if(this.groups().length > 1){ this.rep.panel = null; this.flick(ps, (ux, uy) => this.toPanel(ux, uy)); }
+        else { this.rep.flick = null; this.repeat('panel', ps); }
         this.remember();
         return true;
+    },
+    /**
+     * The D-pad as a direction ({ x, y }: -1, 0 or 1 each, so two buttons make a diagonal), or null. `nav`: it goes
+     * through a menu / the HUD this tick. Then the buttons held are muted for the actions bound to them (Keys.mute: they
+     * wait until it's let go, so closing a menu with one held doesn't fire its action), and a button already held before
+     * that (the press that opened the menu) only counts once it's pressed again.
+     */
+    dpad(nav){
+        const held = ['up', 'down', 'left', 'right'].filter(d => getInput('dpad@' + d));
+        if(!nav){ this._skip = new Set(held); return null; }
+        for(const d of [...this._skip]) if(!held.includes(d)) this._skip.delete(d);
+        for(const d of held) Keys.mute.add('dpad@' + d);
+        const on = d => held.includes(d) && !this._skip.has(d);
+        const x = (on('right') ? 1 : 0) - (on('left') ? 1 : 0), y = (on('down') ? 1 : 0) - (on('up') ? 1 : 0);
+        return x || y ? { x, y } : null;
+    },
+    /** A held direction (a stick or the D-pad, `s` = { x, y } or null) going through a menu: a step at once, then, held,
+     *  a step every 110 ms after 320 ms. Each input keeps its own (rep[name]). */
+    repeat(name, s){
+        const st = this.rep[name] || (this.rep[name] = { dir: null, next: 0 });
+        const sx = s ? s.x : 0, sy = s ? s.y : 0, m = Math.hypot(sx, sy), now = performance.now();
+        if(m < 0.24){ st.dir = null; return; }
+        if(!(m > 0.53 || st.dir)) return;
+        let d = Math.abs(sx) >= Math.abs(sy) ? (sx > 0 ? 'R' : 'L') : (sy > 0 ? 'D' : 'U');
+        const v = { L: -sx, R: sx, U: -sy, D: sy };
+        if(st.dir && d !== st.dir && v[st.dir] > 0.24 && v[d] < v[st.dir] + 0.25) d = st.dir;   // near a diagonal: keep going the same way
+        if(d !== st.dir){ st.dir = d; st.next = now + 320; this.step(d); }
+        else if(now >= st.next){ st.next = now + 110; this.step(d); }
+    },
+    /** The panel stick: fn(ux, uy) (its direction) once each time it's pushed past half way, or swung a long way round
+     *  while held (no repeat: one push, one panel). */
+    flick(s, fn){
+        const st = this.rep.flick || (this.rep.flick = { a: null });
+        const m = Math.hypot(s.x, s.y);
+        if(m < 0.24){ st.a = null; return; }
+        if(m < 0.53) return;
+        const a = Math.atan2(s.y, s.x);
+        if(st.a != null && Math.abs(Math.atan2(Math.sin(a - st.a), Math.cos(a - st.a))) < 1) return;   // still the same push
+        st.a = a;
+        fn(s.x / m, s.y / m);
     },
     /** One push of the stick in a menu ('L' 'R' 'U' 'D'). */
     step(d){
@@ -8945,8 +9258,9 @@ const PadNav = {
         const list = this.targets();
         if(!list.length) return;
         const cur = this.at(list);
-        if(!cur){   // not on anything yet: the nearest one that way when the cursor is on a menu, else where the menu starts
-            const to = (uiHit(Pad.x, Pad.y) && this.toward({ x: Pad.x, y: Pad.y, w: 0, h: 0 }, list, dx, dy)) || this.landing(list);
+        if(!cur){   // not on anything yet: the nearest one that way when the cursor is in one of the panels (or on the HUD), else where the menu starts
+            const inPanel = this.hud || this.groups().some(g => Pad.x >= g.box.x && Pad.x <= g.box.x + g.box.w && Pad.y >= g.box.y && Pad.y <= g.box.y + g.box.h);
+            const to = (inPanel && this.toward({ x: Pad.x, y: Pad.y, w: 0, h: 0 }, list, dx, dy)) || this.landing(list);
             if(to) this.focus(to);
             return;
         }
@@ -8958,23 +9272,133 @@ const PadNav = {
         }
         if(to) this.focus(to);
     },
+    /** The last frame's targets and panels, worked out once per frame (and again when a menu opens or closes between frames). */
+    cached(){
+        const R = GameUI.regions, open = this.open();
+        const c = this._cache;
+        if(c && c.R === R && c.n === R.length && c.open === open) return c;
+        return this._cache = { R, n: R.length, open, list: this.findTargets(open), groups: null };
+    },
     /** What the cursor can land on: the slots, buttons, sliders and recipe rows (of lists without craft buttons) of the menu on top. */
-    targets(){
+    targets(){ return this.cached().list; },
+    findTargets(open){
         const R = GameUI.regions;
         let from = 0;   // a pop-up (the pause menu, the level-up pick, the item menu...) hides what's under it
         for(let k = R.length - 1; k >= 0; k--) if(R[k].kind === 'pauseScreen' || R[k].kind === 'itemMenu'){ from = k; break; }
         const out = [];
         for(let k = from; k < R.length; k++){
             const r = R[k];
+            if(from > 0 && r.tutorial) continue;   // (the tutorial panel is drawn over pop-ups, but they're modal)
             if(r.kind === 'slot' || r.kind === 'button' || this.sliders.includes(r.kind) || (r.kind === 'recipe' && !r.hasButton)) out.push(r);
+            else if(r.kind === 'clock' && !open) out.push(r);   // (on the HUD: the clock opens the calendar)
         }
         return out;
+    },
+    /**
+     * The panels the panel stick switches between: [{ box, list }], each panel region (a panel() box, the item menu,
+     * the calendar, the clock: panelKinds; not a recipe list or a search bar inside one) with the targets inside it (in
+     * the smallest one around a target's middle). Panels without targets (the stats, the skills panel) aren't there;
+     * targets in no panel (the level-up cards) make one of their own.
+     */
+    groups(){
+        const c = this.cached();
+        if(c.groups) return c.groups;
+        const boxes = GameUI.regions.filter(r => this.panelKinds.includes(r.kind) && !r.scroll && !r.text);
+        const by = new Map(), loose = [];
+        for(const t of c.list){
+            const x = t.x + t.w / 2, y = t.y + t.h / 2;
+            let best = null;
+            for(const b of boxes) if(x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h && (!best || b.w * b.h < best.w * best.h)) best = b;
+            if(!best){ loose.push(t); continue; }
+            if(!by.has(best)) by.set(best, []);
+            by.get(best).push(t);
+        }
+        const out = [...by].map(([box, list]) => ({ box, list }));
+        if(loose.length){
+            const x = Math.min(...loose.map(r => r.x)), y = Math.min(...loose.map(r => r.y));
+            out.push({ box: { x, y, w: Math.max(...loose.map(r => r.x + r.w)) - x, h: Math.max(...loose.map(r => r.y + r.h)) - y }, list: loose });
+        }
+        return c.groups = out;
+    },
+    /**
+     * The panel stick pushed toward (ux, uy): onto the panel that way, seen from the middle of the panel the cursor is
+     * in (or from the cursor): the one whose middle is nearest that direction (within 75°; a bit further off but much
+     * closer can win), on what it was on there before, else where it starts (enter). Panels sit at all angles to each
+     * other (the tutorial is up and left of the backpack), so the stick's own direction counts, not just 4 ways.
+     * Returns true when it moved.
+     */
+    toPanel(ux, uy){
+        const groups = this.groups();
+        if(!groups.length) return false;
+        const cur = this.at(this.targets()), inBox = (b, x, y) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
+        const here = cur ? groups.find(g => g.list.includes(cur)) : groups.find(g => inBox(g.box, Pad.x, Pad.y));
+        const fx = here ? here.box.x + here.box.w / 2 : Pad.x, fy = here ? here.box.y + here.box.h / 2 : Pad.y;
+        let best = null, bs = Infinity;
+        for(const g of groups){
+            if(g === here) continue;
+            const dx = g.box.x + g.box.w / 2 - fx, dy = g.box.y + g.box.h / 2 - fy, d = Math.hypot(dx, dy) || 1;
+            const c = (dx * ux + dy * uy) / d;   // cos of how far off the stick's direction it is
+            if(c < 0.26) continue;
+            const score = d * (1 + 4 * (1 - c));
+            if(score < bs){ bs = score; best = g; }
+        }
+        const to = best && this.enter(best);
+        if(to) this.focus(to);
+        return !!to;
+    },
+    /** Where the cursor goes in a panel: back on what it was on when it left (visits), else where the panel starts (landing). */
+    enter(g){
+        for(const v of this.visits){ const r = g.list.find(t => this.isVisit(v, t)); if(r) return r; }
+        return this.landing(g.list);
+    },
+    isVisit(v, t){ return v.ref ? t.kind === 'slot' && sameRef(t.ref, v.ref) : v.x >= t.x && v.x <= t.x + t.w && v.y >= t.y && v.y <= t.y + t.h; },
+    /** The target nearest the cursor, or null. */
+    nearest(list){
+        let best = null, bd = Infinity;
+        for(const r of list){ const d = Math.hypot(r.x + r.w / 2 - Pad.x, r.y + r.h / 2 - Pad.y); if(d < bd){ bd = d; best = r; } }
+        return best;
+    },
+    /**
+     * Snap mode, every tick in a menu (not the action wheel): with no cursor to see, the selection always has to be
+     * on something. When the open menus change it waits for the new one's first frame (its regions), then lands on
+     * where it starts (landing), or back where a pop-up (the item menu) was opened from when that closes. If what
+     * it was on goes away (a list scrolled, a slot vanished), it moves to the nearest target.
+     */
+    /** Which menus are open, as a string (settle lands again when it changes; a pop-up open = it ends in '|true'). */
+    menuKey(){
+        const pop = !!(GameUI.itemMenu || GameUI.confirmDelete);
+        return [Menu.active && Menu.view, GameUI.paused && (GameUI.settingsOpen ? 'settings:' + (GameUI.settingsView || '') + ':' + (GameUI.controlsPage || '') : GameUI.pauseView),
+            !!GameUI.choice, !!GameUI.inventoryOpen, GameUI.station && GameUI.station.kind, pop].join('|');
+    },
+    /** Stay where the cursor is in this menu (snap mode switched on from inside it: no landing elsewhere). */
+    keep(){ this._key = this.menuKey(); this._fresh = null; this._at = Pad.frames - 1; },
+    settle(){
+        const pop = !!(GameUI.itemMenu || GameUI.confirmDelete), key = this.menuKey();
+        if(key !== this._key){
+            const wasPop = this._key != null && this._key.endsWith('|true');
+            if(pop && !wasPop) this._back = { x: Pad.x, y: Pad.y };   // a pop-up opens: come back here when it closes
+            this._fresh = wasPop && !pop ? 'back' : 'land';
+            this._key = key; this._at = Pad.frames;
+            return;
+        }
+        if(Pad.frames <= this._at) return;   // the new menu hasn't been drawn yet
+        const list = this.targets();
+        if(!list.length) return;
+        if(this._fresh){
+            const back = this._fresh === 'back' && this._back;
+            this._fresh = null; this._back = null;
+            if(back){ Pad.moveTo(back.x, back.y); if(this.at(list)) return; }
+            const to = this.landing(list);
+            if(to) this.focus(to);
+            return;
+        }
+        if(!this.at(list)){ const to = this.nearest(list); if(to) this.focus(to); }
     },
     /** The target under the cursor (the top one), or null. */
     at(list){
         for(let k = list.length - 1; k >= 0; k--){
             const r = list[k];
-            if(Pad.x >= r.x && Pad.x <= r.x + r.w && Pad.y >= r.y && Pad.y <= r.y + r.h) return r;
+            if(inRegion(r, Pad.x, Pad.y)) return r;
         }
         return null;
     },
@@ -9000,8 +9424,12 @@ const PadNav = {
         const x = r.x + r.w / 2, y = r.y + r.h / 2;
         return GameUI.regions.find(p => p.kind === 'panel' && p.scroll && x >= p.x && x <= p.x + p.w && y >= p.y && y <= p.y + p.h) ?? null;
     },
-    /** Put the cursor on a target (a slider: on its knob, so selecting it doesn't move it). */
-    focus(r){ Pad.moveTo(this.knobX(r) ?? r.x + r.w / 2, r.y + r.h / 2); },
+    /** Put the cursor on a target (a slider: on its knob, so selecting it doesn't move it). In a scrolling menu
+     *  (MenuView) the menu first scrolls so all of the target shows. */
+    focus(r){
+        const d = MenuView.reveal(r);
+        Pad.moveTo((this.knobX(r) ?? r.x + r.w / 2) - d.x, r.y + r.h / 2 - d.y);
+    },
     knobX(r){
         if(r.kind === 'slider'){ const S = SLIDERS[r.id]; return r.sx + (S.get() - S.min) / (S.max - S.min) * r.sw; }
         const im = GameUI.itemMenu, it = im && refItem(im.ref);
@@ -9027,11 +9455,20 @@ const PadNav = {
         }
         this.focus(r);
     },
-    /** Where a menu starts: the open station's first slot, else the backpack's, else the first slot / button. */
+    /** Where a menu (or a panel) starts: with a station and the backpack open, the station's side (sideTarget), else start(). */
     landing(list){
         if(this.panels()){ const r = this.sideTarget('station', list); if(r) return r; }
-        const inv = player.inventory;
-        return list.find(r => r.kind === 'slot' && r.ref.box === inv && !inv.isHotbarSlot(r.ref.i))
+        return this.start(list);
+    },
+    /** The first of these in a list of targets: a backpack slot, another slot that isn't the hotbar (a chest, a machine,
+     *  the armor), a recipe row / Craft button, the hotbar slot in hand, any slot, a button (not a close × or the
+     *  tutorial's Skip: `close`). */
+    start(list){
+        const inv = player.inventory, hand = inv.hotbarSlot(GameUI.hotbar), bar = r => r.ref.box === inv && inv.isHotbarSlot(r.ref.i);
+        return list.find(r => r.kind === 'slot' && r.ref.box === inv && !bar(r))
+            || this.first(list.filter(r => r.kind === 'slot' && !bar(r)))
+            || this.first(list.filter(r => r.kind === 'recipe' || (r.kind === 'button' && r.shift)))
+            || list.find(r => r.kind === 'slot' && r.ref.box === inv && r.ref.i === hand)
             || this.first(list.filter(r => r.kind === 'slot')) || this.first(list.filter(r => !r.close)) || list[0];
     },
     /** The first target in reading order (the top row, then left to right). */
@@ -9051,10 +9488,7 @@ const PadNav = {
         const S = stationLayout(), I = inventoryLayout(), mine = list.filter(r => this.sideOf(r, S, I) === side), m = this.last[side];
         const back = m && (m.ref ? mine.find(r => r.kind === 'slot' && sameRef(r.ref, m.ref))
                                  : mine.find(r => m.x >= r.x && m.x <= r.x + r.w && m.y >= r.y && m.y <= r.y + r.h));
-        if(back) return back;
-        const inv = player.inventory;
-        return (side === 'inv' && mine.find(r => r.kind === 'slot' && r.ref.box === inv && !inv.isHotbarSlot(r.ref.i)))
-            || this.first(mine.filter(r => r.kind === 'slot')) || this.first(mine.filter(r => !r.close)) || null;
+        return back || (mine.length ? this.start(mine) : null);
     },
     /** A bumper with a station open: over to the other side (from neither side: LB goes to the backpack, RB to the station). */
     switchPanel(dir){
@@ -9062,11 +9496,17 @@ const PadNav = {
         const r = this.sideTarget(side ? (side === 'inv' ? 'station' : 'inv') : (dir < 0 ? 'inv' : 'station'), list);
         if(r) this.focus(r);
     },
-    /** Every tick in a menu: remember where the cursor is on each side (for switchPanel). */
+    /** Every tick in a menu: remember what the cursor is on, in its panel (for toPanel) and on its side (for switchPanel). */
     remember(){
-        if(!this.panels()) return;
-        const cur = this.at(this.targets()), side = cur && this.sideOf(cur);
-        if(side) this.last[side] = cur.kind === 'slot' ? { ref: cur.ref } : { x: cur.x + cur.w / 2, y: cur.y + cur.h / 2 };
+        const cur = this.at(this.targets());
+        if(!cur) return;
+        const v = cur.kind === 'slot' ? { ref: cur.ref } : { x: cur.x + cur.w / 2, y: cur.y + cur.h / 2 };
+        const side = this.panels() && this.sideOf(cur);
+        if(side) this.last[side] = v;
+        const top = this.visits[0];
+        if(top && this.isVisit(top, cur)) return;   // (still on it: most ticks)
+        const g = this.groups().find(q => q.list.includes(cur));   // one visit per panel: the newest
+        this.visits = [v, ...this.visits.filter(o => !(g && g.list.some(t => this.isVisit(o, t))))].slice(0, 12);
     },
     /** The action wheel: the option in the direction the stick points (by where each option is drawn around the cell). */
     pickWheel(sx, sy){
@@ -9081,11 +9521,157 @@ const PadNav = {
 };
 
 /**
+ * Snap selection: Settings > Controls > Controller cursor = "Snap to cells" (saved as Settings.data.padCursor:
+ * 'free' | 'snap'). While the controller is in use there's no cursor on screen; instead:
+ *   - in the world, the `cursor` stick (the left one by default) moves a selection from cell to cell (held, it keeps
+ *     going), drawn as a bright outline (worldOverlay). `move` ("Selection", A) walks there / uses the held item there /
+ *     attacks; `wheel` (X) opens the cell's action wheel. The HUD drawn over the cell doesn't get in the way (onCell);
+ *   - the other stick (the panel stick) jumps onto the HUD panel that way (the hotbar, the clock, the tutorial's
+ *     buttons), then from panel to panel, and the D-pad goes through what's in them (PadNav with `hud`); the cursor
+ *     stick goes back to the cell. Out on the cells the D-pad keeps its binds;
+ *   - in a menu the selection is always on one of its options (PadNav.settle), with a ring around it (drawFocus). The
+ *     cursor stick and the D-pad go through the slots and buttons, and the panel stick switches panels (the backpack,
+ *     the armor, the crafting / station menu, the hotbar...), or in a menu of one panel (pause, settings, the item
+ *     menu) goes through its options too. The action wheel: either stick or the D-pad picks the option that way.
+ * It puts Pad.x / y (and so the mouse) on the selected cell or option, so the rest of the game reads it like a mouse.
+ */
+const PadSnap = {
+    modes: ['free', 'snap'],
+    focus: 'world',   // what the selection is on: 'world' (a cell), 'hud' (a slot / button on the HUD) or 'menu'
+    cell: null,       // the selected cell { x, y }
+    aim: null,        // where the stick has been steering (world px, inside the cell): going straight up the hex grid zigzags, see step
+    held: false, next: 0, lastA: 0,   // the cursor stick is held, when it steps again (performance.now ms), the direction of the last step
+    get mode(){ return this.modes.includes(Settings.data.padCursor) ? Settings.data.padCursor : 'free'; },
+    set(m){
+        if(!this.modes.includes(m)) return;
+        Settings.data.padCursor = m; Settings.save();
+        this.reset();
+        if(PadNav.open()) PadNav.keep();   // (picked in the Controls panel: the selection stays on the picker)
+    },
+    /** Snap mode is on and the controller is in use. */
+    on(){ return Pad.active && this.mode === 'snap'; },
+    /** The selection is on a cell in the world (no menu open, not on the HUD): the mouse stands on that cell. */
+    onCell(){ return this.on() && this.focus === 'world' && !!this.cell && !PadNav.open(); },
+    /** Start over: on the player's cell (or, in a menu, where it starts). */
+    reset(){ this.focus = 'world'; this.cell = null; this.aim = null; this.held = false; PadNav._key = null; },
+    /** Pad.update, every tick, with the cursor stick (ls) and the other stick (rs); PadNav reads the D-pad. */
+    tick(ls, rs){
+        if(Binds.listening){ PadNav.hud = false; PadNav.tick(rs); return; }
+        if(PadNav.open()){
+            this.focus = 'menu'; this.held = false; PadNav.hud = false;
+            if(!GameUI.wheel) PadNav.settle();
+            PadNav.tick(rs, ls);   // the cursor stick and the D-pad go through it, the other stick switches panels (the action wheel: either stick)
+            return;
+        }
+        PadNav._key = null;   // (the next menu that opens starts fresh)
+        if(this.focus === 'menu') this.focus = 'world';   // the menus closed: back on the cell
+        const lm = Math.hypot(ls.x, ls.y);
+        if(this.focus === 'hud'){
+            if(lm > 0.2){   // the cursor stick: back to the cell (held, it goes on from there)
+                this.focus = 'world';
+                this.held = true; this.next = performance.now() + this.firstDelay(); this.lastA = Math.atan2(ls.y, ls.x);
+            }
+            else {
+                PadNav.hud = true;
+                PadNav.tick(rs);   // the D-pad goes through the HUD, the other stick from panel to panel
+                if(!PadNav.at(PadNav.targets())){ this.focus = 'world'; PadNav.hud = false; }   // what it was on went away
+                return;
+            }
+        }
+        PadNav.hud = false;
+        this.ensureCell();
+        PadNav.tick(rs);   // the other stick: onto the HUD panel that way (the D-pad keeps its binds here)
+        if(PadNav.hud){ this.focus = 'hud'; this.held = false; return; }
+        this.stepTick(ls, lm);
+    },
+    /**
+     * The cursor stick in the world (with the dead zone taken out, see Pad.dead): a step at once, then, held, a short
+     * pause and steps at the Selection speed setting (Settings.snapSpeed, cells per second with the stick all the way;
+     * pushed less, down to 40 % of it). Timed by the clock, not one step per tick, so the speed is the same at any rate.
+     */
+    stepTick(ls, m){
+        const now = performance.now();
+        if(m < 0.1){ this.held = false; return; }
+        if(!this.held){
+            if(m < 0.2) return;   // (just past the dead zone: the dead zone setting is what decides how far to push)
+            this.held = true; this.next = now + this.firstDelay(); this.step(ls.x / m, ls.y / m);
+            return;
+        }
+        const a = Math.atan2(ls.y, ls.x), turn = Math.abs(Math.atan2(Math.sin(a - this.lastA), Math.cos(a - this.lastA)));
+        if(turn > 0.9){ this.next = now + this.firstDelay(); this.step(ls.x / m, ls.y / m); return; }   // turned the stick a long way: that way at once
+        if(now < this.next) return;
+        const rate = Settings.snapSpeed() * (0.4 + 0.6 * Math.max(0, Math.min(1, (m - 0.2) / 0.6)));   // cells per second
+        this.next = Math.max(this.next + 1000 / rate, now - 100);   // (keeps the average rate between ticks, even on a slow frame rate)
+        this.step(ls.x / m, ls.y / m);
+    },
+    /** How long the stick is held after the first step before it repeats (ms): shorter at a higher Selection speed. */
+    firstDelay(){ return Math.max(120, Math.min(300, 3000 / Settings.snapSpeed())); },
+    /**
+     * One step toward direction (ux, uy): to the neighbouring cell that lies most that way, seen from `aim`. The aim
+     * moves along the stick's line, so holding the stick straight up (no neighbour is straight up on this grid) goes
+     * up-left, up-right, up-left... in a straight line instead of drifting off to one side. Only cells on screen.
+     */
+    step(ux, uy){
+        const zone = Theaya.zone, cur = this.cell;
+        if(!cur) return;
+        const c = zone.toWorld(cur.x, cur.y), p = this.aim || c;
+        this.lastA = Math.atan2(uy, ux);
+        let best = null, bs = 0.3;   // (at most ~70° off the stick's direction)
+        for(let k = 0; k < 6; k++){
+            const a = k * Math.PI / 3, n = zone.toCell(c.x + Math.cos(a) * HEX_W, c.y + Math.sin(a) * HEX_W);
+            if(!n || (n.x === cur.x && n.y === cur.y)) continue;
+            const w = zone.toWorld(n.x, n.y);
+            if(!this.visible(w)) continue;
+            const dx = w.x - p.x, dy = w.y - p.y, s = (dx * ux + dy * uy) / (Math.hypot(dx, dy) || 1);
+            if(s > bs + 1e-6){ bs = s; best = { n, w }; }
+        }
+        if(!best) return;
+        const adv = (best.w.x - c.x) * ux + (best.w.y - c.y) * uy;
+        let ax = p.x + ux * adv, ay = p.y + uy * adv;
+        const ox = ax - best.w.x, oy = ay - best.w.y, od = Math.hypot(ox, oy), lim = HEX_W * 0.4;
+        if(od > lim){ ax = best.w.x + ox / od * lim; ay = best.w.y + oy / od * lim; }   // (the aim stays inside the new cell)
+        this.cell = { x: best.n.x, y: best.n.y }; this.aim = { x: ax, y: ay };
+        this.pin();
+    },
+    /** A world point is on screen (with a small margin). */
+    visible(w){
+        const sp = World.camera.superPosition, sx = w.x - sp.x, sy = w.y - sp.y;
+        return sx >= 4 && sx <= width - 4 && sy >= 4 && sy <= height - 4;
+    },
+    /** A selected cell that's on screen: the one there was, else the player's. */
+    ensureCell(){
+        const zone = Theaya.zone;
+        if(this.cell && this.visible(zone.toWorld(this.cell.x, this.cell.y))) return;
+        const pc = playerCell();
+        if(!pc) return;
+        const w = zone.toWorld(pc.x, pc.y);
+        this.cell = { x: pc.x, y: pc.y }; this.aim = { x: w.x, y: w.y };
+    },
+    /** Put the cursor (the mouse) on the selected cell's middle; the camera moves, so this is done every frame and tick. */
+    pin(){
+        if(!this.cell) return;
+        const w = Theaya.zone.toWorld(this.cell.x, this.cell.y), sp = World.camera.superPosition;
+        Pad.moveTo(w.x - sp.x, w.y - sp.y);
+        mouse.x = w.x; mouse.y = w.y;   // (exactly the cell's middle, whatever the camera's origin)
+    },
+    /** hudLayer.render, last: a ring around the menu option / HUD button the selection is on (there's no cursor). */
+    drawFocus(){
+        if(!this.on() || this.focus === 'world') return;
+        const r = GameUI.wheel ? uiHitAll(Pad.x, Pad.y).find(q => q.kind === 'wheelOption') : PadNav.at(PadNav.targets());
+        if(!r) return;
+        push();
+        if(r.clip){ drawingContext.save(); drawingContext.beginPath(); drawingContext.rect(r.clip.x, r.clip.y, r.clip.w, r.clip.h); drawingContext.clip(); }   // (in a scrolling menu: only inside its view)
+        noFill(); stroke(255, 255, 255, 235); strokeWeight(2.5); rect(r.x - 3, r.y - 3, r.w + 6, r.h + 6, 8);   // (white: gold already marks the hotbar slot in hand)
+        if(r.clip) drawingContext.restore();
+        pop();
+    },
+};
+
+/**
  * Edge detection over getInput (pressed this tick / released this tick). Actions: 'default@<action>', true when
  * its keyboard bind OR its controller bind is down. The controller's `move` / `wheel` binds also count as the
- * left / right mouse buttons (menu clicks), and so does its `interact` bind in a menu (PadNav.clicks: then it isn't
- * `default@interact`); `realPressed` reads the real mouse only. The controller's sneak bind
- * toggles Pad.sneak instead of being held.
+ * left / right mouse buttons (menu clicks: `move` is what selects in menus); `realPressed` reads the real mouse
+ * only. The controller's sneak bind toggles Pad.sneak instead of being held.
  */
 const Keys = {
     fixed: ['key@shift', 'mouse@left', 'mouse@right', 'mouse@middle'],   // UI clicks and the Shift+click modifier
@@ -9100,24 +9686,31 @@ const Keys = {
         DoubleClick.check();
         const down = input => !!input && !this.mute.has(input) && !!getInput(input);
         const padOn = Pad.enabled(), kbOn = InputDevice.keyboard();   // the devices the Input device setting listens to
-        // in a menu the controller's interact button selects (a left click), from its press until it's let go (PadNav.clicks)
-        const sel = padOn && down(Binds.get('interact', 'controller'));
-        if(!sel) this.select = false;
-        else if(!this._selWas && PadNav.clicks()) this.select = true;
-        this._selWas = sel;
         for(const a of Binds.buttonActions){
             const kb = kbOn && Binds.actions.includes(a) ? Binds.get(a) : null;
             const pb = padOn && Binds.padActions.includes(a) ? Binds.get(a, 'controller') : null;
             let v = down(kb) || (!!DoubleClick.press && kb === DoubleClick.press);
-            this.pad[a] = down(pb) && !(a === 'interact' && this.select);
+            this.pad[a] = down(pb);
             if(a !== 'sneak') v = v || this.pad[a];
             this.now['default@' + a] = v;
         }
         for(const k of this.fixed){ this.real[k] = down(k); this.now[k] = kbOn && this.real[k]; }   // (real: the Controls panel catches mouse binds from it)
-        this.now['mouse@left']  = this.now['mouse@left']  || !!this.pad.move || this.select;    // the controller clicks menus too
+        this.now['mouse@left']  = this.now['mouse@left']  || !!this.pad.move;    // the controller clicks / selects in menus too
         this.now['mouse@right'] = this.now['mouse@right'] || !!this.pad.wheel;
-        // the controller's sneak: press to start, press again to stop (it needs the Hunter skill)
-        if(this.pad.sneak && !this.padPrev.sneak && skillLevel('hunter') > 0) Pad.sneak = !Pad.sneak;
+        // The controller's sneak bind is also its Shift (like the keyboard, where both are Shift): held, it counts as Shift
+        // (with the select button: Shift+click); pressed on a slot or a Craft button it Shift+clicks it right there (quick
+        // move a stack / craft max). Anywhere else it toggles sneaking (press to start, again to stop; needs the Hunter skill).
+        this.now['key@shift'] = this.now['key@shift'] || !!this.pad.sneak;
+        if(this.pad.sneak && !this.padPrev.sneak){
+            if(this.quickTarget()) this.now['mouse@left'] = true;   // (a one-tick click: a slot acts when it's let go, next tick)
+            else if(skillLevel('hunter') > 0) Pad.sneak = !Pad.sneak;
+        }
+    },
+    /** What the controller's sneak bind Shift+clicks when it's pressed: a slot or a Craft button under the cursor / selection (null: it sneaks). */
+    quickTarget(){
+        if(!Pad.active || PadSnap.onCell()) return null;
+        const hit = uiHit(mouse.rawX, mouse.rawY);
+        return hit && (hit.kind === 'slot' || (hit.kind === 'button' && hit.shift && hit.enabled !== false)) ? hit : null;
     },
     down(k){ return !!this.now[k]; },
     pressed(k){ return !!this.now[k] && !this.prev[k]; },
@@ -9172,8 +9765,12 @@ const DoubleClick = {
     },
 };
 window.addEventListener('mousedown', e => { if(e.button === 0) DoubleClick.clicks.push(performance.now()); });
-const _wheelInput = { steps: 0 };
-window.addEventListener('wheel', e => { if(e.deltaY) _wheelInput.steps += Math.sign(e.deltaY); }, { passive: true });
+const _wheelInput = { steps: 0, dx: 0, dy: 0 };   // steps: notches down (+) / up (lists, hotbar); dx / dy: px (scrolling menus, MenuView)
+window.addEventListener('wheel', e => {
+    if(e.deltaY) _wheelInput.steps += Math.sign(e.deltaY);
+    const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;   // (lines / pages -> px)
+    _wheelInput.dx += e.deltaX * k; _wheelInput.dy += e.deltaY * k;
+}, { passive: true });
 window.addEventListener('keydown', e => {
     const name = e.key === ' ' ? 'space' : String(e.key).toLowerCase();
     if(Binds.listening){   // the Controls panel is waiting for a key: this one is the new bind
@@ -9200,7 +9797,7 @@ function uiHitAll(mx, my){
     const out = [];
     for(let k = GameUI.regions.length - 1; k >= 0; k--){
         const r = GameUI.regions[k];
-        if(mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h) out.push(r);
+        if(inRegion(r, mx, my)) out.push(r);   // (a region in a scrolling menu only counts where its view shows it, see MenuView)
     }
     return out;
 }
@@ -9563,6 +10160,15 @@ function pauseOnLeave(){
 
 /** Input while paused: only the menu (the pause / close keys and clicks on its buttons). */
 function handlePausedInput(hit){
+    // the mouse wheel scrolls a menu that doesn't fit the window (MenuView)
+    const consoleBlocks = typeof DevConsole !== 'undefined' && DevConsole.blocksInput && DevConsole.blocksInput('mouse');
+    if(!consoleBlocks && (_wheelInput.dx || _wheelInput.dy)) MenuView.wheel(_wheelInput.dx, _wheelInput.dy, Keys.down('key@shift'));
+    _wheelInput.steps = 0; _wheelInput.dx = _wheelInput.dy = 0;
+    if(MenuView.drag){   // dragging a menu's scroll bar
+        if(Keys.down('mouse@left')) MenuView.dragTo(mouse.rawX, mouse.rawY);
+        else MenuView.drag = null;
+        return;
+    }
     if(Binds.listening){   // the Controls panel waits for a new bind (keys come in through the keydown listener)
         const cancelClick = Keys.realPressed('mouse@left') && hit && hit.kind === 'button' && hit.cancelsBind;
         if(cancelClick) Binds.cancel();
@@ -9577,6 +10183,7 @@ function handlePausedInput(hit){
         return;
     }
     if(Keys.pressed('default@close')){
+        if(LanguagePicker.close()) return;   // an open drop down closes first
         if(GameUI.settingsOpen && GameUI.settingsView) closeControls();   // Controls goes back to the settings
         else if(GameUI.settingsOpen) closeSettings();   // the settings menu goes back to the pause menu
         else if(GameUI.pauseView !== 'main') GameUI.pauseView = 'main';
@@ -9588,6 +10195,8 @@ function handlePausedInput(hit){
         else { GameUI.sliderDrag = null; Settings.save(); }
         return;
     }
+    if(Keys.pressed('mouse@left') && hit && hit.dismiss){ hit.dismiss(); return; }   // a click outside an open drop down's list closes it
+    if(Keys.pressed('mouse@left') && hit && hit.kind === 'menuScroll'){ MenuView.grab(hit, mouse.rawX, mouse.rawY); return; }
     if(Keys.pressed('mouse@left') && hit && hit.kind === 'slider'){
         GameUI.sliderDrag = { id: hit.id, sx: hit.sx, sw: hit.sw };
         setSliderAt(GameUI.sliderDrag, mouse.rawX);
@@ -9600,7 +10209,8 @@ function handleInput(){
     Keys.update();
     const consoleBlocks = typeof DevConsole !== 'undefined' && DevConsole.blocksInput && DevConsole.blocksInput('mouse');
     const mx = mouse.rawX, my = mouse.rawY;
-    const hits = uiHitAll(mx, my), hit = hits[0] ?? null;
+    // (the controller's snap selection on a cell: whatever HUD is drawn over that cell doesn't take its presses)
+    const hits = PadSnap.onCell() ? [] : uiHitAll(mx, my), hit = hits[0] ?? null;
 
     if(GameUI.choice){   // level-up pick: click a card or press the hotbar keys 1 / 2 / 3, then confirm it
         const c = GameUI.choice;
@@ -9641,9 +10251,9 @@ function handleInput(){
     if(Keys.pressed('default@hotbarprev')){ if(PadNav.panels()) PadNav.switchPanel(-1); else GameUI.hotbar = (GameUI.hotbar + 5) % 7 + 1; }
     if(Keys.pressed('default@hotbarnext')){ if(PadNav.panels()) PadNav.switchPanel(1); else GameUI.hotbar = GameUI.hotbar % 7 + 1; }
 
-    // Mouse wheel: scroll a list under the mouse, otherwise change hotbar slot. The controller's other stick scrolls lists only.
+    // Mouse wheel: scroll a list under the mouse, otherwise change hotbar slot. The controller's free cursor held at a list's edge scrolls it too (Pad).
     const steps = consoleBlocks ? 0 : _wheelInput.steps, padSteps = Pad.takeScroll();
-    _wheelInput.steps = 0;
+    _wheelInput.steps = 0; _wheelInput.dx = _wheelInput.dy = 0;
     if(steps || padSteps){
         const list = hits.find(r => r.scroll);
         if(list) GameUI.scroll[list.scroll] = Math.max(0, GameUI.scroll[list.scroll] + steps + padSteps);
@@ -9715,6 +10325,7 @@ function gameTick(dt){
     const walk = areaZones.home._linked && areaZones.home._linked.get(player);
     if(walk && walk.move && walk.move.settings) walk.move.settings.speed = playerSpeed();
     if(!Tutorial.active) Clock.advance(dt);   // the tutorial's clock stands still (no nightfall, no weather changes)
+    AutoSave.tick();   // a new day: auto save (12c)
     Weather.tick(dt);
     if(!Tutorial.active) tickSurvival(dt);   // the tutorial is calm: no hunger, thirst or monsters
     tickJob(dt);
@@ -10245,6 +10856,29 @@ function cellOutline(x, y, col, weight = 2){
     beginShape(); for(const p of poly) vertex(p.x, p.y); endShape(CLOSE);
     pop();
 }
+/**
+ * The selected cell (under the mouse, or the controller's snap selection): a dark halo under a bright edge so it
+ * reads on light and dark ground alike, and a faint tint of `rgb` inside. `strong` (snap mode, or a quick action)
+ * makes it thicker; `pulse` (snap mode, where there is no cursor) adds a breathing inner ring.
+ */
+function selectionOutline(x, y, rgb, strong = false, pulse = false){
+    const poly = Theaya.zone.cellPolygon(x, y);
+    if(!poly.length) return;
+    const [r, g, b] = rgb, weight = strong ? 3.5 : 2.5;
+    const shape = (pts) => { beginShape(); for(const p of pts) vertex(p.x, p.y); endShape(CLOSE); };
+    push();
+    noStroke(); fill(r, g, b, strong ? 46 : 30); shape(poly);                       // the tint
+    noFill(); stroke(0, 0, 0, 150); strokeWeight(weight + 3); shape(poly);          // the halo
+    stroke(r, g, b, 245); strokeWeight(weight); shape(poly);                        // the edge
+    if(pulse){
+        const k = 0.5 + 0.5 * Math.sin(performance.now() / 1000 * 4);
+        let cx = 0, cy = 0; for(const p of poly){ cx += p.x; cy += p.y; } cx /= poly.length; cy /= poly.length;
+        const s = 0.62 + 0.12 * k;
+        stroke(r, g, b, 110 + 110 * k); strokeWeight(1.5);
+        shape(poly.map(p => ({ x: cx + (p.x - cx) * s, y: cy + (p.y - cy) * s })));
+    }
+    pop();
+}
 function ringArc(cx, cy, r, frac, col, weight){
     push(); noFill(); stroke(col); strokeWeight(weight);
     beginShape();
@@ -10274,11 +10908,13 @@ const worldOverlay = {
         // hovered / targeted cells
         drawHeartRadius();
         if(Tutorial.active) Tutorial.drawWorld();
-        if(!Menu.active && !GameUI.wheel && !uiHit(mouse.rawX, mouse.rawY)){
+        const snap = PadSnap.onCell();   // the controller's snap selection: brighter, it's all there is to see (no cursor)
+        if(!Menu.active && !GameUI.wheel && (snap || !uiHit(mouse.rawX, mouse.rawY))){
             const hc = zone.toCell(mouse.x, mouse.y);
             if(hc){
                 const q = quickActionFor(hc.x, hc.y, mouse.x, mouse.y);   // gold = left click uses the tool here, red = it can't
-                cellOutline(hc.x, hc.y, !q ? 'rgba(255,255,255,0.55)' : q.reason ? 'rgba(255,110,90,0.8)' : '#ffd75e', q ? 3 : 2);
+                const rgb = !q ? [255, 255, 255] : q.reason ? [255, 110, 90] : [255, 215, 94];
+                selectionOutline(hc.x, hc.y, rgb, !!(q || snap), snap);
             }
         }
         if(GameUI.wheel) cellOutline(GameUI.wheel.x, GameUI.wheel.y, '#ffd75e', 3);
@@ -10508,7 +11144,162 @@ theayaScene.addObject(skyLayer);
 /* ----- HUD (screen space) ----- */
 const SLOT = 46, SLOT_GAP = 5;
 
-function region(x, y, w, h, props){ const r = Object.assign({ x, y, w, h }, props); GameUI.regions.push(r); return r; }
+/**
+ * Menus that might not fit the window (the pause menu, Settings, Controls) are drawn through MenuView.draw(id, w, h,
+ * fn): fn(x, y) draws the panel with its top-left at (x, y), centered as before when it fits. When it's wider or
+ * taller than the window (less a small margin), the panel is drawn in a window-sized view instead: clipped to it,
+ * scrolled, with scroll bars on its edges. It scrolls with the mouse wheel (Shift + wheel or a sideways swipe: across),
+ * by dragging a bar, with the controller's free cursor pushed against an edge (edge), and to whatever the controller's
+ * menu navigation selects (PadNav.focus -> reveal). Nothing else changes for the drawing code: while a view is being
+ * drawn, region() puts its regions where they are on screen and only lets them be hit inside the view (r.clip),
+ * and the mouse is moved into the panel's coordinates (so hover checks work) and put back afterwards.
+ */
+const MenuView = {
+    margin: 8,
+    cur: null,        // the view being drawn right now, or null
+    views: {},        // id -> the view as last drawn: { id, x, y, w, h (on screen), cw, ch (the panel), mx, my (most it scrolls), sx, sy, frame, bars }
+    scroll: {},       // id -> { x, y }: how far it's scrolled (px)
+    drag: null,       // a scroll bar being dragged: { id, axis, grab }
+    lastId: null,     // the view that scrolls, drawn last
+    draw(id, w, h, fn){
+        const M = this.margin, fitW = w <= width - 2 * M, fitH = h <= height - 2 * M;
+        const px = fitW ? Math.round(width / 2 - w / 2) : M, py = fitH ? Math.max(M, Math.round(height / 2 - h / 2)) : M;
+        const prev = this.views[id];
+        if(!this.scroll[id] || !prev || prev.frame < Pad.frames - 1) this.scroll[id] = { x: 0, y: 0 };   // (opened again: from the top)
+        const v = { id, x: px, y: py, w: fitW ? w : width - 2 * M, h: fitH ? h : height - 2 * M, cw: w, ch: h, frame: Pad.frames };
+        v.mx = Math.max(0, w - v.w); v.my = Math.max(0, h - v.h);
+        const s = this.scroll[id];
+        s.x = Math.max(0, Math.min(v.mx, s.x)); s.y = Math.max(0, Math.min(v.my, s.y));
+        v.sx = s.x; v.sy = s.y;
+        this.views[id] = v;
+        if(!v.mx && !v.my){ fn(px, py); return; }   // it fits: drawn as it always was
+        this.lastId = id;
+        region(v.x, v.y, v.w, v.h, { kind:'menuView', view: id });   // (under everything in it)
+        const real = { x: mouse.rawX, y: mouse.rawY }, inside = this.inside(v, real.x, real.y);
+        push();
+        drawingContext.save();
+        drawingContext.beginPath(); drawingContext.rect(v.x, v.y, v.w, v.h); drawingContext.clip();
+        translate(-v.sx, -v.sy);
+        mouse.rawX = inside ? real.x + v.sx : -1e6; mouse.rawY = inside ? real.y + v.sy : -1e6;   // (outside the view nothing in it is hovered)
+        this.cur = v;
+        try { fn(px, py); }
+        finally {
+            this.cur = null;
+            mouse.rawX = real.x; mouse.rawY = real.y;
+            drawingContext.restore();
+            pop();
+        }
+        this.drawBars(v);
+    },
+    inside(v, x, y){ return x >= v.x && x <= v.x + v.w && y >= v.y && y <= v.y + v.h; },
+    /** The view that scrolls in the menu shown now (drawn in the last frame), or null. (Pad.frame runs at the start of
+     *  a frame, before the menu is drawn again: then the last frame is Pad.frames - 1.) */
+    shown(){
+        const v = this.views[this.lastId];
+        return v && v.frame >= Pad.frames - 1 && (v.mx || v.my) ? v : null;
+    },
+    /** Scroll a view by (dx, dy) px; returns how far it really moved. */
+    by(id, dx, dy){
+        const v = this.views[id], s = this.scroll[id];
+        if(!v || !s) return { x: 0, y: 0 };
+        const ox = s.x, oy = s.y;
+        s.x = Math.max(0, Math.min(v.mx, s.x + dx)); s.y = Math.max(0, Math.min(v.my, s.y + dy));
+        return { x: s.x - ox, y: s.y - oy };
+    },
+    /** The mouse wheel (px): down / up, or across with Shift, a sideways swipe, or when it only scrolls across. */
+    wheel(dx, dy, shift){
+        const v = this.shown();
+        if(!v) return;
+        if(shift && !dx){ dx = dy; dy = 0; }
+        if(!v.my && !dx){ dx = dy; dy = 0; }
+        this.by(v.id, dx, dy);
+    },
+    /** Scroll a region's view so all of it shows (PadNav.focus). Returns how far it moved on screen ({ x, y } to subtract). */
+    reveal(r){
+        const v = r && r.view && this.views[r.view];
+        if(!v || (!v.mx && !v.my)) return { x: 0, y: 0 };
+        const pad = 10, b = { l: v.x + pad, t: v.y + pad, r: v.x + v.w - pad, b: v.y + v.h - pad };
+        const dx = r.x < b.l ? r.x - b.l : r.x + r.w > b.r ? Math.min(r.x - b.l, r.x + r.w - b.r) : 0;
+        const dy = r.y < b.t ? r.y - b.t : r.y + r.h > b.b ? Math.min(r.y - b.t, r.y + r.h - b.b) : 0;
+        return this.by(v.id, dx, dy);
+    },
+    /** The controller's free cursor pushed against the view's edge (Pad.frame): it scrolls, and the cursor stays at the edge. */
+    edge(x, y, sx, sy, dt){
+        const v = this.shown();
+        if(!v || !this.inside({ x: v.x - 30, y: v.y - 30, w: v.w + 60, h: v.h + 60 }, x, y)) return null;
+        const E = 16, speed = 700, s = this.scroll[v.id];
+        let nx = x, ny = y, did = false;
+        if(x >= v.x && x <= v.x + v.w){
+            if(sy > 0.18 && y > v.y + v.h - E && s.y < v.my){ this.by(v.id, 0, sy * speed * dt); ny = v.y + v.h - E; did = true; }
+            else if(sy < -0.18 && y < v.y + E && s.y > 0){ this.by(v.id, 0, sy * speed * dt); ny = v.y + E; did = true; }
+        }
+        if(y >= v.y && y <= v.y + v.h){
+            if(sx > 0.18 && x > v.x + v.w - E && s.x < v.mx){ this.by(v.id, sx * speed * dt, 0); nx = v.x + v.w - E; did = true; }
+            else if(sx < -0.18 && x < v.x + E && s.x > 0){ this.by(v.id, sx * speed * dt, 0); nx = v.x + E; did = true; }
+        }
+        return did ? { x: nx, y: ny } : null;
+    },
+    /** The scroll bars on the view's right / bottom edge (thumb length = how much of the panel shows). */
+    drawBars(v){
+        v.bars = {};
+        const BW = 6, inset = 3;   // bar width, gap to the view's edge
+        const bar = (axis, tx, ty, len, size, max, at) => {
+            const thumb = Math.max(28, len * size / (size + max)), pos = max ? at / max * (len - thumb) : 0;
+            noStroke(); fill(255, 255, 255, 28);
+            if(axis === 'y') rect(tx, ty, BW, len, 3); else rect(tx, ty, len, BW, 3);
+            fill(this.drag && this.drag.id === v.id && this.drag.axis === axis ? '#ffe9a0' : 'rgba(255,215,94,0.75)');
+            if(axis === 'y') rect(tx, ty + pos, BW, thumb, 3); else rect(tx + pos, ty, thumb, BW, 3);
+            v.bars[axis] = { start: axis === 'y' ? ty : tx, len, thumb, pos };
+            region(axis === 'y' ? tx - 4 : tx, axis === 'y' ? ty : ty - 4, axis === 'y' ? BW + 8 : len, axis === 'y' ? len : BW + 8, { kind:'menuScroll', view: v.id, axis });
+        };
+        if(v.my) bar('y', v.x + v.w - BW - inset, v.y + inset, v.h - 2 * inset - (v.mx ? BW + inset : 0), v.h, v.my, v.sy);
+        if(v.mx) bar('x', v.x + inset, v.y + v.h - BW - inset, v.w - 2 * inset - (v.my ? BW + inset : 0), v.w, v.mx, v.sx);
+    },
+    /** A left click on a scroll bar: grab its thumb (or, on the track, jump so the thumb centers on the mouse). */
+    grab(r, mx, my){
+        const v = this.views[r.view], b = v && v.bars && v.bars[r.axis];
+        if(!b) return;
+        const m = r.axis === 'y' ? my : mx, at = b.start + b.pos;
+        this.drag = { id: r.view, axis: r.axis, grab: m >= at && m <= at + b.thumb ? m - at : b.thumb / 2 };
+        this.dragTo(mx, my);
+    },
+    /** While a bar is held: the thumb follows the mouse. */
+    dragTo(mx, my){
+        const d = this.drag, v = d && this.views[d.id], b = v && v.bars && v.bars[d.axis];
+        if(!b) return;
+        const m = d.axis === 'y' ? my : mx, k = Math.max(0, Math.min(1, (m - d.grab - b.start) / Math.max(1, b.len - b.thumb)));
+        const s = this.scroll[d.id];
+        if(d.axis === 'y') s.y = k * v.my; else s.x = k * v.mx;
+    },
+};
+/**
+ * One line of help text kept within maxW (a footer like the backpack's, where the text is longer in some languages or
+ * with some binds): a smaller font first (down to minSize), then whole " | " parts dropped from the end, so a text puts
+ * its least needed part last. Draws with the current fill / alignment.
+ */
+function fitLine(t, x, y, maxW, minSize = 9){
+    const size = textSize();
+    for(let s = size; s > minSize && textWidth(t) > maxW; ) textSize(s -= 0.5);
+    const parts = String(t).split(/(\s*[|｜]\s*)/);   // text, separator, text, ...
+    while(parts.length > 2 && textWidth(parts.join('')) > maxW) parts.splice(-2, 2);
+    text(parts.join(''), x, y);
+    textSize(size);
+}
+function region(x, y, w, h, props){
+    const r = Object.assign({ x, y, w, h }, props), v = MenuView.cur;
+    if(v){   // drawn in a scrolling menu (MenuView): where it is on screen, and it's only hit where the view shows it
+        r.x -= v.sx; r.y -= v.sy;
+        if(r.sx != null) r.sx -= v.sx;   // (a slider's bar)
+        r.view = v.id; r.clip = { x: v.x, y: v.y, w: v.w, h: v.h };
+    }
+    GameUI.regions.push(r);
+    return r;
+}
+/** A point is on a region (and inside its scrolling menu's view, when it's in one). */
+function inRegion(r, x, y){
+    return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
+        && (!r.clip || (x >= r.clip.x && x <= r.clip.x + r.clip.w && y >= r.clip.y && y <= r.clip.y + r.clip.h));
+}
 function panel(x, y, w, h, title = null, props = {}){
     noStroke(); fill(18, 22, 30, 225); rect(x, y, w, h, 10);
     stroke(255, 255, 255, 30); noFill(); rect(x + 0.5, y + 0.5, w - 1, h - 1, 10);
@@ -11859,10 +12650,9 @@ function drawInventory(){
     fill('#bcd6ff'); textSize(10.5); textAlign(CENTER, BOTTOM); text(T('inv.def', { def: playerDefense() }), gx + 32, L.y + L.h - 7);
     noStroke(); fill(150); textSize(10.5); textAlign(LEFT, BOTTOM);
     const shiftHelp = openContainer() ? T('inv.shiftStation', { station: STATION_TITLES[GameUI.station.kind].toLowerCase() }) : T('inv.shiftDefault');
-    const pb = a => bindLabel(Binds.get(a, 'controller'));   // with a controller: its way of moving stacks (PadNav)
-    const panels = GameUI.station ? T('inv.helpPadPanels', { prev: pb('hotbarprev'), next: pb('hotbarnext'), station: STATION_TITLES[GameUI.station.kind].toLowerCase() }) : '';
-    text(Pad.active ? T('inv.helpPad', { select: pb('interact'), nav: T('pad.stick.' + Pad.otherStick()), split: pb('wheel'), panels })
-                    : T('inv.help', { shift: shiftHelp }), L.x + 14, L.y + L.h - 7);
+    const pb = a => bindLabel(Binds.get(a, 'controller'));   // with a controller: its way of moving stacks, the panel stick and the D-pad (PadNav)
+    fitLine(Pad.active ? T('inv.helpPad', { select: pb('move'), quick: pb('sneak'), split: pb('wheel'), panel: T('pad.stick.' + Pad.otherStick()), nav: T('pad.dpad') })
+                       : T('inv.help', { shift: shiftHelp }), L.x + 14, L.y + L.h - 7, L.w - 28);
     if(L.craft){
         const c = L.craft;
         panel(c.x, c.y, c.w, c.h, T('inv.handCrafting'));
@@ -11875,7 +12665,7 @@ function drawCloseButton(L){
     button(L.x + L.w - 32, L.y + 9, 22, 20, '×', true, () => closeMenus(), true).close = true;   // (PadNav doesn't start a menu on it)
 }
 /** A station panel's "... to close" line. With a controller {interact} is left out: in menus it selects (PadNav). */
-const stationCloseText = (craftMax = false) => T(Pad.active ? 'station.closePad' : craftMax ? 'station.closeCraftMax' : 'station.close', keyVars());
+const stationCloseText = (craftMax = false) => T(Pad.active ? (craftMax ? 'station.closePadCraftMax' : 'station.closePad') : craftMax ? 'station.closeCraftMax' : 'station.close', keyVars());
 
 function stationLayout(){
     const st = GameUI.station, cb = st && blockAt(st.x, st.y), slots = cb && cb.box ? cb.box.size : 0;   // a container (chest) shows its slots in a grid
@@ -12086,7 +12876,7 @@ function drawRecipeList(x, y, w, h, recipes, scrollKey, verb, onCraft, source = 
             text(p.t, tx, ry + 24);
             tx += textWidth(p.t) + 12;
         }
-        if(onCraft) button(x + w - 72, ry + 9, 64, 24, verb, ok, (shift) => onCraft(r, shift), true);
+        if(onCraft) button(x + w - 72, ry + 9, 64, 24, verb, ok, (shift) => onCraft(r, shift), true).shift = true;   // (Shift+click: craft max / load it all; the controller's sneak bind does it too, Keys.quickTarget)
     }
     if(maxScroll > 0){
         // grabbable: drag the thumb, or click the track to jump there (see handleInput: kind 'scrollbar')
@@ -12244,7 +13034,8 @@ function drawToasts(){
 function controlsList(){
     const key = a => bindLabel(Binds.shown(a)), walk = key('move'), pad = Pad.active;   // the controller's buttons while it's in use
     return [
-        ...(pad ? [[bindLabel(Binds.get('cursor', 'controller')),    T('controls.cursor.what')]] : []),
+        ...(pad ? [[bindLabel(Binds.get('cursor', 'controller')),    T('controls.cursor.what')],
+                   [`${T('pad.dpad')} / ${T('pad.stick.' + Pad.otherStick())}`, T('controls.padMenus.what')]] : []),   // (PadNav)
         [walk,                                                       T('controls.move.what')],
         [T('controls.leftClickTool.key', { key: walk }),             T('controls.leftClickTool.what')],
         [key('wheel'),                                               T('controls.wheel.what')],
@@ -12273,7 +13064,8 @@ function drawHelp(top = 12){
  * The Controls panel (pause menu > Settings > Controls): two pages, picked with the tabs at the top: keyboard & mouse, and
  * controller. Click a bind, then press the new key / mouse button (or controller button) (Binds.listen /
  * Binds.capture). Rows marked `fixed` can't be changed: using a held item and attacking a creature follow the
- * Walk bind, and the mouse wheel always changes the hotbar slot. The controller page also has the cursor speed.
+ * Selection (`move`) bind, and the mouse wheel always changes the hotbar slot. The controller page also has the
+ * controller's cursor (free / snap to cells, drawPadCursorPicker) and the free cursor's speed.
  */
 const CONTROL_COLUMNS = {
     keyboard: [
@@ -12289,9 +13081,16 @@ function drawControlsPanel(){
     const page = GameUI.controlsPage || 'keyboard', columns = CONTROL_COLUMNS[page];
     const rows = Math.max(...CONTROL_COLUMNS.keyboard.map(c => c.length));   // both pages are the keyboard page's size
     const colW = 330, w = colW * 2 + 40, top = 98;
-    const rowH = Math.max(22, Math.min(30, Math.floor((height - 290) / rows)));
-    const h = top + 4 + rows * rowH + 122;   // the footer: status / hint (up to 2 lines), the note (2 lines), the buttons
-    const x = Math.round(width / 2 - w / 2), y = Math.max(8, Math.round(height / 2 - h / 2));
+    const rowH = 30;   // (full height even on a short window: two-line names need it, and the panel scrolls instead, see MenuView)
+    // the controller page's settings under its binds (connected line, the cursor picker + speed slider, the dead zone slider +
+    // stick test: 200 px) need more room than the keyboard page's extra rows give (both pages keep the same size, so the tabs don't move)
+    const extra = Math.max(0, 200 - (rows - CONTROL_COLUMNS.controller[0].length) * rowH);
+    const h = top + 4 + rows * rowH + extra + 122;   // the footer: status / hint (up to 2 lines), the note (2 lines), the buttons
+    MenuView.draw('controls', w, h, (x, y) => drawControlsBody(x, y, { page, columns, rows, colW, w, h, top, rowH, extra }));   // (scrolls when it doesn't fit the window)
+}
+/** The Controls panel itself, top-left at (x, y); L = its layout from drawControlsPanel. */
+function drawControlsBody(x, y, L){
+    const { page, columns, rows, colW, w, h, top, rowH, extra } = L;
     panel(x, y, w, h);
     noStroke(); fill(255); textAlign(CENTER, TOP); textStyle(BOLD); textSize(22);
     text(T('pause.controlsTitle'), x + w / 2, y + 16);
@@ -12311,7 +13110,8 @@ function drawControlsPanel(){
         const cx = x + 20 + c * (colW + 0), kw = 140;
         col.forEach((entry, r) => {
             const ry = y + top + r * rowH, fixed = typeof entry === 'object';
-            const name = fixed ? fixedRow(entry.fixed).name : bindName(entry);
+            // (the controller's sneak bind is also its Shift: quick move, craft max; see Keys.update)
+            const name = fixed ? fixedRow(entry.fixed).name : dev === 'controller' && entry === 'sneak' ? T('bind.sneakPad') : bindName(entry);
             const listening = !fixed && Binds.listening === entry && Binds.device === dev;
             noStroke(); fill(listening ? 'rgba(255,215,94,0.14)' : r % 2 ? 'rgba(255,255,255,0.03)' : 'rgba(255,255,255,0.06)');
             rect(cx, ry, colW - 12, rowH - 3, 5);
@@ -12324,15 +13124,20 @@ function drawControlsPanel(){
         });
     });
     if(page === 'controller'){
-        // under the binds: is a controller there, and the cursor speed
+        // under the binds: is a controller there; the controller's cursor (free / snap to cells, PadSnap) and its speed
+        // (the free cursor's px per second, or the snap selection's cells per second); the sticks' dead zone and a stick test
         const ly = y + top + CONTROL_COLUMNS.controller[0].length * rowH + 6;
         noStroke(); textSize(11.5); textAlign(LEFT, TOP);
         fill(Pad.connected() ? '#8fe39a' : '#ffb070');
         text(Pad.connected() ? T('pad.connected', { name: String(controller.id || '').replace(/\s*\(.*$/, '') || T('pad.generic') }) : T('pad.none'), x + 20, ly, colW * 2 - 12);
-        drawSettingSlider('cursorSpeed', x + 20, ly + 22, colW * 2 - 12, T('settings.cursorSpeed'), T('settings.cursorSpeedHelp'));
+        drawPadCursorPicker(x + 20, ly + 22, colW - 22);
+        if(PadSnap.mode === 'free') drawSettingSlider('cursorSpeed', x + 20 + colW, ly + 22, colW - 12, T('settings.cursorSpeed'), T('settings.cursorSpeedHelp'));
+        else drawSettingSlider('snapSpeed', x + 20 + colW, ly + 22, colW - 12, T('settings.snapSpeed'), T('settings.snapSpeedHelp'));
+        drawSettingSlider('padDeadzone', x + 20, ly + 112, colW - 22, T('settings.padDeadzone'), T('settings.padDeadzoneHelp'));
+        drawStickTest(x + 20 + colW, ly + 112, colW - 12);
     }
     // what's going on: waiting for a key / the last change / how it works
-    const sy = y + top + 4 + rows * rowH;
+    const sy = y + top + 4 + rows * rowH + extra;
     const st = Binds.status && Binds.status.until > performance.now() ? Binds.status : null;
     const listeningHere = Binds.listening && Binds.device === dev;
     textAlign(CENTER, TOP); textSize(12);
@@ -12340,8 +13145,10 @@ function drawControlsPanel(){
     if(st){ fill(st.color); text(st.text, x + 20, sy + (listeningHere ? 17 : 0), w - 40); }
     else if(!listeningHere){ fill(185); text(T(dev === 'controller' ? 'bind.padHint' : 'bind.hint'), x + 20, sy, w - 40); }
     const pl = a => bindLabel(Binds.get(a, 'controller'));
-    fill(130); textSize(10.5); text(T(dev === 'controller' ? 'bind.padNote' : 'bind.fixedNote', { walk: bindName('move'), wheel: pl('wheel'), select: pl('interact'),
-        stick: T('pad.stick.' + Pad.otherStick()), prev: pl('hotbarprev'), next: pl('hotbarnext') }), x + 20, sy + 40, w - 40);
+    const note = dev !== 'controller' ? 'bind.fixedNote' : PadSnap.mode === 'snap' ? 'bind.padNoteSnap' : 'bind.padNote';
+    fill(130); textSize(10.5); text(T(note, { walk: bindName('move'), wheel: pl('wheel'), select: pl('move'),
+        stick: T('pad.stick.' + Pad.otherStick()), cursor: T('pad.stick.' + Binds.get('cursor', 'controller').slice(6)),
+        prev: pl('hotbarprev'), next: pl('hotbarnext') }), x + 20, sy + 40, w - 40);
     // buttons
     const bh = 32, bw = 180, by = y + h - bh - 14;
     if(Binds.listening){
@@ -12351,6 +13158,40 @@ function drawControlsPanel(){
     }
     button(x + w / 2 - bw - 6, by, bw, bh, T('bind.reset'), !Binds.isDefault(dev), () => { Binds.reset(dev); Binds.flash(T('bind.resetDone'), '#8fe39a'); }, true);
     button(x + w / 2 + 6, by, bw, bh, T('ui.back'), true, () => closeControls(), true);
+}
+/**
+ * The Controls panel's controller page, next to the dead zone slider: both sticks as they are right now, read raw. The
+ * outer circle is how far a stick goes, the red disc its dead zone; the dot turns green once it's pushed past the dead
+ * zone (when the game starts to count it). For finding a dead zone a drifting stick stays inside. y = its top; 80 px tall.
+ */
+function drawStickTest(x, y, w){
+    fill(220); noStroke(); textSize(13); textAlign(LEFT, TOP); text(T('settings.stickTest'), x, y);
+    fill(140); textSize(10.5); text(T('settings.stickTestHelp'), x, y + 18, w);
+    const R = 19, dz = Pad.deadzone, cy = y + 60;
+    ['left', 'right'].forEach((side, k) => {
+        const cx = x + R + 4 + k * (w / 2), s = Pad.connected() ? Pad.stick('stick@' + side) : { x: 0, y: 0 };
+        const m = Math.hypot(s.x, s.y), f = m > 1 ? 1 / m : 1, out = m > dz;
+        noStroke(); fill(10, 12, 18, 200); circle(cx, cy, R * 2);
+        fill(255, 110, 90, 120); stroke(255, 110, 90, 200); strokeWeight(1); circle(cx, cy, R * 2 * dz);   // the dead zone
+        noFill(); stroke(255, 255, 255, 70); circle(cx, cy, R * 2);
+        if(out){ stroke('#8fe39a'); strokeWeight(1.5); line(cx, cy, cx + s.x * f * R, cy + s.y * f * R); }
+        noStroke(); fill(out ? '#8fe39a' : 200); circle(cx + s.x * f * R, cy + s.y * f * R, 7);
+        fill(out ? '#8fe39a' : 170); textSize(11); textAlign(LEFT, CENTER);
+        text(T('pad.stick.' + side), cx + R + 8, cy - 7);
+        fill(130); textSize(10.5); text(T('settings.percent', { n: Math.round(Math.min(1, m) * 100) }), cx + R + 8, cy + 8);
+    });
+}
+/** The Controls panel's controller page: the controller's cursor, free or snapping to cells (PadSnap); the picked one is drawn like a selected tab. */
+function drawPadCursorPicker(x, y, w){
+    const mode = PadSnap.mode, sw = (w - 8) / 2;
+    fill(220); noStroke(); textSize(13); textAlign(LEFT, TOP); text(T('settings.padCursor'), x, y);
+    fill(140); textSize(10.5); text(T('settings.padCursorHelp.' + mode), x, y + 18, w);
+    PadSnap.modes.forEach((m, k) => {
+        const sx = x + k * (sw + 8), sy = y + 50, label = T('settings.padCursor.' + m);
+        if(m !== mode){ colorButton(sx, sy, sw, 30, label, !Binds.listening, () => PadSnap.set(m), '#4a5160'); return; }
+        noStroke(); fill('#3d7347'); rect(sx, sy, sw, 30, 6);
+        fill(255); textSize(12); textAlign(CENTER, CENTER); text(label, sx + sw / 2, sy + 16);
+    });
 }
 /** The pause menu (P): Resume, Settings, Controls, show / hide the on-screen controls list, Restart. */
 function drawPauseMenu(){
@@ -12365,11 +13206,15 @@ function drawPauseMenu(){
         [T('pause.settings'), () => openSettings()],   // a menu of its own (see drawSettingsMenu)
         [T(GameUI.showHelp ? 'pause.helpOn' : 'pause.helpOff'), () => { GameUI.showHelp = !GameUI.showHelp; }],
         [T('pause.restart'), () => { GameUI.pauseView = 'restart'; }],
-        [T('pause.mainMenu'), () => relaunch('')],
-        [T('pause.home'), () => { window.location.href = 'index.html'; }],   // the game picker
+        // leaving auto saves first (AutoSave, 12c)
+        [AutoSave.leaving ? T('autosave.saving') : T('pause.mainMenu'), () => AutoSave.leave(() => relaunch('')), !AutoSave.leaving],
+        [AutoSave.leaving ? T('autosave.saving') : T('pause.home'), () => AutoSave.leave(() => { ReloadResume.skip(); window.location.href = 'index.html'; }), !AutoSave.leaving],   // the game picker
     ];
     const h = view === 'restart' ? 170 : view === 'load' ? 260 : 92 + buttons.length * 44 + 34;
-    const x = Math.round(width / 2 - w / 2), y = Math.round(height / 2 - h / 2);
+    MenuView.draw('pause.' + view, w, h, (x, y) => drawPausePanel(x, y, w, h, view, buttons));   // (scrolls when it doesn't fit the window)
+}
+/** The pause menu's panel (the main view, or the load / restart question), top-left at (x, y). */
+function drawPausePanel(x, y, w, h, view, buttons){
     panel(x, y, w, h);
     noStroke(); fill(255); textAlign(CENTER, TOP); textStyle(BOLD); textSize(22);
     text(T(view === 'restart' ? 'pause.restartTitle' : view === 'load' ? 'pause.loadTitle' : 'pause.title'), x + w / 2, y + 16);
@@ -12390,7 +13235,7 @@ function drawPauseMenu(){
         text(Tutorial.active ? T('pause.restartTutorial') : T('pause.restartWorld', { seed: LAUNCH.seed }), x + 20, y + 54, w - 40);
         const half = (bw - 10) / 2;
         button(bx, y + h - bh - 18, half, bh, T('ui.cancel'), true, () => { GameUI.pauseView = 'main'; }, true);
-        button(bx + half + 10, y + h - bh - 18, half, bh, T('pause.restart'), true, () => location.reload(), true);
+        button(bx + half + 10, y + h - bh - 18, half, bh, T('pause.restart'), true, () => { ReloadResume.skip(); location.reload(); }, true);
         return;
     }
     fill(190); textSize(12); textAlign(CENTER, TOP);
@@ -12412,8 +13257,46 @@ function drawSettingsMenu(){
     noStroke(); fill(6, 8, 14, 185); rect(0, 0, width, height);
     region(0, 0, width, height, { kind:'pauseScreen' });   // nothing under the menu reacts to the mouse
     if(GameUI.settingsView === 'controls'){ drawControlsPanel(); return; }
-    const w = 440, rowH = 40, devH = 126, diffH = 104, h = 284 + LANGUAGES.length * rowH + devH + diffH;
-    const x = Math.round(width / 2 - w / 2), y = Math.max(8, Math.round(height / 2 - h / 2));
+    const w = 440, rowH = 40, devH = 126, diffH = 104, h = 284 + rowH + devH + diffH;
+    MenuView.draw('settings', w, h, (x, y) => drawSettingsPanel(x, y, w, h, rowH, devH, diffH));   // (scrolls when it doesn't fit the window)
+}
+/**
+ * The language drop down (Settings menu): an engine dropDown (male/objects.js) drawn by hand in the panel
+ * (inPlace, so it follows the settings menu's scrolling, see MenuView). Its clicks go through the HUD regions
+ * like every other button (autoMouse off), so the controller (PadNav) and the cursor (Cursor) work with it:
+ * the button toggles the list, each open option is a button, and a click anywhere else closes it (dismiss).
+ */
+const LanguagePicker = new dropDown(0, 0, 200, 32, {
+    options: LANGUAGES.map(l => ({ value: l.id, label: l.label })),
+    autoMouse: false, inPlace: true, maxVisible: 6,
+    format: { text: { size: 13 } },
+}, 'theaya_hud');   // (not in the game scene: drawn by drawSettingsPanel)
+LanguagePicker.on('change', e => Settings.setLanguage(e.value));
+/** The closed button, at (x, y) (top-left). */
+function drawLanguagePicker(x, y, w){
+    const dd = LanguagePicker;
+    dd.place(x, y, w, 32);
+    dd.value = currentLanguage();
+    dd.format.text.font = hudFont();
+    dd.renderButton();
+    region(x, y, w, 32, { kind:'button', enabled: true, onClick: () => dd.toggle() });
+}
+/** The open list, drawn last so it covers what's under it: a dismiss layer, then one button per option. */
+function drawLanguageList(){
+    const dd = LanguagePicker;
+    if(!dd.isOpen) return;
+    const L = dd.listRect();
+    region(-1e5, -1e5, 2e5, 2e5, { kind:'pauseScreen', dismiss: () => dd.close() });   // (PadNav only moves between the options above it)
+    dd.renderList();
+    region(L.x, L.y, L.w, L.h, { kind:'panel' });
+    const [a, b] = dd.visibleRange();
+    for(let i = a; i < b; i++){
+        const r = dd.optionRect(i);
+        region(r.x, r.y, r.w, r.h, { kind:'button', enabled: true, onClick: () => { dd.select(i, 'mouse'); dd.close(); } });
+    }
+}
+/** The settings menu's panel, top-left at (x, y). */
+function drawSettingsPanel(x, y, w, h, rowH, devH, diffH){
     panel(x, y, w, h);
     noStroke(); fill(255); textAlign(CENTER, TOP); textStyle(BOLD); textSize(22);
     text(T('settings.title'), x + w / 2, y + 16);
@@ -12421,13 +13304,10 @@ function drawSettingsMenu(){
     // language
     fill(220); textSize(13); textAlign(LEFT, TOP); text(T('settings.language'), x + 30, y + 58);
     fill(140); textSize(10.5); text(T('settings.languageHelp'), x + 30, y + 76);
-    const cur = currentLanguage(), bx = x + 30, bw = w - 60;
-    LANGUAGES.forEach((l, k) => {
-        const by = y + 96 + k * rowH, on = l.id === cur;
-        button(bx, by, bw, 32, (on ? '● ' : '○ ') + l.label, !on, () => Settings.setLanguage(l.id), true);
-    });
+    const bx = x + 30, bw = w - 60;
+    drawLanguagePicker(bx, y + 96, bw);   // (its open list is drawn at the end, on top)
     // input device (InputDevice): automatic / keyboard & mouse only / controller only; the picked one is drawn like a selected tab
-    const iy = y + 96 + LANGUAGES.length * rowH + 8, mode = InputDevice.mode, sw = (bw - 16) / 3;
+    const iy = y + 96 + rowH + 8, mode = InputDevice.mode, sw = (bw - 16) / 3;
     fill(220); noStroke(); textSize(13); textAlign(LEFT, TOP); text(T('settings.inputDevice'), bx, iy);
     fill(140); textSize(10.5); text(T('settings.deviceHelp.' + mode), bx, iy + 18, bw);
     InputDevice.modes.forEach((m, k) => {
@@ -12449,6 +13329,7 @@ function drawSettingsMenu(){
     drawSettingSlider('doubleClick', bx, dy, bw, T('settings.doubleClick'), T('settings.doubleClickHelp'));
     button(bx, y + h - 92, bw, 34, T('pause.controls'), true, () => openControls(), true);
     button(bx, y + h - 48, bw, 34, T('ui.back'), true, () => closeSettings(), true);
+    drawLanguageList();
 }
 /**
  * The difficulty row (Settings menu, and the start menu's New Game screen): its name, a help line for the picked
@@ -12474,6 +13355,11 @@ const SLIDERS = {
                    show: v => v > 0 ? T('settings.ms', { n: v }) : T('settings.off') },
     cursorSpeed: { get: () => Settings.cursorSpeed(), set: v => { Settings.data.cursorSpeed = v; }, ...Settings.cursorSpeedRange,
                    show: v => T('settings.pxPerSec', { n: v }) },
+    snapSpeed:   { get: () => Settings.snapSpeed(), set: v => { Settings.data.snapSpeed = v; }, ...Settings.snapSpeedRange,
+                   show: v => T('settings.cellsPerSec', { n: v }) },
+    // (stored 0..1; the slider's steps can land on 0.15000000000000002: rounded to the step)
+    padDeadzone: { get: () => Settings.padDeadzone(), set: v => { Settings.data.padDeadzone = Math.round(v * 100) / 100; }, ...Settings.padDeadzoneRange,
+                   show: v => T('settings.percent', { n: Math.round(v * 100) }) },
 };
 /** A labelled slider row: the name and value on top, a help line, then the bar (y = its top; ~84 px tall). */
 function drawSettingSlider(id, x, y, w, label, help){
@@ -12541,7 +13427,7 @@ function itemInfoLines(item){
 /** Next to the cursor: what a left click does with the held tool (when it does something). */
 function drawQuickHint(){
     GameUI.quick = null;
-    if(GameUI.wheel || (GameUI.press && GameUI.press.dragging) || uiHit(mouse.rawX, mouse.rawY)) return;
+    if(GameUI.wheel || (GameUI.press && GameUI.press.dragging) || (!PadSnap.onCell() && uiHit(mouse.rawX, mouse.rawY))) return;
     const c = areaZones.home.toCell(mouse.x, mouse.y), q = c ? quickActionFor(c.x, c.y, mouse.x, mouse.y) : null;
     if(!q) return;
     GameUI.quick = { q, x: c.x, y: c.y };   // the mouse cursor shows the tool for it (Cursor.forAction)
@@ -12553,7 +13439,7 @@ function drawQuickHint(){
 }
 function drawTooltip(){
     if(GameUI.press && GameUI.press.dragging) return;
-    const hit = uiHit(mouse.rawX, mouse.rawY);
+    const hit = PadSnap.onCell() ? null : uiHit(mouse.rawX, mouse.rawY);   // (the snap selection on a cell: not the hotbar drawn over it)
     let lines = null;
     if(hit && hit.kind === 'slot' && refItem(hit.ref)) lines = itemInfoLines(refItem(hit.ref));
     else if(hit && hit.kind === 'recipe') lines = itemInfoLines(Items.create(hit.itemId));
@@ -12585,7 +13471,7 @@ const hudLayer = {
         GameUI.regions = [];
         textFont(hudFont());
         textWrap(currentLanguage() === 'japanese' ? CHAR : WORD);   // Japanese has no spaces: wrap boxed text between characters
-        if(Menu.active){ drawMenu(); Cursor.update(); pop(); return; }
+        if(Menu.active){ drawMenu(); PadSnap.drawFocus(); Cursor.update(); pop(); return; }
         const statsBottom = GameUI.statsBottom = drawStats();
         GameUI.wheelRects = null;   // (drawWheel fills it while the wheel is open)
         drawHotbar();
@@ -12607,6 +13493,7 @@ const hudLayer = {
         if(GameUI.paused) GameUI.settingsOpen ? drawSettingsMenu() : drawPauseMenu();   // settings replace the pause menu while open
         else { drawQuickHint(); drawTooltip(); }
         if(GameUI.paused) GameUI.quick = null;
+        PadSnap.drawFocus();   // (snap mode: the ring around the selected option, on top of everything)
         Cursor.update();
         pop();
     },
@@ -12655,6 +13542,7 @@ function loadingTextFor(hash){
 function relaunch(hash){
     if(Menu.launching) return;
     Menu.launching = true;
+    ReloadResume.skip();   // a fresh start, not the game being played
     Menu.hideInput();
     Loading.show(...loadingTextFor(hash));
     requestAnimationFrame(() => setTimeout(() => { location.hash = hash; location.reload(); }, 60));   // let the loading screen paint first
@@ -12711,13 +13599,17 @@ function handleMenuInput(){
 function drawMenu(){
     noStroke(); fill(6, 8, 14, 175); rect(0, 0, width, height);
     region(0, 0, width, height, { kind:'pauseScreen' });   // nothing under the menu reacts to the mouse
-    const newView = Menu.view === 'new', w = 400, h = newView ? 390 : 440;
+    const newView = Menu.view === 'new';
+    const resume = !newView && AutoSave.newest();   // the auto save to carry on from (AutoSave, 12c), or null
+    const w = 400, h = newView ? 390 : 440 + (resume ? 82 : 0);
     const x = Math.round(width / 2 - w / 2), y = Math.round(height / 2 - h / 2);
     panel(x, y, w, h);
     noStroke(); fill('#ffd75e'); textAlign(CENTER, TOP); textStyle(BOLD); textSize(30);
     text(T('menu.title'), x + w / 2, y + 22);
     textStyle(NORMAL);
-    fill(115); textSize(10); textAlign(RIGHT, BOTTOM); text(T('menu.version', { version: GAME_VERSION }), x + w - 10, y + h - 6);
+    fill(115); textSize(10); textAlign(RIGHT, BOTTOM); text(T('menu.version', { version: GAME_VERSION + ' "' + GAME_VERSION_NAME + '"' }), x + w - 10, y + h - 6);
+    const account = TheayaOnline.accountText();   // signed in on the home page, or a guest (nothing when accounts are off)
+    if(account){ textAlign(LEFT, BOTTOM); text(account, x + 10, y + h - 6, w - 110); }
     textAlign(CENTER, TOP);
     const bx = x + 40, bw = w - 80;
     if(!newView){
@@ -12729,6 +13621,7 @@ function drawMenu(){
             noStroke(); fill(150); textSize(11); textAlign(CENTER, TOP); text(desc, bx, by + 50, bw);
             by += 82;
         };
+        if(resume) entry(SaveGame.busy ? T('load.reading') : T('menu.continue'), AutoSave.describe(resume), () => AutoSave.resume(), SaveGame.available() && !SaveGame.busy);
         entry(T('menu.tutorial'), T('menu.tutorialDesc'), () => relaunch('tutorial'));
         entry(T('menu.newGame'), T('menu.newGameDesc'), () => { Menu.view = 'new'; });
         // a .malengine save file (or drop one on the page): see SaveGame in 12c
@@ -13461,7 +14354,7 @@ function drawTutorial(top = 150){
     P.x += (at.x - P.x) * 0.25; P.y += (at.y - P.y) * 0.25;
     if(Math.abs(at.x - P.x) < 0.5) P.x = at.x;
     if(Math.abs(at.y - P.y) < 0.5) P.y = at.y;
-    const x = Math.round(P.x), y = Math.round(P.y);
+    const x = Math.round(P.x), y = Math.round(P.y), k0 = GameUI.regions.length;
     panel(x, y, w, h);
     noStroke(); textAlign(LEFT, TOP);
     fill('#8fe39a'); textSize(12); textStyle(BOLD); text(TK('tut.header', { n: Tu.step + 1, total: n }), x + 14, y + 11);
@@ -13469,14 +14362,16 @@ function drawTutorial(top = 150){
     textStyle(NORMAL); fill(230); textSize(14.5); textLeading(lead); text(body, x + 14, y + 58, w - 28, bodyH + lead);
     const pw = (w - 28 - (n - 1) * 3) / n;
     for(let k = 0; k < n; k++){ fill(k < Tu.step ? '#8fe39a' : k === Tu.step ? '#ffd75e' : 'rgba(255,255,255,0.18)'); rect(x + 14 + k * (pw + 3), y + h - 10, pw, 4, 2); }
+    // (`close`: the controller's panel stick lands on the other button first, see PadNav.landing)
     if(last){
         const bw = (w - 28 - 10) / 2;
-        button(x + 14, y + h - 52, bw, 32, TK('menu.newGame'), true, () => relaunch('new'), true);
+        button(x + 14, y + h - 52, bw, 32, TK('menu.newGame'), true, () => relaunch('new'), true).close = true;
         button(x + 24 + bw, y + h - 52, bw, 32, TK('tut.keepExploring'), true, () => { Tu.active = false; Mobs.repopulate(true); }, true);
     } else {
-        button(x + 14, y + h - 36, 92, 20, TK('tut.skip'), true, () => relaunch(''), true);
+        button(x + 14, y + h - 36, 92, 20, TK('tut.skip'), true, () => relaunch(''), true).close = true;
         if(s.manual) button(x + w - 94, y + h - 38, 80, 24, TK('tut.next'), true, () => { Tu.flags.next = true; }, true);
     }
+    for(let j = k0; j < GameUI.regions.length; j++) GameUI.regions[j].tutorial = true;   // (PadNav: not reachable from under a pop-up)
 }
 
 
@@ -13833,24 +14728,29 @@ const SaveGame = {
         if(file) await this.loadFile(file);
     },
     /** A save file (picked or dropped): check it, then reload the page into it. A bad file stays here with a message. */
-    async loadFile(file){
-        if(!this.available() || this.busy || Menu.launching) return;
+    loadFile(file){ return this.loadBytes(() => MALEngine_Encryption.readFile(file)); },
+    /** Sealed save bytes (or an async function that gets them: a file, the cloud, AutoSave): check them, then reload
+     *  the page into that save. A bad one stays here with a message. Returns false when nothing was loaded. */
+    async loadBytes(get){
+        if(!this.available() || this.busy || Menu.launching) return false;
         this.busy = true;
         this.flash(T('load.reading'), '#bcd6ff', 60000);
         try {
-            const bytes = await MALEngine_Encryption.readFile(file);
-            if(bytes.length > SAVE_FILE.maxBytes){ this.flash(T('load.err.tooBig'), '#ff8a7a'); return; }
+            const bytes = typeof get === 'function' ? await get() : get;
+            if(bytes.length > SAVE_FILE.maxBytes){ this.flash(T('load.err.tooBig'), '#ff8a7a'); return false; }
             const data = MALEngine_Encryption.decode(bytes, saveOpts());
             let why = saveProblem(data);
             if(!why && (!Array.isArray(data.map) || data.map[0] !== MAP_COLS || data.map[1] !== MAP_ROWS)) why = 'map';
-            if(why){ this.flash(T('load.err.' + why), '#ff8a7a', 10000); return; }
-            if(!SaveStash.put(bytes)){ this.flash(T('load.err.storage'), '#ff8a7a', 10000); return; }
+            if(why){ this.flash(T('load.err.' + why), '#ff8a7a', 10000); return false; }
+            if(!SaveStash.put(bytes)){ this.flash(T('load.err.storage'), '#ff8a7a', 10000); return false; }
             this.status = null;
             this.pendingSub = T('loading.saveSub', { day: data.day ?? 1, seed: data.seed });
             relaunch('load');
+            return true;
         } catch(e){
-            if(saveErrorCode(e) === 'read') console.error('Reading the save file failed:', e);
+            if(saveErrorCode(e) === 'read' || saveErrorCode(e) === 'cloud') console.error('Reading the save failed:', e);
             this.flash(T('load.err.' + saveErrorCode(e)), '#ff8a7a', 10000);
+            return false;
         } finally {
             this.busy = false;
         }
@@ -13858,6 +14758,181 @@ const SaveGame = {
     /** Can a save file dropped on the page be loaded right now? (the start menu, or pause menu > Load Game) */
     dropOk(){ return (Menu.active && Menu.view === 'main' && !Menu.launching) || (GameUI.paused && !GameUI.settingsOpen && GameUI.pauseView === 'load'); },
 };
+
+/**
+ * Accounts: the engine's MALOnline (male/onlineServices.js), set up in onlineConfig.js. The player signs in on the
+ * home page (index.html); this page shares that sign-in. While MALE_ONLINE_CONFIG is empty (or the scripts are
+ * missing) accounts are off: client stays null and auto saves stay in this browser.
+ */
+const TheayaOnline = {
+    client: null,
+    /** setup(): connect the world (its ticks run the client's events) and look up the account's auto save. */
+    connect(world){
+        const cfg = typeof MALE_ONLINE_CONFIG !== 'undefined' ? MALE_ONLINE_CONFIG : null;
+        if(typeof MALOnline === 'undefined' || !cfg || !cfg.url || !cfg.key) return null;
+        try { this.client = world.connectOnline({ url: cfg.url, key: cfg.key, game: SAVE_FILE.game }); }
+        catch(e){ console.warn('Accounts are off:', e); this.client = null; return null; }
+        // online status: friends see "playing World of Theaya" while this page is open (MALOnline presence)
+        const online = () => { if(this.client.signedIn && !this.client.presence.running) this.client.presence.start({ game: SAVE_FILE.game }); };
+        this.client.on('signedIn', () => { AutoSave.refreshCloud(); online(); });
+        this.client.on('signedOut', () => { AutoSave.cloud = null; this.client.presence.stop(); });
+        this.client.ready().then(() => { AutoSave.refreshCloud(); online(); });
+        return this.client;
+    },
+    get signedIn(){ return !!(this.client && this.client.signedIn); },
+    /** The start menu's account line: who is signed in, or that this is a guest. '' when accounts are off. */
+    accountText(){
+        if(!this.client) return '';
+        if(!this.client.signedIn) return T('menu.guest');
+        const me = this.client.me, u = this.client.user;
+        return T('menu.signedIn', { name: (me && (me.displayName || me.username)) || (u && u.email) || '?' });
+    },
+};
+
+/**
+ * Auto save: the running game is saved at the start of every in-game day (Clock.dayIndex changes, AutoSave.tick in
+ * gameTick) and when the player leaves: pause menu > Main Menu / Return to Home Page (leave(), which waits for the
+ * cloud copy, at most 8 s), the tab hidden, or the page closed / reloaded (onHide). Never in the tutorial or the start
+ * menu's backdrop world. Each auto save goes to two places:
+ *   - this browser: localStorage LOCAL (the sealed .malengine bytes, base64) and LOCAL_META, always
+ *   - the account: MALOnline cloud save slot SLOT, while signed in (the bytes and the same meta)
+ * Start menu > Continue (resume) loads the newer of the two, through SaveGame.loadBytes, like a save file.
+ * Pause menu > Save Game still downloads a .malengine file (SaveGame.download); it doesn't touch the auto save.
+ */
+const AutoSave = {
+    LOCAL: 'theaya.autosave',
+    LOCAL_META: 'theaya.autosave.meta',   // { savedAt, day, seed, difficulty, gameVersion }
+    SLOT: 'auto',
+    HIDE_GAP_MS: 10000,      // onHide skips a save this soon after the last one (pagehide right after leave())
+    LEAVE_WAIT_MS: 8000,     // leave() waits at most this long for the cloud copy
+    lastDay: null,           // the day of the last tick: a different one starts a new day
+    lastAt: -Infinity,       // performance.now() of the last auto save
+    cloud: null,             // the account's auto save meta (refreshCloud / upload), or null
+    leaving: false,          // leave() is waiting for the cloud copy
+    _local: undefined,       // localMeta() cache (undefined = not read yet)
+    _refreshing: null,
+    _cloudWarned: false,
+
+    /** A game is being played that can be saved (not the start menu, the tutorial, or a save that failed to load). */
+    can(){ return Theaya.ready && !Menu.active && SaveGame.canSave(); },
+
+    /** Every game tick (after the clock moves): a new in-game day saves the game. */
+    tick(){
+        if(!this.can()) return;
+        const d = Clock.dayIndex;
+        if(this.lastDay === null || d === this.lastDay){ this.lastDay = d; return; }
+        this.lastDay = d;
+        const r = this.save();
+        if(r) notify(T('autosave.done', { day: r.meta.day }), '#8fe39a', 3500);
+    },
+
+    /** Saves the running game now: { meta, local (stored in this browser), cloud (a promise of true / false, or null) }, or null. */
+    save(){
+        if(!this.can()) return null;
+        let data, bytes;
+        try { data = SaveGame.capture(); bytes = MALEngine_Encryption.encode(data, saveOpts()); }
+        catch(e){ console.error('Auto save failed:', e); notify(T('autosave.failed'), '#ff8a7a', 6000); return null; }
+        const meta = { savedAt: data.savedAt, day: data.day, seed: data.seed, difficulty: data.difficulty, gameVersion: GAME_VERSION };
+        this.lastAt = performance.now();
+        this.lastBytes = bytes;   // ReloadResume reuses a save made right as the page goes away
+        const local = this.writeLocal(bytes, meta);
+        const cloud = this.upload(bytes, meta);
+        if(!local && !cloud) notify(T('autosave.failed'), '#ff8a7a', 6000);
+        return { meta, local, cloud };
+    },
+
+    writeLocal(bytes, meta){
+        try {
+            localStorage.setItem(this.LOCAL, MALEngine_Encryption.toBase64(bytes));
+            localStorage.setItem(this.LOCAL_META, JSON.stringify(meta));
+            this._local = meta;
+            return true;
+        } catch(e){ console.warn("Auto save: this browser's storage refused it:", e); return false; }
+    },
+    /** This browser's auto save meta, or null. */
+    localMeta(){
+        if(this._local !== undefined) return this._local;
+        try {
+            const m = JSON.parse(localStorage.getItem(this.LOCAL_META) || 'null');
+            return this._local = m && m.savedAt && localStorage.getItem(this.LOCAL) ? m : null;
+        } catch(e){ return this._local = null; }
+    },
+
+    /** The cloud copy (signed in only). Resolves to true / false; a failure is told once and the browser copy stays. */
+    upload(bytes, meta){
+        const c = TheayaOnline.client;
+        if(!c || !c.signedIn) return null;
+        return c.saves.save(this.SLOT, bytes, { name: 'auto', version: GAME_VERSION, meta })
+            .then(() => { this.cloud = meta; return true; })
+            .catch(e => {
+                console.warn('Auto save: the cloud copy failed:', e);
+                if(!this._cloudWarned){ this._cloudWarned = true; notify(T('autosave.cloudFailed'), '#ffb070', 7000); }
+                return false;
+            });
+    },
+    /** Looks up the account's auto save (for the start menu's Continue). */
+    refreshCloud(){
+        const c = TheayaOnline.client;
+        if(!c || !c.signedIn){ this.cloud = null; return Promise.resolve(null); }
+        if(this._refreshing) return this._refreshing;
+        return this._refreshing = c.saves.info(this.SLOT)
+            .then(info => (this.cloud = info && info.meta && info.meta.savedAt ? info.meta : null))
+            .catch(e => { console.warn("Auto save: the account's copy couldn't be checked:", e); return null; })
+            .finally(() => { this._refreshing = null; });
+    },
+
+    /** The auto save to carry on from: { from: 'cloud' | 'local', meta } (the newer one), or null. */
+    newest(){
+        const local = this.localMeta(), cloud = TheayaOnline.signedIn ? this.cloud : null;
+        if(local && cloud) return String(cloud.savedAt) >= String(local.savedAt) ? { from:'cloud', meta: cloud } : { from:'local', meta: local };
+        if(cloud) return { from:'cloud', meta: cloud };
+        return local ? { from:'local', meta: local } : null;
+    },
+    /** The start menu's line under Continue. */
+    describe(n){
+        const locales = { english:'en', japanese:'ja', dutch:'nl' };
+        let when = '';
+        try { when = new Date(n.meta.savedAt).toLocaleString(locales[currentLanguage()] || undefined, { dateStyle:'medium', timeStyle:'short' }); } catch(e){}
+        return T('menu.continueDesc', { day: n.meta.day ?? 1, when, where: T(n.from === 'cloud' ? 'menu.where.cloud' : 'menu.where.local') });
+    },
+    /** Start menu > Continue: load the newest auto save (the cloud one, or this browser's when that fails). */
+    async resume(){
+        const n = this.newest();
+        if(!n) return;
+        if(n.from === 'cloud'){
+            const ok = await SaveGame.loadBytes(async () => {
+                const bytes = await TheayaOnline.client.saves.load(this.SLOT);
+                if(!bytes) throw new onlineError('The auto save on the account is gone', 'not_found');
+                return bytes;
+            });
+            if(ok || !this.localMeta()) return;
+        }
+        await SaveGame.loadBytes(() => {
+            const text = localStorage.getItem(this.LOCAL);
+            if(!text) throw new Error('No auto save in this browser');
+            return MALEngine_Encryption.fromBase64(text);
+        });
+    },
+
+    /** Pause menu > Main Menu / Return to Home Page: save, wait for the cloud copy (briefly), then go(). */
+    async leave(go){
+        if(this.leaving) return;
+        const r = this.save();
+        if(r && r.cloud){
+            this.leaving = true;
+            await Promise.race([r.cloud, new Promise(res => setTimeout(res, this.LEAVE_WAIT_MS))]);
+            this.leaving = false;
+        }
+        go();
+    },
+    /** The tab was hidden or the page is going away: save (this browser's copy is written right away). */
+    onHide(){
+        if(this.leaving || performance.now() - this.lastAt < this.HIDE_GAP_MS) return;
+        this.save();
+    },
+};
+document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'hidden') AutoSave.onHide(); });
+window.addEventListener('pagehide', () => { AutoSave.onHide(); ReloadResume.onPageHide(); });   // a reload carries on this game (ReloadResume)
 // Dropping a save file on the page loads it (start menu, pause menu > Load Game). Any other time it only says where
 // to go: the browser would otherwise open the dropped file in place of the game.
 {
