@@ -3013,6 +3013,48 @@ const UnitTests = (function () {
             test("missing tables / functions -> 'not_set_up'", () => c({ code: 'PGRST202', status: 404, message: 'Could not find the function' }) === 'not_set_up' &&
                 c({ code: 'PGRST205', status: 404, message: 'Could not find the table' }) === 'not_set_up');
             test("Storage RLS -> 'no_permission'", () => c({ statusCode: '400', message: 'new row violates row-level security policy' }) === 'no_permission');
+            // Storage answers with HTTP 400 and the real status in its body (StorageApiError: status 400, statusCode '403')
+            test("Storage's real status counts, not its 400", () => c({ status: 400, statusCode: '403', message: 'new row violates row-level security policy' }) === 'no_permission' &&
+                c({ status: 400, statusCode: '413', message: 'The object exceeded the maximum allowed size' }) === 'too_big' &&
+                c({ status: 400, statusCode: '404', message: 'Bucket not found' }) === 'not_found');
+            test("a token the server turns down -> 'not_signed_in'", () =>
+                c({ status: 400, statusCode: '400', code: 'InvalidJWT', message: '"exp" claim timestamp check failed' }) === 'not_signed_in' &&
+                c({ status: 400, statusCode: '403', message: 'invalid signature' }) === 'not_signed_in' &&
+                c({ code: 'PGRST303', status: 401, message: 'JWT expired' }) === 'not_signed_in' &&
+                c({ code: 'refresh_token_already_used', status: 400, message: 'Invalid Refresh Token: Already Used' }) === 'not_signed_in');
+        });
+        suite("MALOnline: where the session is kept", () => {
+            const b64url = s => btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+            const token = iss => 'h.' + b64url(JSON.stringify({ iss, sub: 'u1' })) + '.s';
+            const session = iss => JSON.stringify({ access_token: token(iss), refresh_token: 'r' });
+            const store = init => { const m = new Map(Object.entries(init)); return { m, getItem: k => m.has(k) ? m.get(k) : null, setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k) }; };
+            const url = 'https://abcd1234.supabase.co', key = 'male.online.auth.abcd1234', OLD = O.LEGACY_STORAGE_KEY;
+            test("each project has its own key", () => O.storageKeyFor(null, url) === key && O.storageKeyFor('my.key', url) === 'my.key' &&
+                O.projectRef('http://localhost:54321') === 'localhost_54321');
+            test("a token's claims can be read", () => (O.jwtPayload(token('https://x.supabase.co/auth/v1')) || {}).iss === 'https://x.supabase.co/auth/v1' && O.jwtPayload('nope') === null);
+            test("this project's old sign-in moves to its key", () => {
+                const s = store({ [OLD]: session(url + '/auth/v1') });
+                return O.adoptLegacySession(s, key, url) === true && s.getItem(key) && !s.getItem(OLD);
+            });
+            test("another project's sign-in stays where it is", () => {
+                const s = store({ [OLD]: session('https://other999.supabase.co/auth/v1') });
+                return O.adoptLegacySession(s, key, url) === false && s.getItem(OLD) && !s.getItem(key);
+            });
+            test("a key that has a sign-in already keeps it", () => {
+                const s = store({ [OLD]: session(url + '/auth/v1'), [key]: 'mine' });
+                return O.adoptLegacySession(s, key, url) === false && s.getItem(key) === 'mine' && s.getItem(OLD);
+            });
+        });
+        suite("World: installation location", () => {
+            const of = u => World.installationOf(u);
+            test("pages from this computer are 'local'", () => ['file:///C:/game/index.html', 'http://localhost:5500/index.html',
+                'http://127.0.0.1:8080/', 'http://192.168.1.20/game/', 'http://[::1]:3000/', 'http://my-pc.local/'].every(u => of(u) === 'local'));
+            test("a hosted site is 'global'", () => of('https://someone.github.io/game/index.html') === 'global' && of('https://example.com/') === 'global');
+            test("World.installation can be set for tests", () => {
+                const before = World._installation;
+                try { World.installation = 'global'; const g = World.installation === 'global'; World.installation = null; return g && World.installation === of(location.href); }
+                finally { World._installation = before; }
+            });
         });
         suite("MALOnline: client", () => {
             test("connect() without url / key -> 'not_configured'", () => codeOf(() => new O({ supabase: fakeLib })) === 'not_configured');

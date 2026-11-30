@@ -57,7 +57,9 @@
  *    await online.auth.resetPassword(email);           // emails a link; then the 'passwordRecovery' event
  *    await online.auth.setPassword(newPassword);
  *    online.signedIn / online.user / online.me         // state (online.me = your profile)
- *    // events: 'signedIn', 'signedOut', 'profile', 'permissions', 'passwordRecovery', 'userUpdated', 'error'
+ *    online.installation                               // 'local' (runs from this computer) | 'global' (the website)
+ *    // events: 'signedIn', 'signedOut', 'profile', 'permissions', 'passwordRecovery', 'userUpdated', 'error',
+ *    //         'sessionExpired' (the saved sign-in was turned down by the server and dropped: sign in again)
  *
  *    // Profiles and settings
  *    await online.profiles.update({ displayName: 'New name', bio: '...' });
@@ -86,14 +88,16 @@
  *    await online.friends.request('Theaya_fan');       // by username, id or profile -> 'pending' | 'accepted'
  *    await online.friends.list();                      // -> [{ user, relation: 'friend'|'incoming'|'outgoing'|'blocked', since }]
  *    await online.friends.accept(id) / remove(id) / block(id) / unblock(id)
- *    online.presence.start({ game });                  // "online" while this page is open (signOut ends it)
+ *    online.presence.start({ game });                  // "online" while this page is open (signOut ends it); it also
+ *                                                      // records where you play from (user_presence.installation_location)
  *    await online.presence.set({ status: 'away', visibleTo: 'friends' });   // online / away / busy / invisible
- *    await online.presence.of([id1, id2]);             // -> { [id]: { state, lastSeen, gameId } } (what you may see)
+ *    await online.presence.of([id1, id2]);             // -> { [id]: { state, lastSeen, gameId, installation } } (what you may see)
  *    profiles.avatar is a preset name: draw it with MALAvatars (male/avatars.js); there are no uploads.
  *
  *  Every async call throws onlineError on failure, with err.code:
  *    'no_library'          supabase-js isn't loaded         'not_configured'  no url / key
- *    'not_signed_in'       needs a signed-in account        'no_permission'   RLS or a permission said no
+ *    'not_signed_in'       needs a signed-in account, or the server turned the sign-in down (expired)
+ *    'no_permission'       RLS or a permission said no
  *    'invalid_input'       bad username / slot / stat...    'not_found'       no such account / game / file
  *    'username_taken'      sign-up / rename                 'email_taken'     sign-up
  *    'wrong_login'         bad email or password            'email_not_confirmed'
@@ -108,8 +112,15 @@
  *    file:// pages can reach them. Email + password login works everywhere.
  *    Provider logins (Google, Discord...) and the links in emails need the
  *    page to be served over http(s) so the browser can come back to it.
- *  - The session is kept in localStorage under options.storageKey (shared by
- *    default), so every game on the same site shares one sign-in.
+ *  - The session is kept in localStorage under options.storageKey, by default
+ *    'male.online.auth.<project>', so every game of the project on the same site
+ *    shares one sign-in, and copies pointing at other projects can't mix theirs in
+ *    (file:// pages all share one storage). A sign-in saved under the old shared
+ *    key 'male.online.auth' moves to the new one when this project made it.
+ *  - The saved sign-in is checked with the server when the page starts (not just
+ *    read back from storage). One the server turns down gets a fresh token or is
+ *    dropped ('sessionExpired'), and calls that the server refuses as signed out
+ *    get one retry with a fresh token (online.authRetry; the saves module uses it).
  *  - Everything that runs in the player's browser can be changed by the player:
  *    stats and leaderboards are only as honest as the game. RLS stops players
  *    from touching other accounts. Take 'leaderboard.listed' away from cheaters.
@@ -127,7 +138,7 @@
 const MALOnline = (function () {
     'use strict';
 
-    const VERSION = '1.1.0';
+    const VERSION = '1.2.0';
 
     // The same rules as the CHECK constraints in onlineServices.sql.
     const RULES = {
@@ -146,7 +157,8 @@ const MALOnline = (function () {
         url: '',
         key: '',
         game: null,
-        storageKey: 'male.online.auth',     // localStorage key of the session (shared = one sign-in for all games)
+        storageKey: null,                   // localStorage key of the session; null: 'male.online.auth.<project>' (one sign-in for every game of the project)
+        installation: null,                 // 'local' | 'global'; null: where the page runs (World.installation)
         saveBucket: 'saves',
         maxSaveBytes: 50 * 1024 * 1024,     // the bucket's limit in onlineServices.sql
         log: true,                          // report sign-ins and background errors in the engine log (Message)
@@ -159,12 +171,18 @@ const MALOnline = (function () {
     function fail(code, message) { throw new onlineError(message, code); }
 
     // Turns a supabase-js / PostgREST / Storage / Auth error into an onlineError.
+    // Storage answers most refusals with HTTP 400 and puts the real status in its body (statusCode '403', '404',
+    // '413'...): that one counts. A token the server turns down (expired, ended elsewhere, another project's) is
+    // 'not_signed_in', even though the page still has a session.
+    const TOKEN_REFUSED = ['session_not_found', 'refresh_token_not_found', 'refresh_token_already_used', 'bad_jwt',
+        'no_authorization', 'InvalidJWT', 'PGRST301', 'PGRST303'];
     function wrapError(err, what) {
         if (err instanceof onlineError) return err;
         if (err && err.name === 'MALEncryptionError') return err;
         const msg = (err && err.message) || String(err);
-        const code = err && err.code;
-        const status = Number(err && (err.status || err.statusCode)) || 0;
+        const code = err && err.code != null ? String(err.code) : '';
+        const http = Number(err && err.status) || 0, inner = Number(err && err.statusCode) || 0;
+        const status = http === 400 && inner ? inner : (http || inner);
         let c = 'server';
         if (err && (err.name === 'AuthRetryableFetchError' ||
             /failed to fetch|networkerror|load failed|fetch failed|network request failed/i.test(msg))) c = 'network';
@@ -172,12 +190,13 @@ const MALOnline = (function () {
         else if (code === 'email_not_confirmed') c = 'email_not_confirmed';
         else if (code === 'user_already_exists' || code === 'email_exists') c = 'email_taken';
         else if (code === 'weak_password' || (err && err.name === 'AuthWeakPasswordError')) c = 'weak_password';
-        else if (status === 429 || /^over_.*rate_limit$/.test(code || '')) c = 'rate_limited';
-        else if (code === 'session_not_found' || code === 'refresh_token_not_found' ||
-                 (err && err.name === 'AuthSessionMissingError')) c = 'not_signed_in';
+        else if (status === 429 || /^over_.*rate_limit$/.test(code)) c = 'rate_limited';
+        else if (TOKEN_REFUSED.includes(code) || (err && err.name === 'AuthSessionMissingError') ||
+                 /invalid ?jwt|jwt (expired|malformed)|"exp" claim|signature verification failed|invalid signature|jwserror/i.test(msg)) c = 'not_signed_in';
         else if (code === '42501' || status === 401 || status === 403 || /row-level security|unauthorized/i.test(msg)) c = 'no_permission';
         else if (code === 'PGRST202' || code === 'PGRST205' || code === '42P01' || code === '42883') c = 'not_set_up';   // no such function / table: onlineServices.sql hasn't been run
         else if (code === '23505') c = 'conflict';
+        else if (status === 413 || /payload too large|entitytoolarge|maximum allowed size/i.test(msg)) c = 'too_big';
         else if (code === 'P0002' || code === 'PGRST116' || status === 404 || /not.?found/i.test(msg)) c = 'not_found';
         else if (code === '22023' || code === '23514' || code === '23503' || code === '22P02' || code === 'P0001') c = 'invalid_input';
         return new onlineError((what ? what + ': ' : '') + msg, c, err);
@@ -228,6 +247,67 @@ const MALOnline = (function () {
         return v instanceof ArrayBuffer || ArrayBuffer.isView(v) || (typeof Blob !== 'undefined' && v instanceof Blob);
     }
 
+    // ---- Where the session is kept ----
+    // Sessions used to share one key on every page of a site. On file:// pages every page on the computer shares
+    // the same storage, so a copy pointing at another project could leave its sign-in where this project read it
+    // (the server then turns its token down). Now each project has its own key.
+    const LEGACY_STORAGE_KEY = 'male.online.auth';
+
+    /** The project part of a Supabase URL: 'https://abcd1234.supabase.co' -> 'abcd1234' (another host: the host). */
+    function projectRef(url) {
+        let host = '';
+        try { host = new URL(String(url)).host.toLowerCase(); } catch (e) { host = String(url || '').toLowerCase(); }
+        const m = /^([a-z0-9-]+)\.supabase\.(co|in|net)$/.exec(host);
+        return (m ? m[1] : host).replace(/[^a-z0-9_.-]/g, '_') || 'default';
+    }
+    /** The localStorage key of the session: the one given, else 'male.online.auth.<project>'. */
+    function storageKeyFor(key, url) { return key || LEGACY_STORAGE_KEY + '.' + projectRef(url); }
+
+    /** A JWT's claims, unchecked (only to see which project issued it), or null. */
+    function jwtPayload(token) {
+        try {
+            const part = String(token).split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+            const bin = atob(part + '='.repeat((4 - part.length % 4) % 4));
+            return JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, ch => ch.charCodeAt(0))));
+        } catch (e) { return null; }
+    }
+
+    /**
+     * Moves a session saved under the old shared key to this project's key, when this project issued it. Moved,
+     * not copied: two copies would each spend the same refresh token, and the server ends a session whose refresh
+     * token is spent twice. Another project's session stays where it was. Returns true when it moved one.
+     */
+    function adoptLegacySession(storage, key, url) {
+        try {
+            if (!storage || !key || key === LEGACY_STORAGE_KEY || storage.getItem(key)) return false;
+            const text = storage.getItem(LEGACY_STORAGE_KEY);
+            if (!text) return false;
+            const claims = jwtPayload((JSON.parse(text) || {}).access_token);
+            let same = false;
+            try { same = !!claims && new URL(String(claims.iss)).host.toLowerCase() === new URL(String(url)).host.toLowerCase(); } catch (e) {}
+            if (!same) return false;
+            storage.setItem(key, text);
+            storage.removeItem(LEGACY_STORAGE_KEY);
+            const verifier = storage.getItem(LEGACY_STORAGE_KEY + '-code-verifier');   // a sign-in link that's on its way
+            if (verifier && !storage.getItem(key + '-code-verifier')) storage.setItem(key + '-code-verifier', verifier);
+            storage.removeItem(LEGACY_STORAGE_KEY + '-code-verifier');
+            return true;
+        } catch (e) { return false; }
+    }
+
+    /** Where the page runs: 'local' (from this computer) or 'global' (a hosted site), see World.installation. */
+    function installationHere() {
+        if (typeof World !== 'undefined' && typeof World.installationOf === 'function') return World.installation;
+        if (typeof location === 'undefined' || !/^https?:$/.test(location.protocol)) return 'local';
+        return /^(localhost|127\.|\[?::1)/.test(location.hostname) ? 'local' : 'global';
+    }
+
+    /** True when an error says the server couldn't be reached (offline, or it's down), not that it said no. */
+    function unreachable(err) {
+        if (!err) return false;
+        return wrapError(err).code === 'network' || (Number(err.status) || 0) >= 500;
+    }
+
     function pageUrl() {
         const loc = typeof location !== 'undefined' ? location : null;
         return loc && /^https?:$/.test(loc.protocol) ? loc.origin + loc.pathname + loc.search : undefined;
@@ -256,8 +336,8 @@ const MALOnline = (function () {
 
     const MODULES = new Map();     // name -> factory(online)
     const INSTANCES = [];
-    const RESERVED = new Set(['ready', 'on', 'off', 'emit', 'can', 'needUser', 'needPermission', 'query', 'supabase',
-        'options', 'game', 'gameOf', 'user', 'me', 'session', 'signedIn', 'close', 'tick', 'world']);
+    const RESERVED = new Set(['ready', 'on', 'off', 'emit', 'can', 'needUser', 'needPermission', 'authRetry', 'query', 'supabase',
+        'options', 'game', 'gameOf', 'user', 'me', 'session', 'signedIn', 'close', 'tick', 'world', 'installation']);
 
     // ---- MALOnline -------------------------------------------------------
 
@@ -278,9 +358,20 @@ const MALOnline = (function () {
             const lib = o.supabase || (typeof supabase !== 'undefined' ? supabase : null);
             if (!lib || typeof lib.createClient !== 'function')
                 fail('no_library', 'supabase-js is not loaded: add <script src="libs/supabase.js"> before male/onlineServices.js');
+            // the session's key: this project's own, unless one is given. A sign-in this project made under the old
+            // shared key moves over (once), so nobody is signed out by the change.
+            const givenKey = o.storageKey;
+            o.storageKey = storageKeyFor(givenKey, o.url);
+            if (!givenKey) {
+                let store = null;
+                try { store = typeof localStorage !== 'undefined' ? localStorage : null; } catch (e) { /* storage turned off */ }
+                if (adoptLegacySession(store, o.storageKey, o.url)) this._movedSession = true;
+            }
             this.options = o;
             this.world = world;
             this.game = o.game || null;
+            /** Where this page runs: 'local' (from this computer) or 'global' (the website); see World.installation. */
+            this.installation = o.installation === 'local' || o.installation === 'global' ? o.installation : installationHere();
             this.supabase = lib.createClient(o.url, o.key, {
                 auth: { storageKey: o.storageKey, persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
             });
@@ -304,6 +395,8 @@ const MALOnline = (function () {
         static get RULES() { return RULES; }
         static get ROLES() { return ROLES; }
         static get LIMITS() { return LIMITS; }
+        /** Where this page runs: 'local' | 'global' (World.installation). */
+        static get installation() { return installationHere(); }
 
         /** A fresh copy of the default options (World puts one in world.defaults.online). */
         static defaults() { return Object.assign({}, DEFAULTS); }
@@ -317,7 +410,7 @@ const MALOnline = (function () {
             const world = options.world || activeWorld() || null;
             const base = world && world.defaults && world.defaults.online ? world.defaults.online : DEFAULTS;
             const url = options.url || base.url, key = options.key || base.key;
-            const storageKey = options.storageKey || base.storageKey || DEFAULTS.storageKey;
+            const storageKey = storageKeyFor(options.storageKey || base.storageKey, url);
             const same = INSTANCES.find(c => c.options.url === url && c.options.key === key && c.options.storageKey === storageKey);
             if (same) {
                 if (options.game) same.game = need('gameId', options.game, 'Game id');
@@ -420,10 +513,31 @@ const MALOnline = (function () {
             return this.user.id;
         }
 
-        /** Throws 'no_permission' early when the cached permissions say no. */
+        /** Throws 'no_permission' early when the cached permissions say no. Only when the profile loaded too:
+         *  without it can() can't tell, and the server checks again anyway. */
         needPermission(permission) {
-            if (this._permsLoaded && !this.can(permission))
+            if (this._permsLoaded && this.me && !this.can(permission))
                 fail('no_permission', 'This account may not do that (' + permission + ')');
+        }
+
+        /**
+         * Runs fn (an async call to the server). When the server turns the sign-in down (an expired or refused
+         * token: 'not_signed_in', or row-level security saying no as it does to a signed-out page), it gets a
+         * fresh token and runs fn once more. A sign-in that can't be renewed is dropped (signed out on this page,
+         * the 'sessionExpired' event) and the call fails with 'not_signed_in'.
+         */
+        async authRetry(fn) {
+            try { return await fn(); }
+            catch (e) {
+                if (!this.user || !e || (e.code !== 'not_signed_in' && e.code !== 'no_permission')) throw e;
+                const fresh = await this._refresh();
+                if (fresh === undefined) throw e;   // the server couldn't be reached: the first error stands
+                if (!fresh) {
+                    await this._dropSession();
+                    throw new onlineError('Your sign-in has expired: sign in again', 'not_signed_in', e);
+                }
+                return await fn();
+            }
         }
 
         query(what, fn) { return query(what, fn); }
@@ -470,8 +584,48 @@ const MALOnline = (function () {
                 const res = await this.supabase.auth.getSession();
                 session = res && res.data ? res.data.session : null;
             } catch (e) { this._backgroundError(e, 'Restore session'); }
+            if (session) session = await this._checkSession(session);
             await this._setSession(session);
             return this;
+        }
+
+        /**
+         * The saved sign-in, checked with the server: getSession() only reads what the browser stored, so a token
+         * the server no longer takes (expired, ended on another device, another project's) used to leave the page
+         * looking signed in while every save was refused. One the server turns down gets a fresh token; when that
+         * fails too it's dropped (signed out on this page, 'sessionExpired'). Offline, it's kept as it is.
+         */
+        async _checkSession(session) {
+            const auth = this.supabase.auth;
+            if (!auth || typeof auth.getUser !== 'function') return session;
+            let res = null;
+            try { res = await auth.getUser(); } catch (e) { return session; }
+            if (res && !res.error && res.data && res.data.user) return session;
+            if (!res || unreachable(res.error)) return session;
+            const fresh = await this._refresh();
+            if (fresh === undefined) return session;
+            if (fresh) return fresh;
+            await this._dropSession();
+            return null;
+        }
+
+        /** A fresh token: the new session, null when the server refused it, undefined when it couldn't be reached. */
+        async _refresh() {
+            const auth = this.supabase.auth;
+            if (!auth || typeof auth.refreshSession !== 'function') return null;
+            try {
+                const r = await auth.refreshSession();
+                if (r && !r.error && r.data && r.data.session) return r.data.session;
+                return r && unreachable(r.error) ? undefined : null;
+            } catch (e) { return unreachable(e) ? undefined : null; }
+        }
+
+        /** The server turned the saved sign-in down for good: sign out on this page only, and say so. */
+        async _dropSession() {
+            try { await this.supabase.auth.signOut({ scope: 'local' }); } catch (e) { /* it's gone already */ }
+            if (this.user) await this._setSession(null);
+            this._log('Your sign-in has expired: sign in again');
+            this.emit('sessionExpired');
         }
 
         _onAuthEvent(event, session) {
@@ -535,7 +689,8 @@ const MALOnline = (function () {
     }
 
     // Helpers for tests, tools and modules.
-    Object.assign(MALOnline, { validate, savePath, resolvePermissions, toCamel, wrapError, query });
+    Object.assign(MALOnline, { validate, savePath, resolvePermissions, toCamel, wrapError, query,
+        projectRef, storageKeyFor, jwtPayload, adoptLegacySession, LEGACY_STORAGE_KEY });
 
     // ---- auth: sign up, sign in, sign out, passwords, delete ------------
 
@@ -883,22 +1038,25 @@ const MALOnline = (function () {
 
     MALOnline.defineModule('saves', (c) => {
         const bucket = () => c.supabase.storage.from(c.options.saveBucket);
+        // (every call gets one more try with a fresh token when the server turns the sign-in down: authRetry)
         return {
             /** Every slot of this game: [{ slot, name, version, format, size, meta, createdAt, updatedAt }], newest first. */
             async list(opts) {
-                const uid = await c.needUser();
+                await c.needUser();
                 const game = c.gameOf(opts);
-                const rows = await query('List saves', () => c.supabase.from('saves').select('*')
-                    .eq('user_id', uid).eq('game_id', game).order('updated_at', { ascending: false }));
-                return (rows || []).map(saveInfo);
+                return c.authRetry(async () => {
+                    const rows = await query('List saves', () => c.supabase.from('saves').select('*')
+                        .eq('user_id', c.user.id).eq('game_id', game).order('updated_at', { ascending: false }));
+                    return (rows || []).map(saveInfo);
+                });
             },
 
             async info(slot, opts) {
-                const uid = await c.needUser();
+                await c.needUser();
                 const game = c.gameOf(opts);
                 need('slot', slot, 'Save slot');
-                return saveInfo(await query('Load save info', () => c.supabase.from('saves').select('*')
-                    .eq('user_id', uid).eq('game_id', game).eq('slot', slot).maybeSingle()));
+                return c.authRetry(async () => saveInfo(await query('Load save info', () => c.supabase.from('saves').select('*')
+                    .eq('user_id', c.user.id).eq('game_id', game).eq('slot', slot).maybeSingle())));
             },
 
             /** Stores `data` in a slot, replacing what was there.
@@ -929,13 +1087,15 @@ const MALOnline = (function () {
                 }
                 if (blob.size > c.options.maxSaveBytes)
                     fail('too_big', 'The save is ' + blob.size + ' bytes; the most is ' + c.options.maxSaveBytes);
-                await query('Upload save', () => bucket().upload(savePath(uid, game, slot), blob,
-                    { upsert: true, cacheControl: '0', contentType: format === 'json' ? 'application/json' : 'application/octet-stream' }));
-                const row = await query('Save slot info', () => c.supabase.from('saves').upsert({
-                    user_id: uid, game_id: game, slot, format, size: blob.size,
-                    name: opts.name || null, game_version: opts.version || null, meta: opts.meta || {},
-                }, { onConflict: 'user_id,game_id,slot' }).select().single());
-                return saveInfo(row);
+                return c.authRetry(async () => {
+                    await query('Upload save', () => bucket().upload(savePath(uid, game, slot), blob,
+                        { upsert: true, cacheControl: '0', contentType: format === 'json' ? 'application/json' : 'application/octet-stream' }));
+                    const row = await query('Save slot info', () => c.supabase.from('saves').upsert({
+                        user_id: uid, game_id: game, slot, format, size: blob.size,
+                        name: opts.name || null, game_version: opts.version || null, meta: opts.meta || {},
+                    }, { onConflict: 'user_id,game_id,slot' }).select().single());
+                    return saveInfo(row);
+                });
             },
 
             /** The slot's data (a Uint8Array for bytes, the value for JSON), or null when the slot is empty.
@@ -943,7 +1103,7 @@ const MALOnline = (function () {
             async load(slot, opts = {}) {
                 const info = await c.saves.info(slot, opts);
                 if (!info) return null;
-                const blob = await query('Download save', () => bucket().download(savePath(c.user.id, info.game, slot)));
+                const blob = await c.authRetry(() => query('Download save', () => bucket().download(savePath(c.user.id, info.game, slot))));
                 const bytes = new Uint8Array(await blob.arrayBuffer());
                 if (info.format === 'json') {
                     const text = new TextDecoder().decode(bytes);
@@ -1105,10 +1265,19 @@ const MALOnline = (function () {
     const PRESENCE_VISIBILITY = ['everyone', 'friends', 'nobody'];
 
     MALOnline.defineModule('presence', (c) => {
-        let timer = null, beatGame = null, onShow = null;
+        let timer = null, beatGame = null, beatWhere = null, onShow = null;
+        let oldServer = false;   // the project's presence_heartbeat() has no p_installation yet (onlineServices.sql not re-run)
         const beat = () => {
             if (!c.user) return;
-            query('Presence', () => c.supabase.rpc('presence_heartbeat', { p_game: beatGame })).catch(e => c._backgroundError(e));
+            const args = oldServer ? { p_game: beatGame } : { p_game: beatGame, p_installation: beatWhere };
+            query('Presence', () => c.supabase.rpc('presence_heartbeat', args)).catch(e => {
+                if (!oldServer && e.code === 'not_set_up') {   // an older database: beat without the installation
+                    oldServer = true;
+                    c._log('Presence: run male/onlineServices.sql again to record installation_location');
+                    return beat();
+                }
+                c._backgroundError(e);
+            });
         };
         const stop = () => {
             if (timer) clearInterval(timer);
@@ -1120,8 +1289,10 @@ const MALOnline = (function () {
             STATES: PRESENCE_STATES,
             VISIBILITY: PRESENCE_VISIBILITY,
             get running() { return !!timer; },
+            /** Where this page runs, as the heartbeat reports it: 'local' | 'global' (online.installation). */
+            get installation() { return beatWhere || c.installation; },
 
-            /** Your own status: { status, visibleTo, lastSeen, onlineUntil, gameId } or null. */
+            /** Your own status: { status, visibleTo, lastSeen, onlineUntil, gameId, installationLocation } or null. */
             async get() {
                 const uid = await c.needUser();
                 const row = await query('Load status', () => c.supabase.from('user_presence').select('*').eq('user_id', uid).maybeSingle());
@@ -1134,22 +1305,25 @@ const MALOnline = (function () {
                 if (visibleTo !== undefined && !PRESENCE_VISIBILITY.includes(visibleTo)) fail('invalid_input', 'Unknown visibility: ' + visibleTo);
                 await query('Save status', () => c.supabase.rpc('presence_set', { p_status: status ?? null, p_visible_to: visibleTo ?? null }));
             },
-            /** What you may see of these accounts' status: { [id]: { state, lastSeen, gameId } }. state is
-             *  'online' | 'away' | 'busy' | 'offline'; an account that hides its status from you is left out. */
+            /** What you may see of these accounts' status: { [id]: { state, lastSeen, gameId, installation } }. state is
+             *  'online' | 'away' | 'busy' | 'offline'; installation is where they play from ('local' | 'global', null
+             *  while offline); an account that hides its status from you is left out. */
             async of(users) {
                 await c.needUser();
                 const ids = [...new Set((users || []).map(idOf))].slice(0, 200);
                 if (!ids.length) return {};
                 const rows = (await query('Load status', () => c.supabase.rpc('get_presence', { p_users: ids }))) || [];
                 const out = {};
-                for (const r of rows) out[r.user_id] = { state: r.state, lastSeen: r.last_seen, gameId: r.game_id };
+                for (const r of rows) out[r.user_id] = { state: r.state, lastSeen: r.last_seen, gameId: r.game_id, installation: r.installation_location ?? null };
                 return out;
             },
             /** Shows you as online while this page is open: a heartbeat every `every` seconds while signed in and
-             *  the page is visible (game: the game being played, default the client's). Returns stop(). */
-            start({ game = c.game, every = 60 } = {}) {
+             *  the page is visible (game: the game being played, default the client's; installation: where this page
+             *  runs, default online.installation, saved as user_presence.installation_location). Returns stop(). */
+            start({ game = c.game, every = 60, installation = c.installation } = {}) {
                 stop();
                 beatGame = game || null;
+                beatWhere = installation === 'local' || installation === 'global' ? installation : c.installation;
                 beat();
                 timer = setInterval(() => { if (typeof document === 'undefined' || !document.hidden) beat(); }, Math.max(15, every) * 1000);
                 if (typeof document !== 'undefined') {

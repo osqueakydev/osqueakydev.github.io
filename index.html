@@ -245,6 +245,7 @@
               <option value="nobody">Nobody</option>
             </select></label>
           <p class="info">You show up as online while you're signed in and a page of this site is open, along with the game you're playing.</p>
+          <p class="info" id="me-installation"></p>
           <button class="btn" type="submit">Save status</button>
           <p class="message" data-msg role="status"></p>
         </form>
@@ -350,7 +351,7 @@
         <span class="play">Play</span>
       </a>
       <a class="game" href="world_of_theaya.html">
-        <h2>World of Theaya <small>v1.0.0</small></h2>
+        <h2>World of Theaya <small>v1.1.5</small></h2>
         <p>Explore, gather, farm and craft in an open world.</p>
         <span class="play">Play</span>
       </a>
@@ -680,6 +681,10 @@
         // -- Status --
         async loadStatus() {
           const f = $('me-status');
+          // installation_location: where this page runs (World.installation), sent with the online heartbeat
+          $('me-installation').textContent = 'Installation location: ' + (online.installation === 'local'
+            ? 'local (this page runs from a copy of the games on this computer).'
+            : 'global (this page runs on the website).');
           this.say(f, 'Loading...');
           try {
             const p = (await online.presence.get()) || { status: 'online', visibleTo: 'everyone' };
@@ -748,7 +753,8 @@
             dot.className = 'dot ' + state;
             text = !st ? 'Status hidden'
               : state === 'offline' ? 'Offline' + (st.lastSeen ? ' · last seen ' + timeAgo(st.lastSeen) : '')
-              : state.charAt(0).toUpperCase() + state.slice(1) + (st.gameId ? ' · playing ' + ((this.gameNames || {})[st.gameId] || st.gameId) : '');
+              : state.charAt(0).toUpperCase() + state.slice(1) + (st.gameId ? ' · playing ' + ((this.gameNames || {})[st.gameId] || st.gameId) : '')
+                + (st.installation ? ' (' + st.installation + ')' : '');   // installation_location: 'local' / 'global'
             line.appendChild(dot);
           } else {
             text = '@' + (f.user.username || '?') + (f.relation === 'incoming' ? ' wants to be friends'
@@ -888,7 +894,17 @@
         online.on('profile', render);
         el.checking.hidden = false;
         showView('signin');
-        online.ready().then(() => { if (online.signedIn && !online.presence.running) online.presence.start({ game: null }); render(); },
+        online.ready().then(() => {
+                              if (online.signedIn && !online.presence.running) online.presence.start({ game: null });
+                              render();
+                              // a game's "My Profile" button opens this page as index.html?open=profile
+                              let wanted = null;
+                              try { wanted = new URLSearchParams(location.search).get('open'); } catch (e) {}
+                              if (wanted === 'profile' && online.signedIn && !recovering) {
+                                Me.open('profile');
+                                try { history.replaceState(null, '', location.pathname + location.hash); } catch (e) {}
+                              }
+                            },
                             e => { console.error(e); render(); });
       }
       start();

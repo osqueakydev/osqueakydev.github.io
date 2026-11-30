@@ -1,0 +1,371 @@
+World of Theaya: audio commands
+How THEAYA_SOUNDS, its sound triggers and TheayaAudio work (moved out of world_of_theaya_sounds.js).
+
+===================================================================================================================
+ THEAYA_SOUNDS and its audio objects
+===================================================================================================================
+
+world_of_theaya_sounds.js holds World of Theaya's sounds, in three parts:
+  THEAYA_SOUNDS       every audio file and when it plays (this section describes its audio objects)
+  Sound triggers      the trigger language (readSoundTrigger, soundTriggerSpan, evaluateSoundTrigger) and the
+                      helpers for volume, synthesized sounds, atlases, defaults and the checks run at load
+  TheayaAudio         plays them in the game, every tick (the last part of the file)
+world_of_theaya.html loads it before world_of_theaya.js. The first two parts run as it loads (they fill in
+defaults and warn about mistakes in the data); TheayaAudio waits for the game's first tick.
+
+THEAYA_SOUNDS: every audio file of World of Theaya, and when each one plays.
+
+The object mirrors the folder Assets/world_of_theaya/audio: each folder is an object holding its files
+(and its sub-folders), so THEAYA_SOUNDS.breaking['#wood.mp3'] is Assets/world_of_theaya/audio/breaking/#wood.mp3.
+Files in a folder come first, then its sub-folders. A '#' in a file name marks a sound for a whole type
+(#wood = every wood-type block).
+
+A file's value is one of:
+  null            not used (yet), unless its folder has an atlas: then the atlas picks it (attack/fist)
+  'file.mp3'      just names the file, for a folder's atlas to pick from (breaking/wood)
+  false           left out of its folder's atlas
+  { ... }         an audio object: when and how the file plays
+
+An audio object:
+  trigger         when it plays: a trigger string, or { start, end } for a looping sound; inside one,
+                  self.trigger.start names its start condition (end:'!self.trigger.start')
+                  (the trigger language is described in "Sound triggers", after this section, and every
+                  word it knows in "Trigger words", right after that)
+  loop            false: plays once per trigger
+                  true: repeats from `start` until `end`
+                  { number:[min, max], delay }: plays a random number of times in that range, in a row:
+                  each play `delay` seconds after the one before ended (entity/boar/idel.mp3)
+                  { number, per:'cell' }: follows the walking: `number` plays for every cell the entity moves
+                  while the trigger holds (number:2 = two footsteps per cell), the first as it sets off. They
+                  go by the distance it covers, so they keep pace with sneaking or running, and a play doesn't
+                  wait for the one before to end (their sounds overlap)
+                  { number, delay, per:'cell' }: for every cell the entity moves (the first as it sets off), it
+                  plays `number` times in a row, each play `delay` seconds after the one before ended
+                  (number:2, delay:0.05: play, a 0.05 s pause, play again). Plays never overlap, so when a
+                  cell's plays take longer than walking across it (about 0.27 s at walking speed), they carry
+                  on one after another while the entity walks (each new cell starts the count again, so they
+                  never pile up). Nothing new starts once the trigger stops; the one playing finishes.
+  delay           seconds between loops, or before the sound can play again (disturbed.mp3: 30); a per:'cell'
+                  loop doesn't use it (its pause is the `delay` inside `loop`)
+                  [min, max]: a random time in that range;  -1: wait for the last playback to end
+                  Missing while `loop` isn't false: 0 (applySoundDefaults, run when world_of_theaya_sounds.js loads)
+  proxy           false (or missing): heard everywhere at full volume, from no direction
+                  { range }: proximity based: full volume where it happens, quieter with distance, and not
+                  heard more than `range` cells from the player (soundProxyVolume). It also comes from where it
+                  happens: something to the player's left is heard in the left ear, the more so the farther to
+                  the side it is (all of it from 3 cells to the side: AUDIO_PAN, in the TheayaAudio part);
+                  straight above or below the player, or where the player stands, it's in both ears
+                  { range, curve }: curve(distance, range) -> volume 0..1 replaces the straight-line fade
+                  { range, pan: false }: no direction (always centred); pan: 0.5 = only half as far to the side
+                  (Opened from disk, file://, the browser won't let audio files be panned: they play centred
+                  there, and only synthesized sounds have a direction. Over http every sound does.)
+  rate            playback speed (2 = twice as fast)
+  volume          its loudest, 0..1 (missing: 1): it plays at this volume where it happens, and `proxy`
+                  fades it from there (volume:0.5 with proxy:{ range:6 } is 0.5 up close, quieter further off).
+                  It's how loud it sounds: 0.5 sounds about half as loud as 1 (soundGain squares it for the
+                  browser, which would otherwise make 0.5 only a little quieter)
+                  { player:0.3, bear:0.3, '#passive':0.2, default:0.15 }: by what makes the sound: 'player', a
+                  creature's id, a block's id or a camp's, or a '#' group: '#passive', '#hostile', '#neutral'
+                  (a creature's behaviour), '#creature' (any creature), '#entity' (a creature or the player),
+                  or a block type ('#wood', '#stone'...). Its own id wins over a group, and a narrower group
+                  over a wider one (TheayaAudio.volumeKey); `default` (missing: 1) is for everything else
+  synth           a sound made by the game instead of a file (see "Synthesized sounds" below); its key in
+                  the folder isn't a file name then: 'hurt.synth'
+  tag             what kind of sound it is: 'footsteps', 'combat', 'creature', 'player', 'block', 'item',
+                  'weather', 'ambient', 'event', 'ui'... It's what the player turns up or down: Settings >
+                  Audio (pause menu > Settings > Audio) has a 0..100% slider for every tag the audio objects
+                  use (TheayaAudio.tags), so a new tag gets a slider of its own; its name there is the text
+                  'settings.audioTag.<tag>' (world_of_theaya_text.js). A slider is the volume of its tag's
+                  loudest sound, and it starts there: weather's loudest is rain_light.mp3 at 0.35, so the
+                  Weather slider starts at 35% (soundTagTops). Moving it moves every sound of the tag by as
+                  much, so each stays as far below the loudest as it is here: at 100%, rain_light plays at 1
+                  and rain.mp3 (0.25, 0.1 below it) at 0.9; at 0% the whole tag is off (TheayaAudio.tagShift).
+                  For a volume by type the highest value counts ({ player:0.5, '#passive':0.35, default:0.6 }
+                  -> 0.6; with no `default`, whatever it doesn't name plays at 1, so 1), and each of its
+                  values moves with the slider. A sound with a trigger but no tag gets a console warning at
+                  load: no slider would change it.
+
+A folder can also have an `atlas`: a list of audio objects that play the folder's files instead of one file,
+picking them with `method`: 'random' or 'order' (the folder's order). A looping atlas starts the next file
+when the previous one ends. An atlas picks from every file of its folder whose value is null or a name
+('#fist_1': null, 'chop_1.mp3': 'chop_1.mp3'); `false` leaves a file out, and a file with its own audio object
+plays by itself instead (soundAtlasFiles). A file named without its extension ('#fist_1') is looked for as
+.mp3, then .wav, then .ogg.
+
+Synthesized sounds: an audio object with `synth` needs no file. The graphics library makes it from layers that
+play together: TheayaAudio hands the spec to new SoundObject('synth', { synth: spec }) (libs/MAL_Graphics_Engine.js;
+help('synth') in the browser console), which renders every version once into a WAV in memory and picks one on
+each play, so trigger, loop, delay, volume, proxy and rate all work as usual (entity/player/hurt.synth).
+  synth: {
+    layers: [ ...one or more layers... ],
+    vary      0..1: each version is up to this much higher or lower in pitch (0.08 = 8%); default 0
+    variants  how many versions to make, picked at random like an atlas (default 4 with `vary`, else 1)
+    length    seconds (default: until the last layer ends)
+    seed      a number: changes the random noise and pitch picks (default 0)
+  }
+  a layer: {
+    wave      'sine' (pure), 'triangle' (soft), 'square' (buzzy), 'saw' (bright), 'noise' (hiss, hits, thumps)
+    freq      pitch in Hz (440 = the A above middle C), or [from, to] to slide from one to the other
+    glide     how freq slides: 'exp' (default, sounds even) or 'linear'
+    duty      'square' only: 0..1, the share of each wave that's up (default 0.5; 0.1 = thin and nasal)
+    volume    0..1 (default 1)
+    delay     seconds after the sound starts before this layer starts (default 0)
+    attack    seconds to fade in (default 0.005)
+    hold      seconds at full volume after that (default 0)
+    decay     seconds to fade out to silence (default 0.2)
+    filter    { type:'lowpass' (muffles: keeps what's below freq) | 'highpass' (thins: keeps above) |
+                'bandpass' (keeps around freq), freq: Hz or [from, to], q: sharpness (default 0.707) }
+  }
+To try changes without reloading: edit the object in the browser console, then
+TheayaAudio.preview('entity/player/hurt.synth') plays it (and the game uses the new version from then on).
+With _devSecrets.audioTest on (world_of_theaya.js), pressing Y does the same.
+
+TheayaAudio, the last part of world_of_theaya_sounds.js, plays these in the game.
+
+===================================================================================================================
+
+Sound triggers
+
+An audio object's `trigger` says when it plays. It is either one condition string (the sound plays when
+it becomes true) or { start, end } (a looping sound starts when `start` holds and stops when `end` does).
+A looping sound with a plain string trigger plays while the condition holds (golbin_camp_fire.mp3).
+Two kinds of conditions: states, true for as long as they last (cooking_pot.lit, #entity.walk), and instant
+events, true only at the moment they happen (player.levelup, ui.inventory.open, player.place[#wood]).
+
+  readSoundTrigger(trigger)          reads a trigger into a tree (cached per string; don't change the tree)
+  soundTriggerSpan(trigger)          { start, end } trees for any trigger (a string's end = not the string)
+  evaluateSoundTrigger(tree, query)  checks a tree against the game; `query` answers the game questions
+  eachSoundConfig(fn)                calls fn(config, path, atlas) for every audio object in THEAYA_SOUNDS
+  applySoundDefaults()               fills in missing defaults (run once, right after these helpers)
+  checkSoundTriggers()               warns in the console about broken triggers and settings (run right after applySoundDefaults)
+  soundProxyVolume(config, distance) how much its `proxy` lets through at that distance, 0 = not heard
+  soundMaxVolume(config)             its `volume` (0..1, 1 when missing)
+  soundGain(volume)                  a `volume` as heard -> the level the browser plays it at (squared)
+  soundVolume(config, distance)      the level it plays at for the player: soundGain(volume) x soundProxyVolume
+                                     (soundVolume(config, distance, type, shift): a volume by type's key, and how
+                                     far its tag's slider moves its volume first)
+  soundTopVolume(config)             the loudest it plays: its `volume`, or a volume by type's highest value
+  soundTagTops()                     Map tag -> the volume of the tag's loudest sound (where its slider starts)
+
+The trigger language (every word it knows is listed in "Trigger words", right after this)
+  subject.step.step       a chain, read left to right: player.break, goblin.role[chief].canSee[player]
+  #name                   a group / type instead of one thing: #entity (every entity), [#stone] (stone-type blocks)
+  step[a, b]              a filter on a step: break[#soil], walk[grass], time.random[10, 15], time.hour[0]
+  step[!a]                one filter item that must NOT match: hand[!weapon]
+  step![a, b]             the whole filter negated (none of them): damage.source![hunger, thirst, poison]
+  step[a | b]             a filter item can be a whole condition: interaction[fill_water|milk] (either),
+                          block[#workbench & slot.fuel] (a workbench-type block that has a fuel slot)
+  A@B                     A, in the context of B: #entity.hand[bow]@attack, location[goblin_camp]@amount[goblin]>2
+  A > 2                   compare with a number: >  <  >=  <=  ==  !=
+  !A                      not A
+  A & B                   both
+  A | B                   either
+  ( ... )                 grouping
+  self.trigger.start      the audio object's own start condition (and self.trigger.end its end), read in
+                          its place: end:'!self.trigger.start' = stop as soon as start no longer holds.
+                          Only inside a { start, end } trigger; a missing end means the same thing.
+Binding, tightest first: '.' and filters, comparisons, '@', '!', '&', '|'.  So
+  'time.random[30,45]&location[goblin_camp]@amount[goblin]>2'
+  = time.random[30,45]  AND  ( location[goblin_camp]  @  (amount[goblin] > 2) )
+Spaces are ignored. Names are letters, digits and '_' (not starting with a digit); numbers may have decimals.
+
+The trees readSoundTrigger returns:
+  { type:'chain',   steps:[ { name, tag, filter } ], pos }    tag = written with '#'; pos = where it starts
+       (self references are already replaced by what they name, so a tree never holds a 'self' chain)
+       filter = null | { negate, items:[...] }, each item one of
+         { value, tag, not }   a name, #name, !name, or a number (value is then a number)
+         { expr }              a whole condition tree (fill_water|milk, #workbench & slot.fuel); inside it a
+                               bare number is { type:'number', value }
+  { type:'at',      target, context }
+  { type:'compare', op, left, right }                    right is a number
+  { type:'not',     expr }
+  { type:'and' | 'or', items:[...] }
+  { type:'span',    start, end }                         for { start, end } triggers (either may be null)
+
+===================================================================================================================
+
+Trigger words: every part a trigger can use
+
+The first word of a chain is its subject (the "getter"): where the sound comes from. Each step after it (an
+"attribute") reads something about that subject. A step is a
+  state   true for as long as it lasts (walk, lit, weather[rain]): a loop:false sound plays once when it
+          becomes true, a looping one ({ start, end }) plays while it holds
+  moment  true only on the tick it happens (attack, craft, time.dawn): made for loop:false sounds
+Below, step[thing] says what a filter on that step names: walk[ground] -> walk[grass], walk[#stone]. The
+names themselves are under "What a filter can name". A step after a subject that isn't one of its words
+prints a console warning when the game starts (TheayaAudio.checkSteps), and a trigger that can't be read
+says where (soundTriggerError).
+
+---- Subjects -----------------------------------------------------------------------------------------------
+  #entity                 the player and every creature, each making its own sound (the '#' is needed)
+  player                  the player
+  zombie orc goblin bear deer rabbit cow boar chicken bird        one kind of creature
+  block[block]            the blocks near the player (within the sound's proxy range, else 12 cells, plus
+                          every machine anywhere); the filter says which: block[#workbench], block[forge, pot]
+  stone, cooking_pot ...  one kind of block: any block id
+  location[camp]          a camp: location[goblin_camp] (the only kind so far)
+  time weather ui game action item       the world as a whole: see "The world" below
+  self.trigger.start, self.trigger.end   the audio object's own other condition (see the syntax above)
+No subject: a sound in a creature's own folder (entity/boar/...) comes from that creature, and one in
+entity/player from the player ('time.random[10,15]' there = every 10 to 15 s, from each boar). Inside a
+filter or after '@', a chain without a subject is about what the filter or '@' looks at:
+block[#workbench & slot.fuel], location[goblin_camp]@amount[goblin]>2.
+
+---- The player and creatures (#entity, player, a creature) -----------------------------------------------
+  walk[ground]            state   walking (not in a boat; birds fly)
+  break[block]            state   breaking a block: the player mining it (an instant break, like a torch, or
+                                  a harvest counts for its one tick); a creature breaking a wall in its way
+  hand[item]              state   holding an item (a creature: the weapon it carries): hand[bow], hand[!weapon]
+  location[camp]          state   standing in a camp (its radius + 1 cell); the camp's own steps can follow:
+                                  player.location[goblin_camp].amount[goblin]>2
+  attack[melee | arrow]   moment  swings or shoots at something
+  damage[melee | arrow]   moment  gets hurt; .source[...] = who or what did it: [lightning], or [player] for
+                                  a creature you hit
+  die                     moment  dies
+The player only:
+  foundation              state   building a foundation
+  use[item]               moment  uses an item: eats, drinks, bandages (use[#drink])
+  eat[item]               moment  eats a food, not a drink (eat[#fine_food])
+  place[block]            moment  places a block (place[#wood])
+  mined[block]            moment  a block it was breaking breaks (mined[#stone])
+  pickup[block]           moment  picks a block up by hand (pickup[egg])
+  door[block]             moment  walks into a door
+  interaction[station | chest | fill_water | milk]   moment   opens or closes a station or chest (.open,
+                                  .exit), fills a container with water, milks a cow
+  craft[item]             moment  crafts something; @ the station: craft[#tool]@workbench, craft@hand
+  equip[item]             moment  puts on armor, any way; @ its slot: equip[#armor]@head (head chest legs feet)
+  drop[item]              moment  throws an item away (the item menu's Delete)
+  plant[item]             moment  plants a seed (plant[wheat_seeds])
+  harvest[crop | farmland | rotten]      moment   harvests a crop (harvest[wheat]; [farmland]: from farmland)
+  water[flood]            moment  waters farmland ([flood]: it was full already)
+  till                    moment  tills farmland
+  fillWater               moment  fills water in with sand
+  digCrop                 moment  digs up a wild crop or sapling, or gathers a fern
+  digGrass[dirt | sand | stone]          moment   digs up bare floor (what it gave)
+  cast[item]              moment  casts the fishing line (the rod)
+  bite                    moment  a fish bites
+  reel[caught | junk | escaped | full | empty]   moment   the line comes back
+  catch[item]             moment  reels something in; @fish or @junk: catch@junk
+  boat[in | out]          moment  gets into or out of a boat (also boat.open / boat.exit)
+  levelup                 moment  levels up
+  pick[skill | upgrade | id]             moment   picks at a level-up (pick[hunter]: that one)
+  respawn[heart | camp]   moment  comes back after dying ([heart]: at the heart stone)
+Creatures only:
+  role[chief | archer | warrior]         state    its role in its group (goblins)
+  canSee[player]          moment  it notices the player (its sight check)
+  burn                    state   burning in the sun (a creature of the dark out in daylight)
+  flee                    state   running off to recover: hurt, getting away to heal
+  spawn                   moment  appears
+  lay[block]              moment  lays a block where it stands (chicken.lay[egg])
+  call                    moment  calls friends into a fight (only when some come)
+
+---- Blocks (block[...] or a block id) -----------------------------------------------------------------------
+  placed                  state   it's there (each one near the player)
+  lit                     state   a machine is at work, burning (a forge, cooking pot, drying rack)
+  slot.input[item]        state   an item like that is in its input slots (cooking_pot.slot.input[#water])
+  slot.fuel[item]         state   ... in its fuel slot (forge.slot.fuel[coal])
+  slot.output[item]       state   ... in its output slots
+  done[item]              moment  a machine finishes an item; @ the machine: block[forge].done[iron_ingot]
+  grow[crop | growing | ripe | rotten]   moment   a crop on it reaches a new stage (grow[wheat], grow[ripe])
+
+---- Camps (location[...]) -----------------------------------------------------------------------------------
+  amount[creature]        number  how many of its creatures are alive (no filter: all of them), to compare:
+                                  location[goblin_camp]@amount[goblin]>2
+
+---- After a moment ------------------------------------------------------------------------------------------
+  .open / .exit           which way it went: player.interaction[chest].open, player.boat.exit (gets out)
+  .source[...]            damage only (above)
+  @detail                 a moment's own details, whatever its filter looks at: #entity.damage@arrow
+
+---- The world -------------------------------------------------------------------------------------------------
+  time.random[a, b]       moment  every a to b seconds, for each sound and source (time.random[10]: every 10 s)
+  time.hour[h, ...]       moment  the clock turns that hour, 0..23 (plain time.hour: every hour)
+  time.dawn, time.dusk    moment  the sun comes up (06:00) / goes down
+  weather                 state   any weather but clear
+  weather[kind]           state   [rain] [storm] [hail] [drought] [clear]; also [snow] (it's freezing, so it
+                                  falls as snow), [shade] (clouds hide the sun), [lightning] (it can strike)
+  weather.change[kind]    moment  the weather turns to that ([clear]: it ends)
+  weather.lightning[glass | hit]         moment   each strike ([glass]: it made glass, [hit]: it hit the
+                                  player); weather[storm].lightning: only strikes in a storm
+  ui.inventory.open, .exit               moment   the backpack opens / closes (not when a chest brings it)
+  ui.inventory.append, .full             moment   an item comes into the backpack / there's no room for it
+  game.screen[loading | menu | paused | game]   state   what's on screen ([menu]: the start or pause menu)
+  action[fail]            moment  something the player tried didn't work (the red message)
+  item[item].action[dump_water]          moment   an item used in a special way: item[bucket].action[dump_water]
+
+---- What a filter can name ------------------------------------------------------------------------------------
+  block      an id (stone, sand, dirt, glass, cooking_pot, forge, workbench, chest, torch, farmland) or a type:
+             #wood (wood-tagged: workbench, chest, torch...), #stone (stone, ores, and stone-tagged: forge,
+             cooking pot, glass), #soil (dirt, sand, farmland), #crop (a crop or plant, or farmland with one
+             growing), #torch, #glass, #workbench (anything you open: stations, machines, chests, farmland),
+             #chest / #container (it holds items), or a block's own tag, kind or station
+  item       an id (iron_pickaxe, bow, coal, wheat_seeds) or a tag: #tool #weapon #armor #food #drink
+             #fine_food #seed #fuel #material #fish #meat #light, a material (#iron), a tool type
+             (#pickaxe)...; and #sword, #drink (drinks and canteens), #water (it holds water)
+  ground     grass and soil (bare floor), stone and cave_floor (a cave), sand, soil and desert_floor (the
+             desert), water, foundation (plus stone and its kind), a soil block's id and tag (sand, dirt),
+             a door's id and tag
+  creature   its type (bear), or entity / creature for any one; the player is player or entity
+  camp       its type (goblin_camp)
+  station    workbench, forge, loom, kitchen (kitchen table), pot (cooking pot), rack (drying rack), chest,
+             farmland, heart_stone, goblin_stash, and hand (craft@hand: no station)
+  number     time.random[10, 15], time.hour[6]; and the number to compare with: > < >= <= == !=
+'#name' and 'name' are checked the same way. The '#' says "a group"; it also counts for walking and
+breaking, where a sound filtered only by '#' types gives way to one that names the block (AUDIO_EXCLUSIVE).
+
+Not filterable: die, levelup, till, fillWater, digCrop, bite, spawn and call carry no details. A creature
+that hurts the player is named in damage.source by its name as shown in the game ('Bear'), not by its id,
+so use damage[melee] / damage[arrow] for that; hunger, thirst and poison report no damage moment at all.
+
+---- Examples --------------------------------------------------------------------------------------------------
+  'bear.attack'                                        a bear attacks (heard from that bear)
+  { start:'#entity.walk[#stone]' }                     footsteps on stone, for whoever walks
+  'player.eat[#fine_food]'                             the player eats a fine dish
+  'player.hand[bow]@attack'                            the player shoots a bow
+  { start:'cooking_pot.slot.input[#water] & cooking_pot.lit' }   a pot boiling water
+  'block[forge].done[iron_ingot]'                      a forge finishes an iron ingot
+  'time.random[30,45] & location[goblin_camp]@amount[goblin]>2'  now and then, at a camp of 3+ goblins
+  'weather.change[storm]'                              a storm starts
+  'player.interaction[chest].open'                     the player opens a chest
+  '#entity.damage.source![lightning]'                  anyone hurt, except by lightning
+
+===================================================================================================================
+
+TheayaAudio: playing the sounds in the game
+
+Plays the audio objects of THEAYA_SOUNDS (at the top of world_of_theaya_sounds.js) through MALEngine (libs/MAL_Graphics_Engine.js).
+Nothing here runs at load: it starts on the game's first tick, so it can use the game's globals (player, Mobs,
+Theaya, GameUI...), which world_of_theaya.js only makes after world_of_theaya_sounds.js has loaded.
+
+Every game tick (TheayaAudio.tick(dt), called at the end of gameTick):
+  1. What just happened: the game reports moments with TheayaAudio.emit(name, who, data) (attacks, deaths,
+     placing a block, using an item...); some are noticed by watching the game instead (menus opening and
+     closing, the clock's hour, walking, a creature seeing you).
+  2. Each audio object's trigger is checked for every place it can come from, its "sources": the player, each
+     creature, each block near the player, each goblin camp, or the world as a whole. A sound comes from the
+     trigger's first subject ('#entity', 'player', a creature, a block, a location); a sound in a creature's own
+     folder (entity/boar/...) comes from that creature when the trigger names no subject (time.random[10,15]).
+  3. Sounds start, repeat and stop by `loop` / `delay`, play at `rate`, and are as loud as their `volume`
+     (one per kind of source when it's { player, bear, default }), moved up or down with their tag's slider in
+     Settings > Audio (tagShift), and faded by `proxy` for the distance between the source and the player
+     (soundVolume). A sound with `proxy` also comes from its source's direction, left or right of the player
+     (panOf, through MALEngine's proximity helpers), both updated every tick as things move.
+     (On a page opened from disk the browser won't let audio files be panned, so there they play centred: only
+     synthesized sounds pan. Over http everything does.) loop: { number, per:'cell' }
+     plays by the distance a walking source covers instead (stepTick: `number` plays per cell, or with a
+     `delay` in it, `number` plays in a row for every cell, `delay` seconds apart).
+For walking and breaking, only the most specific match for a source plays (a bear's own steps instead of the
+'#entity' ones, the goblin tent sound instead of '#wood'): see AUDIO_EXCLUSIVE.
+
+  TheayaAudio.volume     0..1, every sound (default 1)
+  TheayaAudio.enabled    false = silent
+  TheayaAudio.tags()     every tag the audio objects with a trigger use: Settings > Audio has a slider for each
+  TheayaAudio.tagTop(tag)             the volume of the tag's loudest sound (soundTagTops): where its slider starts
+  TheayaAudio.tagShift(config)        how far its tag's slider moves its volume: the slider (Settings.audioLevel,
+                                      0..100 %, saved in theaya.settings as data.audioVolumes) minus tagTop; 0 while
+                                      the slider hasn't been moved
+  TheayaAudio.emit(name, who, data)   report a moment (AUDIO_MOMENTS); who = 'player', a creature, a block, or null (the world)
+                                      (world_of_theaya_console.js wraps emit: GameNumbers counts every moment too, sounds on or off)
+  TheayaAudio.preview(path | spec)    plays a synthesized sound now (try changes to a `synth` from the console)
+
+Browsers keep a page silent until the player first clicks or presses a key; MALEngine starts the sounds after that.

@@ -319,6 +319,38 @@ class World {
     static get language()     { return World.active ? World.active.language     : 'english'; }
     static get online()       { return World.active ? World.active.online       : null; }
 
+    // ---------- Where the engine runs (static, no instance needed) ----------
+
+    /**
+     * Where this page runs, its installation location:
+     *   'local'   from this computer: a file:// page, or a server on this computer or the local network
+     *             (localhost, 127.x, ::1, 10.x, 192.168.x, 172.16-31.x, *.local)
+     *   'global'  a hosted site, such as the GitHub Pages website
+     * Local copies share their browser storage with every other page on the computer (file://) and are often
+     * a different version than the website, so games use it to keep saves apart (World of Theaya) and the
+     * online services report it (MALOnline presence). Setting World.installation = 'local' | 'global'
+     * overrides the detection (tests); null goes back to detecting it.
+     */
+    static get installation() {
+        if (World._installation) return World._installation;
+        return World.installationOf(typeof location !== 'undefined' ? location.href : '');
+    }
+    static set installation(v) {
+        if (v != null && v !== 'local' && v !== 'global') throw new worldError("World.installation is 'local' or 'global'");
+        World._installation = v || null;
+    }
+    /** The installation location of a page address: 'local' | 'global' (see World.installation). */
+    static installationOf(url) {
+        let u;
+        try { u = new URL(String(url)); } catch (e) { return 'local'; }
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') return 'local';   // file:, and anything that isn't a website
+        const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+        if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h === '0.0.0.0' || h === '::1') return 'local';
+        if (/^(127|10)\./.test(h) || /^192\.168\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h) || /^169\.254\./.test(h)) return 'local';
+        if (/^(f[cd][0-9a-f]{2}|fe80):/.test(h)) return 'local';   // IPv6 private / link-local
+        return 'global';
+    }
+
     // ---------- Language helpers (static, no instance needed) ----------
 
     /**
@@ -666,6 +698,7 @@ class World {
             maxZoom: 2,
             zoomSpeed: 3,
         });
+        this._watchResize();
 
         new Scene("blank", 70, () => {
 			push();
@@ -980,6 +1013,28 @@ class World {
         });
     }
 
+    /**
+     * Keeps the canvas the size of the window. When the window is resized the
+     * canvas (and the camera's view size) is resized to match, so growing the
+     * window never leaves an undrawn white strip. The next render frame redraws
+     * it. Hook: world.onResize(width, height), called after the resize.
+     */
+    _watchResize() {
+        if (this._resizeWatched) return;
+        this._resizeWatched = true;
+        this.resizeToWindow = () => {
+            const w = window.innerWidth, h = window.innerHeight;
+            if (!this.canvas || (width === w && height === h)) return;
+            resizeCanvas(w, h);
+            if (this.camera) {
+                this.camera.width = w;
+                this.camera.height = h;
+            }
+            if (typeof this.onResize === 'function') this.onResize(w, h);
+        };
+        window.addEventListener('resize', this.resizeToWindow);
+    }
+
     // ==================== PER-INSTANCE METHODS ====================
 
     /** Turns developer tools (DevConsole, ...) on or off for this world. */
@@ -1001,6 +1056,8 @@ class World {
         this._rafHandle = null;
         if (this._bgTimer) this._bgTimer.stop();
         this._bgTimer = null;
+        if (this.resizeToWindow) window.removeEventListener('resize', this.resizeToWindow);
+        this._resizeWatched = false;
 
         if (World._instances) {
             const idx = World._instances.indexOf(this);

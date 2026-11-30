@@ -68,6 +68,46 @@ Global audio: `MAL.setVolume('master' | 'music' | 'sfx' | <group>, 0..1)`, `MAL.
 Browsers refuse sound until the player has clicked / pressed a key / touched the page. Looping sounds (music) and
 `play({queue:true})` wait and start on the first interaction by themselves; one-shot sounds are dropped.
 
+#### Direction and proximity (v1.6)
+```js
+boom.play({ pan: -0.6 });                 // -1 left, 0 centre, 1 right; voice.pan / sound.pan change it live
+
+setSoundListener(player.x, player.y);     // where the ears are: call it as the listener moves
+const v = growl.play({ x: wolf.x, y: wolf.y, range: 500 });   // quieter with distance, from its direction
+v.moveTo(wolf.x, wolf.y);                 // as the wolf moves
+
+const h = soundProximity(x, y, { range: 500 });   // { distance, volume, pan } for your own volume code
+```
+Hearing settings (play options, `moveTo(x, y, hearing)`, `soundProximity`): `range`, `near`, `curve(distance, range)`,
+`width` (how far to the side a sound must be for its full direction; nearer ones lean less), `maxPan` (default 0.8).
+Defaults are in `MALEngine.spatial`. Direction is left / right: the listener faces up the screen.
+A sound that pans is routed through Web Audio (a StereoPanner); centred it is exactly as loud as before, and panning
+never makes it louder. `canPanSound(sound)` says whether it can pan on this page (see file:// below). `help('proximity')`.
+
+#### Synthesized sounds (v1.7)
+Give `'synth'` instead of a file and the sound is made in the page from layers of waves and noise:
+```js
+const zap = new SoundObject('synth', {
+    layers: [
+        { wave: 'square', freq: [900, 200], decay: 0.25, volume: 0.6, filter: { type: 'lowpass', freq: 2000 } },
+        { wave: 'noise', decay: 0.05, volume: 0.3 },
+    ],
+    vary: 0.1,          // 4 versions, each up to 10% higher or lower in pitch
+    volume: 0.5,        // any sound option works too (group, pool, loop, rate, pan, livePlayer ...)
+});
+zap.play();                 // a random version; zap.play({ variant: 0 }) = exactly as written
+zap.synth.layers[0].freq = [1200, 300];
+zap.setSynth();             // render it again after a change (or setSynth(newSpec))
+```
+`newSound('synth', {...})` and `loadAssets({ sounds: { zap: { src: 'synth', layers: [...] } } })` work the same way;
+the spec can also be passed as one object, `{ synth: spec, volume }`. Spec: `layers`, `vary` (0..1), `variants` (1..16;
+4 with `vary`, else 1), `length` (s), `seed`. A layer: `wave` (`sine` / `triangle` / `square` / `saw` / `noise`),
+`freq` (Hz, or `[from, to]` to slide), `glide` (`exp` / `linear`), `duty` (square), `volume`, `delay`, `attack`, `hold`,
+`decay` (s), `filter` (`{ type: 'lowpass' | 'highpass' | 'bandpass', freq, q }`).
+It is rendered once, in plain JS (no Web Audio), into WAVs in memory (blob: URLs), then plays like a file, so it works
+on file:// and pans there too. A bad spec fails the sound (`sound.failed`, `sound.error` says why). Lower level:
+`MALEngine.synth.render / wav / url / free / problems / variants`. `help('synth')`.
+
 ## Loading
 
 ```js
@@ -112,6 +152,9 @@ Or bring your own canvas: `MAL.setContext(myCanvasOrCtx)`, or `MAL.createCanvas(
   * `getPixel()` / `toDataURL()` return `null` (a one-time console warning explains why),
   * **p5 WEBGL cannot use image textures** from disk (same limit as p5's own `loadImage`). Canvas 2D is unaffected.
 * To bake assets into a script (no loose files at all): `MAL.embed('coin', 'data:image/png;base64,...')`, then `MAL.image('coin')`.
+* **Audio files can't be panned** on a `file://` page: the browser mutes a file from disk that is routed through Web Audio,
+  so they play centred (a one-time console note says so). Sounds made in the page (`blob:` / `data:` URIs, embedded ones)
+  still pan, and over http (any local server) everything does. An app that has file access can set `MALEngine.fileAudioAccess = true`.
 
 ## Logging into the engine's message log (optional)
 

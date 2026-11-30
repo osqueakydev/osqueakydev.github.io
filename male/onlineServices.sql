@@ -12,7 +12,8 @@
 --     |
 --     +- profiles          the public account: username, display name, avatar (a preset), bio, role
 --     |   +- user_settings     account-wide settings (private)
---     |   +- user_presence     online status: chosen status, who sees it, last seen (private; get_presence)
+--     |   +- user_presence     online status: chosen status, who sees it, last seen, and where the account
+--     |                        plays from: installation_location 'local' | 'global' (private; get_presence)
 --     |   +- friendships       friends, friend requests and blocks (one row per pair)
 --     |   +- user_permissions  permissions an admin added or took away (private)
 --     |   +- user_games        one row per game the account has played (private)
@@ -172,8 +173,14 @@ create table if not exists public.user_presence (
     last_seen    timestamptz,
     online_until timestamptz,
     game_id      text references public.games (id) on delete set null,
+    -- where the account plays from, sent with every heartbeat: 'local' = a copy running from a computer's disk,
+    -- 'global' = the website (GitHub Pages). See World.installation in male/Global.js.
+    installation_location text check (installation_location in ('local', 'global')),
     updated_at   timestamptz not null default now()
 );
+-- projects set up before installation_location existed
+alter table public.user_presence add column if not exists installation_location text
+    check (installation_location in ('local', 'global'));
 -- accounts made before this table existed
 insert into public.user_presence (user_id) select id from public.profiles on conflict (user_id) do nothing;
 
@@ -562,16 +569,22 @@ begin
         set status = coalesce(p_status, p.status), visible_to = coalesce(p_visible_to, p.visible_to), updated_at = now();
 end $$;
 
--- "Still here": a page calls it about once a minute while it's open (p_game: the game being played).
-create or replace function public.presence_heartbeat(p_game text default null)
+-- "Still here": a page calls it about once a minute while it's open (p_game: the game being played;
+-- p_installation: where the page runs, 'local' or 'global', null keeps the last one).
+drop function if exists public.presence_heartbeat(text);   -- the version without p_installation (two would be ambiguous)
+create or replace function public.presence_heartbeat(p_game text default null, p_installation text default null)
 returns void language plpgsql security definer set search_path = '' as $$
 declare uid uuid := auth.uid();
 begin
     if uid is null then raise exception 'Not signed in' using errcode = '42501'; end if;
-    insert into public.user_presence as p (user_id, last_seen, online_until, game_id)
-    values (uid, now(), now() + interval '150 seconds', p_game)
+    if p_installation is not null and p_installation not in ('local', 'global') then
+        raise exception 'Unknown installation location %', p_installation using errcode = '22023';
+    end if;
+    insert into public.user_presence as p (user_id, last_seen, online_until, game_id, installation_location)
+    values (uid, now(), now() + interval '150 seconds', p_game, p_installation)
     on conflict (user_id) do update
-        set last_seen = now(), online_until = now() + interval '150 seconds', game_id = p_game;
+        set last_seen = now(), online_until = now() + interval '150 seconds', game_id = p_game,
+            installation_location = coalesce(p_installation, p.installation_location);
 end $$;
 
 -- Signing out: show as offline right away.
@@ -584,9 +597,11 @@ end $$;
 
 -- What the caller may see of these accounts' status (up to 200). Left out: accounts whose
 -- visible_to doesn't include the caller, and blocks either way. state is 'online' | 'away' |
--- 'busy' | 'offline' ('invisible' counts as offline, except to its owner).
+-- 'busy' | 'offline' ('invisible' counts as offline, except to its owner). game_id and
+-- installation_location only show while the account is online.
+drop function if exists public.get_presence(uuid[]);   -- its columns changed (installation_location)
 create or replace function public.get_presence(p_users uuid[])
-returns table (user_id uuid, state text, last_seen timestamptz, game_id text)
+returns table (user_id uuid, state text, last_seen timestamptz, game_id text, installation_location text)
 language sql stable security definer set search_path = '' as $$
     select p.user_id,
            case when p.status = 'invisible' and p.user_id <> auth.uid() then 'offline'
@@ -595,7 +610,10 @@ language sql stable security definer set search_path = '' as $$
            case when p.status = 'invisible' and p.user_id <> auth.uid() then null else p.last_seen end,
            case when p.status = 'invisible' and p.user_id <> auth.uid() then null
                 when p.online_until is null or p.online_until < now() then null
-                else p.game_id end
+                else p.game_id end,
+           case when p.status = 'invisible' and p.user_id <> auth.uid() then null
+                when p.online_until is null or p.online_until < now() then null
+                else p.installation_location end
     from public.user_presence p
     where auth.uid() is not null
       and p.user_id = any (p_users[1:200])
@@ -729,6 +747,10 @@ insert into storage.buckets (id, name, public, file_size_limit)
 values ('saves', 'saves', false, 52428800)
 on conflict (id) do update set public = false, file_size_limit = excluded.file_size_limit;
 
+-- The game folder must be a row of public.games. That check reads the file's path (name) OUTSIDE the
+-- sub-select on purpose: inside `select ... from public.games`, a bare `name` means games.name ('World of
+-- Theaya'), not the file's path, and the check then refused every upload ("new row violates row-level
+-- security policy", Storage's HTTP 400).
 drop policy if exists "saves bucket: read own" on storage.objects;
 create policy "saves bucket: read own" on storage.objects for select to authenticated
     using (bucket_id = 'saves' and (storage.foldername(name))[1] = (select auth.uid())::text);
@@ -736,14 +758,14 @@ drop policy if exists "saves bucket: upload own" on storage.objects;
 create policy "saves bucket: upload own" on storage.objects for insert to authenticated
     with check (bucket_id = 'saves'
                 and (storage.foldername(name))[1] = (select auth.uid())::text
-                and exists (select 1 from public.games g where g.id = (storage.foldername(name))[2])
+                and (storage.foldername(name))[2] in (select g.id from public.games g)
                 and (select public.has_permission('saves.write')));
 drop policy if exists "saves bucket: replace own" on storage.objects;
 create policy "saves bucket: replace own" on storage.objects for update to authenticated
     using (bucket_id = 'saves' and (storage.foldername(name))[1] = (select auth.uid())::text)
     with check (bucket_id = 'saves'
                 and (storage.foldername(name))[1] = (select auth.uid())::text
-                and exists (select 1 from public.games g where g.id = (storage.foldername(name))[2])
+                and (storage.foldername(name))[2] in (select g.id from public.games g)
                 and (select public.has_permission('saves.write')));
 drop policy if exists "saves bucket: delete own" on storage.objects;
 create policy "saves bucket: delete own" on storage.objects for delete to authenticated

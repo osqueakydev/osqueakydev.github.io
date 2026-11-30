@@ -263,17 +263,35 @@ const NameSearch = (() => {
 /** Player settings (pause menu > Settings), kept between visits (the page reloads for a new game). */
 const Settings = {
     storageKey: 'theaya.settings',
-    // doubleClickMs: see DoubleClick (0 = off); cursorSpeed: see Pad; difficulty: see Difficulty; padCursor / snapSpeed: see PadSnap; padDeadzone: see Pad.dead
-    data: { language: null, doubleClickMs: 130, cursorSpeed: 900, difficulty: 'normal', padCursor: 'free', snapSpeed: 18, padDeadzone: 0.15 },
+    // doubleClickMs: see DoubleClick (0 = off); cursorSpeed: see Pad; difficulty: see Difficulty; padCursor / snapSpeed: see PadSnap; padDeadzone: see Pad.dead;
+    // audioVolumes: Settings > Audio, sound tag -> its slider's % (see audioLevel; only the sliders that were moved)
+    data: { language: null, doubleClickMs: 130, cursorSpeed: 900, difficulty: 'normal', padCursor: 'free', snapSpeed: 18, padDeadzone: 0.15, audioVolumes: {} },
     doubleClickRange: { min: 0, max: 500, step: 10 },
     cursorSpeedRange: { min: 200, max: 2000, step: 50 },   // the controller's cursor at full tilt, px per second
     snapSpeedRange: { min: 4, max: 40, step: 1 },          // snap mode: the selection's steps per second at full tilt
     padDeadzoneRange: { min: 0.05, max: 0.5, step: 0.01 },  // the sticks' dead zone (0..1 of the way out)
+    audioRange: { min: 0, max: 100, step: 1, padStep: 5 },  // a sound tag's volume, % (the controller's D-pad: 5 a press)
     /** A number setting kept inside its range (`fallback` when it isn't a number). */
     ranged(key, R, fallback){ const v = Number(this.data[key]); return Number.isFinite(v) ? Math.max(R.min, Math.min(R.max, v)) : fallback; },
     cursorSpeed(){ return this.ranged('cursorSpeed', this.cursorSpeedRange, 900); },
     snapSpeed(){ return this.ranged('snapSpeed', this.snapSpeedRange, 18); },
     padDeadzone(){ return this.ranged('padDeadzone', this.padDeadzoneRange, 0.15); },
+    /**
+     * A sound tag's slider in Settings > Audio ('footsteps': THEAYA_SOUNDS `tag`), 0..100 %: the volume of the
+     * tag's loudest sound. Until it's moved, it's where THEAYA_SOUNDS has that sound (TheayaAudio.tagTop: weather
+     * -> 35, rain_light.mp3). TheayaAudio.tagShift moves all of the tag's sounds with it.
+     */
+    audioLevel(tag){ const v = this.audioSaved(tag); return v != null ? v : Math.round(TheayaAudio.tagTop(tag) * 100); },
+    /** A sound tag's slider as the player left it (0..100), or null while it hasn't been moved. */
+    audioSaved(tag){
+        const a = this.data.audioVolumes, v = a && typeof a === 'object' ? a[tag] : null;
+        return v == null || !Number.isFinite(Number(v)) ? null : Math.max(0, Math.min(100, Number(v)));
+    },
+    setAudioLevel(tag, v){
+        const a = this.data.audioVolumes;
+        if(!a || typeof a !== 'object' || Array.isArray(a)) this.data.audioVolumes = {};
+        this.data.audioVolumes[tag] = Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+    },
     load(){ try{ Object.assign(this.data, JSON.parse(localStorage.getItem(this.storageKey) || '{}')); } catch(e){ /* private mode / file:// without storage */ } },
     save(){ try{ localStorage.setItem(this.storageKey, JSON.stringify(this.data)); } catch(e){} },
     setLanguage(id){
@@ -1021,6 +1039,7 @@ for(const cls of [sTool, sWeapon, sArmor, sMaterial]){
  * 1. Settings
  * --------------------------------------------------------------------- */
 
+
 /*
  * =====================================================================
  *  How WORLD_SEED works
@@ -1084,54 +1103,54 @@ const WORLD_SEED      = 5201314;      // the menu's backdrop world, and the tuto
  *   version  the layout of the save data (SaveGame.capture). A save with a newer layout is refused.
  *
  * Game version (GAME_VERSION, 'major.minor.patch'): every save is stamped with it (data.gameVersion).
- *   - A save from the same major.minor (0.5.x) always loads. One from an older patch is brought up to date
- *     first: SAVE_PATCHES[x] runs for every patch x after the save's, in order (SaveVersion.upgrade), so a
- *     small change to the save's contents (a new field, a renamed one) only needs a patch number and its fix.
- *   - A save from a newer version is refused ('newer'), and one from an older major.minor too ('older').
+ *   - A save from any version from SaveVersion.OLDEST up to this one loads. One from an older version is brought
+ *     up to date first: SAVE_PATCHES['x.y.z'] runs for every version after the save's, up to this one, oldest
+ *     first (SaveVersion.upgrade), so a change to the save's contents (a new field, a renamed one) only needs a
+ *     version and its fix. (0.5.x saves load in 1.0.x and 1.1.x; 1.0.x saves in 1.1.x.)
+ *   - A save from a newer version is refused ('newer'), and one older than SaveVersion.OLDEST too ('older'):
+ *     raise OLDEST when a change can't be patched.
  *   - Saves made before the stamp count as SaveVersion.LEGACY (0.5.0).
- *   - Exception: every 0.5.x save still loads in 1.0.x. It first gets the 0.5 patches it is missing
- *     (up to SaveVersion.LAST_05), then counts as 1.0.0.
- *   To ship a small change: bump the patch in GAME_VERSION and, when old saves need fixing up, add
- *   SAVE_PATCHES[<new patch>] = data => { ...edit data in place... }.
+ *   To ship a change: bump GAME_VERSION and, when old saves need fixing up, add
+ *   SAVE_PATCHES['<new version>'] = data => { ...edit data in place... }.
  */
-const GAME_VERSION = '1.0.0';
-const GAME_VERSION_NAME = 'Uploaded To the Clouds';   // 1.0.0
-/** Save fix-ups by patch number: SAVE_PATCHES[x] turns a 0.5.(x-1) save into a 0.5.x one (edits `data` in place). */
+const GAME_VERSION = '1.1.5'; //user data patching
+const GAME_VERSION_NAME = 'It comes to Life';   // 1.1.X
+/** Save fix-ups by version: SAVE_PATCHES['1.1.0'] turns an older save into a 1.1.0 one (edits `data` in place). */
 const SAVE_PATCHES = {
     // 0.5.1: structures are saved as { list, gone } (gone = when each type ran out, so goblin camps can come back)
-    1: data => { if(Array.isArray(data.structures) || data.structures == null) data.structures = { list: data.structures ?? [], gone: {} }; },
+    '0.5.1': data => { if(Array.isArray(data.structures) || data.structures == null) data.structures = { list: data.structures ?? [], gone: {} }; },
     // 0.5.2: saves carry their difficulty (see Difficulty); every older world was played on normal
-    2: data => { if(data.difficulty == null) data.difficulty = 'normal'; },
+    '0.5.2': data => { if(data.difficulty == null) data.difficulty = 'normal'; },
+    // 1.1.0: saves carry the world's gamerules and game numbers (WOT_GAMERULES / WOT_GAME_NUMBERS in
+    // world_of_theaya_console.js); an older world gets the defaults and starts counting from zero
+    '1.1.0': data => { if(data.gamerules == null) data.gamerules = {}; if(data.numbers == null) data.numbers = {}; },
 };
 const SaveVersion = {
     LEGACY: '0.5.0',
-    LAST_05: 2,   // the last 0.5.x patch with a SAVE_PATCHES entry
+    OLDEST: '0.5.0',   // the oldest version whose saves still load (the patches after it bring them up to date)
     /** 'a.b.c' -> [a, b, c], or null when it isn't a version. */
     parse(v){ const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(typeof v === 'string' ? v.trim() : ''); return m ? m.slice(1).map(Number) : null; },
+    /** -1 / 0 / 1: a is older than / the same as / newer than b (both [a, b, c]). */
+    compare(a, b){ for(let k = 0; k < 3; k++) if(a[k] !== b[k]) return a[k] < b[k] ? -1 : 1; return 0; },
     /** The version a save was made with (LEGACY when it has no stamp), or null when its stamp is broken. */
     of(data){ return data.gameVersion == null ? this.parse(this.LEGACY) : this.parse(data.gameVersion); },
     /** null when this game can load it, else 'newer' | 'older' | 'damaged'. */
     problem(data){
-        const v = this.of(data), g = this.parse(GAME_VERSION);
+        const v = this.of(data);
         if(!v) return 'damaged';
-        if(v[0] === 0 && v[1] === 5 && g[0] >= 1) return null;   // 0.5.x saves are brought up to date by upgrade()
-        for(let k = 0; k < 3; k++){
-            if(v[k] > g[k]) return 'newer';
-            if(v[k] < g[k]) return k < 2 ? 'older' : null;   // an older patch is fine: upgrade() brings it up to date
-        }
-        return null;
+        if(this.compare(v, this.parse(GAME_VERSION)) > 0) return 'newer';
+        if(this.compare(v, this.parse(this.OLDEST)) < 0) return 'older';
+        return null;   // an older one is fine: upgrade() brings it up to date
     },
-    /** Runs the patches the save is missing and stamps it with this version. Returns the version it was made with. */
+    /** Runs the patches the save is missing (oldest first) and stamps it with this version. Returns the version it was made with. */
     upgrade(data){
-        const from = this.of(data), to = this.parse(GAME_VERSION), was = from.join('.');
-        let start = from[2] + 1;
-        if(from[0] === 0 && from[1] === 5){   // a 0.5.x save: finish the 0.5 patches, then it is 1.0.0
-            for(let x = start; x <= this.LAST_05; x++) if(SAVE_PATCHES[x]) SAVE_PATCHES[x](data);
-            start = 1;
-        }
-        for(let x = start; x <= to[2]; x++) if(SAVE_PATCHES[x]) SAVE_PATCHES[x](data);
+        const from = this.of(data), to = this.parse(GAME_VERSION);
+        const due = Object.keys(SAVE_PATCHES).map(v => [v, this.parse(v)])
+            .filter(([, p]) => p && this.compare(p, from) > 0 && this.compare(p, to) <= 0)
+            .sort((a, b) => this.compare(a[1], b[1]));
+        for(const [v] of due) SAVE_PATCHES[v](data);
         data.gameVersion = GAME_VERSION;
-        return was;
+        return from.join('.');
     },
 };
 const SAVE_FILE = {
@@ -1224,6 +1243,7 @@ const ReloadResume = {
             catch(e){ console.error('Saving for the reload failed:', e); return; }
         }
         if(!SaveStash.put(bytes)) return;
+        try { SaveSlots.carry(SaveSlots.current); } catch(e){}   // the online slot the game uses carries on too
         try { sessionStorage.setItem(this.RESUME, '1'); } catch(e){ try { window.name = ''; } catch(e2){} }   // no marker: don't leave the stash in window.name
     },
     /** Back from the browser's page cache (the game kept running): the stash isn't needed. */
@@ -1299,7 +1319,7 @@ const SURVIVAL = {
     regenRate:  0.2,      // health per second while well fed and watered
     regenAbove: 70,       // hunger and thirst must both be at least this to regenerate
     saturationMax: 20,
-    sip: 25,              // thirst restored per canteen sip
+    sip: 15,              // thirst restored per canteen sip
     hotAbove: 30,         // above this temperature thirst drains faster...
     hotThirst: 0.05,      // ...by 5% per degree
     coldBelow: 10,        // below this temperature hunger drains faster...
@@ -3886,7 +3906,10 @@ function moveOrSwapRef(a, b){
     if(sameRef(a, b)) return false;
     const A = refItem(a), B = refItem(b);
     if(!A) return false;
-    if(!b.box.accepts(A) || (B && !a.box.accepts(B))){ notify(T('slot.cantGo'), '#ffb070'); return false; }
+    // merging into a matching stack sends nothing back to a, so only a swap needs a to accept B
+    // (a forge / pot output slot accepts nothing, but its items still stack onto the inventory)
+    const merges = !!(B && B !== A && B.canStackWith(A) && !B.isFullStack());
+    if(!b.box.accepts(A) || (B && !merges && !a.box.accepts(B))){ notify(T('slot.cantGo'), '#ffb070'); return false; }
     // slots that hold at most slotMax (farmland seedlings: one seed each)
     const lim = b.box.slotMax, limA = a.box.slotMax;
     if(lim && B && B !== A && B.canStackWith(A)){ notify(T('slot.onlyPer', { n: lim }), '#ffb070'); return false; }
@@ -4288,6 +4311,7 @@ const Structures = {
     },
     /** One creature of entry `cr` at structure s (index k), on a free cell inside it. Returns it, or null when there's no room. */
     spawnFor(s, k, cr, members){
+        if(!GameRules.on('entity.spawning') || !Mobs.canSpawn(cr.id)) return null;   // (the gamerules: monsters coming on their own, the creature limits)
         const def = STRUCTURES[s.type], cdef = CREATURES[cr.id], pc = playerCell();
         const spots = Hex.disc(s, Math.max(1, def.radius - 1)).filter(c => Theaya.zone.inBounds(c.x, c.y)
             && (cdef.mover === 'bird' || isPassable(c.x, c.y, cdef.mover)) && !Mobs.occ.has(cellIndex(c.x, c.y)) && !(pc && pc.x === c.x && pc.y === c.y));
@@ -4304,7 +4328,7 @@ const Structures = {
             gone: Object.assign({}, this.gone),
         };
     },
-    /** From a save (SaveGame.apply, after SAVE_PATCHES[1] turned an older plain list into { list, gone }). */
+    /** From a save (SaveGame.apply, after SAVE_PATCHES['0.5.1'] turned an older plain list into { list, gone }). */
     load(saved){
         const Th = Theaya, num = (v, d) => Number.isFinite(Number(v)) ? Number(v) : d;
         const list = Array.isArray(saved) ? saved : saved && Array.isArray(saved.list) ? saved.list : [];
@@ -4741,9 +4765,12 @@ function playerDefense(){
     return d;
 }
 /** Damage from creatures / lightning. Armor soaks part of it and wears down. Returns damage taken. */
-function damagePlayer(amount, source = ''){
-    const def = playerDefense(), dmg = amount * Difficulty.mult('damage') * ARMOR_SCALE / (ARMOR_SCALE + def) * (1 - 0.05 * skillLevel('thick_skin'));
+/** `how` = 'arrow' for a shot (only the sounds read it). */
+function damagePlayer(amount, source = '', how = null){
+    TheayaAudio.emit('damage', 'player', { source, how });
+    const def = playerDefense(), dmg = amount * Difficulty.mult('damage') * GameRules.num('survival.damage') * ARMOR_SCALE / (ARMOR_SCALE + def) * (1 - 0.05 * skillLevel('thick_skin'));
     player.health -= dmg;
+    GameNumbers.add('player.damageTaken', dmg);
     for(const s of ARMOR_SLOTS){
         const it = player.gear[s].getSlot(0);
         if(!it) continue;
@@ -4774,6 +4801,8 @@ function giveItems(id, count = 1, hotbarFirst = false){
         left -= (n - rest);
         if(rest > 0) break;
     }
+    if(left < count) TheayaAudio.emit('ui', null, { what:'inventory', phase:'append', id });
+    if(left > 0) TheayaAudio.emit('ui', null, { what:'inventory', phase:'full', id });
     return left;
 }
 function roomForItems(id){ return player.inventory.roomFor(Items.create(id, 1)); }
@@ -4787,16 +4816,19 @@ const Levels = {
     pending: 0,                                    // level-ups whose skill / upgrade choice hasn't been made yet
     flash: { text: '', until: 0 },                 // little "+N xp" / "Level up!" text on the HUD
 };
-/** Give the player experience (fractions are kept). Levels up as often as the xp allows. */
-function gainXp(amount, what = ''){
+/** Give the player experience (fractions are kept). Levels up as often as the xp allows. exact = the amount as given,
+ *  without the Quick Learner bonus or the gamerule world.xp (the admin console's xp.add / levelup). */
+function gainXp(amount, what = '', exact = false){
     if(!(amount > 0)) return;
-    amount *= 1 + 0.1 * skillLevel('quick_learner');
+    if(!exact) amount *= (1 + 0.1 * skillLevel('quick_learner')) * GameRules.num('world.xp');
+    if(!(amount > 0)) return;   // (world.xp 0: no experience at all)
     Levels.xp += amount;
     let ups = 0;
     while(Levels.xp >= Levels.need()){ Levels.xp -= Levels.need(); Levels.level++; ups++; }
     const shown = Math.round(amount * 10) / 10;
     Levels.flash = { text: T('xp.gain', { n: shown }) + (what ? T('xp.kind', { kind: T('xp.' + what) }) : ''), until: performance.now() + 1800 };
     if(ups){
+        TheayaAudio.emit('levelup', 'player', { level: Levels.level, ups });
         player.maxHealth += XP.healthPerLevel * ups;
         player.health = Math.min(player.maxHealth, player.health + XP.healthPerLevel * ups);
         Levels.pending += ups;   // every level gives a skill / upgrade choice (see openChoice)
@@ -4885,7 +4917,7 @@ function isSneaking(){ return skillLevel('hunter') > 0 && (Keys.down('default@sn
 const stealthMult = () => isSneaking() ? stealthSight(skillLevel('hunter')) : 1;
 const BASE_WALK_SPEED = 150;   // px / s (the tileMatrix's PathingAI speed)
 function playerSpeed(){
-    let s = BASE_WALK_SPEED * (1 + 0.1 * skillLevel('active_runner'));
+    let s = BASE_WALK_SPEED * (1 + 0.1 * skillLevel('active_runner')) * GameRules.num('player.speed');   // (gamerule player.speed)
     if(isSneaking()) s *= sneakSpeed(skillLevel('hunter'));
     return s;
 }
@@ -4915,6 +4947,7 @@ function pickChoice(id){
     if(!GameUI.choice || !GameUI.choice.options.includes(id)) return;
     const d = Skills.defs[id];
     Skills.take(id);
+    TheayaAudio.emit('pick', 'player', { kind: id, tags: [d.kind] });   // (player.pick, player.pick[skill] / [upgrade] / [hunter])
     Levels.pending--;
     GameUI.choice = null;
     theayaScene.pause = GameUI.paused;
@@ -4931,6 +4964,7 @@ function setBoating(on, cell = -1){
     Boat.cell = on ? cell : -1;
     if(Boat.aboard === on) return;
     Boat.aboard = on;
+    TheayaAudio.emit('boat', 'player', { phase: on ? 'open' : 'exit', kind: on ? 'in' : 'out' });   // (player.boat.open = gets in, .exit = gets out)
     for(const i of Theaya.waterCells){
         if(!isWaterCell(i)) continue;
         const { x, y } = cellXY(i);
@@ -4972,10 +5006,11 @@ function climateRates(){
 function tickSurvival(dt){
     const p = player, rates = climateRates();
     const walking = areaZones.home.isMoving(p) ? SURVIVAL.moveHunger * Math.max(0, 1 - 0.2 * skillLevel('active_runner')) : 0;
-    const drain = SURVIVAL.hungerRate * rates.hunger * (1 + walking) * hungerSkillMult() * Difficulty.mult('hunger') * dt;
+    // (the gamerules survival.hunger / thirst / regen: multipliers on top of everything else, 0 = off)
+    const drain = SURVIVAL.hungerRate * rates.hunger * (1 + walking) * hungerSkillMult() * Difficulty.mult('hunger') * GameRules.num('survival.hunger') * dt;
     if(p.satruation > 0) p.satruation = Math.max(0, p.satruation - drain);
     else p.hunger = Math.max(0, p.hunger - drain);
-    p.thirst = Math.max(0, p.thirst - SURVIVAL.thirstRate * rates.thirst * thirstSkillMult() * Difficulty.mult('thirst') * dt);
+    p.thirst = Math.max(0, p.thirst - SURVIVAL.thirstRate * rates.thirst * thirstSkillMult() * Difficulty.mult('thirst') * GameRules.num('survival.thirst') * dt);
     p._damageOnNutrition(dt);
     if(p.poison){
         p.health -= p.poison.dps * dt;
@@ -4983,7 +5018,7 @@ function tickSurvival(dt){
         if(p.poison.left <= 0){ p.poison = null; notify(T('poison.woreOff'), '#a6f0a0'); }
     }
     const wellFed = !p.poison && p.nutritionDamageRate() === 0 && p.hunger >= SURVIVAL.regenAbove && p.thirst >= SURVIVAL.regenAbove;
-    if(wellFed && p.health < p.maxHealth) p.health = Math.min(p.maxHealth, p.health + SURVIVAL.regenRate * (1 + 0.2 * skillLevel('regenerator')) * Difficulty.mult('regen') * dt);
+    if(wellFed && p.health < p.maxHealth) p.health = Math.min(p.maxHealth, p.health + SURVIVAL.regenRate * (1 + 0.2 * skillLevel('regenerator')) * Difficulty.mult('regen') * GameRules.num('survival.regen') * dt);
     // better food: fast regeneration for a while (works even while poisoned)
     if(p.regenBuff){
         p.health = Math.min(p.maxHealth, p.health + p.regenBuff.rate * dt);
@@ -4991,9 +5026,13 @@ function tickSurvival(dt){
         if(p.regenBuff.left <= 0) p.regenBuff = null;
     }
     if(p.bandageCd > 0) p.bandageCd = Math.max(0, p.bandageCd - dt);   // the cooldown shared by all bandages
-    if(p.health <= 0 && !_devSecrets.immortal) respawn();
+    if(p.health <= 0 && !_devSecrets.immortal){
+        if(GameRules.on('player.immortal', false)) p.health = Math.min(p.maxHealth, 1);   // (gamerule player.immortal: health stops at 1)
+        else respawn();
+    }
 }
 function respawn(){
+    TheayaAudio.emit('die', 'player');
     const home = heartSpawnCell();
     if(home === false) notify(T('heart.spawnLost'), '#ffb070');   // the heart stone was broken: back to camp
     const s = home || Theaya.spawn;
@@ -5009,7 +5048,8 @@ function respawn(){
     Object.assign(player, { health: player.maxHealth, hunger: rand(DEATH.hunger), satruation: 5, thirst: rand(DEATH.thirst), poison: null, regenBuff: null, bandageCd: 0 });
     if(typeof Mobs !== 'undefined') Mobs.calmNear(s, 8);   // hostiles at camp give up the chase
     if(home !== false) notify(T(home ? 'death.respawnHeart' : 'death.respawn'), '#ff9a8a');   // (a lost heart stone already said "back at camp")
-    deathPenalty();
+    if(GameRules.on('death.penalty')) deathPenalty();   // (gamerule death.penalty off: dying only sends you home)
+    TheayaAudio.emit('respawn', 'player', { kind: home ? 'heart' : 'camp' });   // back on your feet (player.respawn[heart] = at the heart stone)
 }
 /**
  * Take the price of dying (see DEATH): xp progress first, then skill levels with what's left.
@@ -5208,7 +5248,9 @@ function miningInfo(def, item){
 /** A whole number from min to max (both included). A function declaration: world generation uses it before this line runs. */
 function randInt(min, max, rand = Math.random){ return min + Math.floor(rand() * (max - min + 1)); }
 function rollDrops(def, b = null){
-    return rollDropList(def.dropsFor && b ? def.dropsFor(b) : def.drops);
+    const out = rollDropList(def.dropsFor && b ? def.dropsFor(b) : def.drops), k = GameRules.num('world.drops');
+    if(k !== 1) for(const d of out){ const v = d[1] * k; d[1] = Math.floor(v) + (Math.random() < v % 1 ? 1 : 0); }   // (gamerule world.drops; a part is a chance at one more)
+    return out;
 }
 /**
  * Rolls a drop list. A row is [id, min, max = min, chance = 1, insteadId] or an object
@@ -5265,12 +5307,15 @@ function startMine(x, y){
     if(!def) return;
     const tool = heldItem();
     const info = miningInfo(def, tool);
-    if(!info.ok){ notify(info.reason, '#ff8a7a'); return; }
-    if(containerBusy(b)){ notify(T('container.emptyFirst', { name: def.name }), '#ff8a7a'); return; }
-    if(boatHasPlayer(cellIndex(x, y))){ notify(T('boat.sittingIn'), '#ff8a7a'); return; }
+    if(!info.ok){ notify(info.reason, '#ff8a7a'); TheayaAudio.emit('action', null, { kind:'fail' }); return; }
+    if(containerBusy(b)){ notify(T('container.emptyFirst', { name: def.name }), '#ff8a7a'); TheayaAudio.emit('action', null, { kind:'fail' }); return; }
+    if(boatHasPlayer(cellIndex(x, y))){ notify(T('boat.sittingIn'), '#ff8a7a'); TheayaAudio.emit('action', null, { kind:'fail' }); return; }
     const id = b.id;
     startJob({ x, y, id, time: info.time, tool, verb: verbFor(def),
         check: () => { const c = blockAt(x, y); return !!(c && c.id === id); }, done: finishMine });
+    // (an instant break, like a torch, is over before the sounds look at the job: this moment stands in for it)
+    TheayaAudio.emit('break', 'player', { x, y, id });
+    if(def.kind === 'plant' || def.kind === 'sapling') TheayaAudio.emit('digCrop', 'player', { x, y, id });   // digging up a wild crop / sapling
 }
 function tickJob(dt){
     const j = Act.job;
@@ -5278,17 +5323,18 @@ function tickJob(dt){
     const pc = playerCell();
     if(!j.check() || !pc || hexDist(pc, j) > 1 || areaZones.home.isMoving(player)){ Act.job = null; return; }
     if(heldItem() !== j.tool){ Act.job = null; notify(T('job.switched'), '#ffb070'); return; }
-    j.elapsed += dt;
+    j.elapsed += dt * GameRules.num('player.mining');   // (gamerule player.mining: how fast timed work goes)
     if(j.elapsed >= j.time){ Act.job = null; j.done(j); }
 }
 function finishMine(j){
     const b = blockAt(j.x, j.y), def = Blocks.get(j.id);
     const drops = rollDrops(def, b);
     if(def.kind === 'ore' && drops.length && drops[0][1] > 0 && skillChance('prospector', 0.08)) drops[0][1]++;   // Prospector: an extra ore
-    if(!hasRoomFor(drops)){ notify(T('inv.full'), '#ff8a7a'); return; }
+    if(!hasRoomFor(drops)){ notify(T('inv.full'), '#ff8a7a'); TheayaAudio.emit('ui', null, { what:'inventory', phase:'full' }); return; }
     if(j.tool && miningInfo(def, j.tool).fits) wearTool(j.tool, def.tag);
     setBlock(j.x, j.y, null);
     for(const [id, n] of drops) if(n > 0) giveItems(id, n);
+    TheayaAudio.emit('mined', 'player', { x: j.x, y: j.y, id: j.id });   // the block is broken (player.mined[#stone])
     if(drops.length) notify(T('gain.items', { items: dropsText(drops) }), '#a6f0a0');
     // mining xp: ore pays by its tier, stone and trees a little, other blocks nothing
     if(def.kind === 'ore' || def.kind === 'ore_heart') gainXp(XP.ore + XP.oreTier * (def.tier || 0), 'mining');
@@ -5314,8 +5360,9 @@ function startTill(x, y){
     const tool = heldItem();
     if(!isHoe(tool)){ notify(T('till.holdHoe'), '#ffb070'); return; }
     const can = canTill(x, y);
-    if(!can.ok){ notify(can.reason, '#ff8a7a'); return; }
+    if(!can.ok){ notify(can.reason, '#ff8a7a'); TheayaAudio.emit('action', null, { kind:'fail' }); return; }
     startJob({ x, y, time: tillTime(tool), tool, verb: T('verb.till'), check: () => canTill(x, y).ok, done: finishTill });
+    TheayaAudio.emit('till', 'player', { x, y });
 }
 function finishTill(j){
     const i = cellIndex(j.x, j.y);
@@ -5390,18 +5437,19 @@ function digLabel(held, x, y){
 }
 function startDigGrass(x, y){
     const tool = heldItem(), can = canDigGrass(x, y, tool), r = floorDigAt(x, y);
-    if(!can.ok){ notify(can.reason, '#ff8a7a'); return; }
-    if(roomForItems(r.item) < 1){ notify(T('inv.full'), '#ff8a7a'); return; }
+    if(!can.ok){ notify(can.reason, '#ff8a7a'); TheayaAudio.emit('action', null, { kind:'fail' }); return; }
+    if(roomForItems(r.item) < 1){ notify(T('inv.full'), '#ff8a7a'); TheayaAudio.emit('ui', null, { what:'inventory', phase:'full' }); return; }
     startJob({ x, y, time: digGrassTime(tool, x, y), tool, verb: T('verb.dig'), check: () => canDigGrass(x, y, tool).ok, done: finishDigGrass });
 }
 function finishDigGrass(j){
     const r = floorDigAt(j.x, j.y); if(!r) return;
     const i = cellIndex(j.x, j.y);
     if(floorStockAt(i) <= 0){ notify(T('dig.depleted', { what: nameOf(r.what) }), '#ff8a7a'); return; }
-    if(roomForItems(r.item) < 1){ notify(T('inv.full'), '#ff8a7a'); return; }
+    if(roomForItems(r.item) < 1){ notify(T('inv.full'), '#ff8a7a'); TheayaAudio.emit('ui', null, { what:'inventory', phase:'full' }); return; }
     if(hasToolClass(j.tool, r.tool)) wearTool(j.tool, r.tag);
     takeFloorStock(i);
     giveItems(r.item, 1);
+    TheayaAudio.emit('digGrass', 'player', { x: j.x, y: j.y, kind: r.what, tags: [r.item] });   // dug up bare floor (player.digGrass[sand])
     notify(T('gain.one', { name: nameOf(r.item) }) + T('dig.left', { n: floorStockAt(i), max: FLOOR_STOCK.max }), '#a6f0a0');
 }
 
@@ -5460,7 +5508,7 @@ function foundationLabel(held, kind){
 }
 function startFoundation(x, y, kind){
     const tool = heldItem(), can = canFoundation(x, y, tool, kind);
-    if(!can.ok){ notify(can.reason, '#ff8a7a'); return; }
+    if(!can.ok){ notify(can.reason, '#ff8a7a'); TheayaAudio.emit('action', null, { kind:'fail' }); return; }
     FOUNDATION.last = kind;
     startJob({ x, y, kind, time: foundationTime(tool), tool, verb: T('verb.lay'), check: () => canFoundation(x, y, tool, kind).ok, done: finishFoundation });
 }
@@ -5486,7 +5534,7 @@ function canBreakFoundation(x, y, tool){
 function breakFoundationTime(tool){ const m = hasToolClass(tool, 'pickaxe') ? tool.get('mining') : null; return Math.max(0.5, MINE_TIME_SCALE * FOUNDATION.work / (m ? m.speed : HAND_SPEED)); }
 function startBreakFoundation(x, y){
     const tool = heldItem(), can = canBreakFoundation(x, y, tool);
-    if(!can.ok){ notify(can.reason, '#ff8a7a'); return; }
+    if(!can.ok){ notify(can.reason, '#ff8a7a'); TheayaAudio.emit('action', null, { kind:'fail' }); return; }
     startJob({ x, y, time: breakFoundationTime(tool), tool, verb: T('verb.break'), check: () => canBreakFoundation(x, y, tool).ok, done: finishBreakFoundation });
 }
 function finishBreakFoundation(j){
@@ -5517,6 +5565,11 @@ function plantInfoOf(p){
 }
 /** Plant view of a block with ONE plant (wild plants, berry bushes): see plantInfoOf. Farmland: see farmSeedlings. */
 function plantInfo(b){ return b && b.plant ? plantInfoOf(b.plant) : null; }
+/** A crop on block b reached stage k: the sounds hear it (block[farmland].grow[wheat], grow[ripe] / [rotten] / [growing]). */
+function growMoment(b, crop, k){
+    const st = k < 0 ? null : crop.stages[k];
+    TheayaAudio.emit('grow', b, { kind: crop.id, stage: k, tags: [st && st.rot ? 'rotten' : st && st.done ? 'ripe' : 'growing'] });
+}
 
 /* ----- Farmland as a container ----- */
 /** Gives a farmland block its slots (see the farmland block). */
@@ -5538,7 +5591,13 @@ function syncFarmland(b){
     let changed = false;
     for(let k = 0; k < b.seeds.size; k++){
         const it = b.seeds.getSlot(k);
-        if(it) next[k] = old.find(p => p && p.item === it) ?? Object.assign(newPlant(it.crop, 0), { item: it });
+        if(it){
+            next[k] = old.find(p => p && p.item === it) ?? null;
+            if(!next[k]){
+                next[k] = Object.assign(newPlant(it.crop, 0), { item: it });
+                if(openContainer() === b) TheayaAudio.emit('plant', 'player', { item: it });   // a seed put in through the farmland's panel
+            }
+        }
         if(next[k] !== old[k]) changed = true;
     }
     b.plants = next;
@@ -5592,7 +5651,7 @@ function harvestFarmland(x, y){
         }
     }
     const drops = [[crop.produce, n], [crop.seed, seeds]];
-    if(!hasRoomFor(drops)){ notify(T('inv.full'), '#ff8a7a'); return; }
+    if(!hasRoomFor(drops)){ notify(T('inv.full'), '#ff8a7a'); TheayaAudio.emit('ui', null, { what:'inventory', phase:'full' }); return; }
     for(const [id, c] of drops) if(c > 0) giveItems(id, c);
     for(const { k, p } of list){
         if(crop.regrow){ p.age = 0; p.dry = 0; }      // perennials grow back from the same seed
@@ -5600,6 +5659,7 @@ function harvestFarmland(x, y){
     }
     Theaya.dirty.add(cellIndex(x, y));
     const allRotten = list.every(e => e.info.rot);
+    TheayaAudio.emit('harvest', 'player', { x, y, kind: crop.id, tags: ['farmland', ...(allRotten ? ['rotten'] : [])] });   // (player.harvest[wheat])
     notify(allRotten ? T('farm.clearedRotten', { crop: nameOf(crop.id) }) : T('gain.items', { items: dropsText(drops) }), allRotten ? '#d8c08a' : '#a6f0a0');
     if(n > 0 && ripe) gainXp(XP.harvest * ripe, 'farming');
 }
@@ -5626,15 +5686,17 @@ function harvestPlant(x, y){
     if(!info) return;
     const { crop } = info, held = heldItem();
     const tier = canHarvestTier(crop, held);
-    if(!info.rot && !tier.ok){ notify(tier.reason, '#ff8a7a'); return; }
+    if(!info.rot && !tier.ok){ notify(tier.reason, '#ff8a7a'); TheayaAudio.emit('action', null, { kind:'fail' }); return; }
     // wild plants and berry bushes (farmland is harvested by hand, see harvestFarmland)
     let n = 0, seeds = 0;
     if(!info.rot && info.stage) n += randInt(info.stage.yield[0], info.stage.yield[1]);
     if(!info.rot && info.stage && info.stage.yield[1] > 0 && skillChance('green_thumb', 0.1)) n += randInt(info.stage.yield[0], info.stage.yield[1]);   // Green Thumb: bonus
     if(info.ripe && Items.has(crop.seed) && crop.seed !== 'berry_bush') seeds += crop.regrow ? (Math.random() < 0.3 ? 1 : 0) : randInt(crop.seeds[0], crop.seeds[1]);
     const drops = [[crop.produce, n], [crop.seed, seeds]];
-    if(!hasRoomFor(drops)){ notify(T('inv.full'), '#ff8a7a'); return; }
+    if(!hasRoomFor(drops)){ notify(T('inv.full'), '#ff8a7a'); TheayaAudio.emit('ui', null, { what:'inventory', phase:'full' }); return; }
     if(tier.tool && n > 0) wearTool(tier.tool, 'plant');
+    TheayaAudio.emit('break', 'player', { x, y, id: b.id, harvest: true });   // harvesting a crop (player.break[#crop])
+    TheayaAudio.emit('harvest', 'player', { x, y, kind: crop.id, tags: [b.id, ...(info.rot ? ['rotten'] : [])] });   // (player.harvest[berry])
     for(const [id, c] of drops) if(c > 0) giveItems(id, c);
     if(crop.regrow) b.plant.age = 0;                 // perennials grow back
     else setBlock(x, y, null);                       // a wild plant is gone
@@ -5649,7 +5711,8 @@ function harvestFern(x, y){
         const id = Crops.random(c => c.farm && c.tier <= FARM.fernSeedMaxTier && Items.has(c.seed));
         if(id) drops.push([Crops.get(id).seed, 1]);
     }
-    if(!hasRoomFor(drops)){ notify(T('inv.full'), '#ff8a7a'); return; }
+    if(!hasRoomFor(drops)){ notify(T('inv.full'), '#ff8a7a'); TheayaAudio.emit('ui', null, { what:'inventory', phase:'full' }); return; }
+    TheayaAudio.emit('digCrop', 'player', { x, y, id:'fern' });   // gathering plant fibers
     for(const [id, n] of drops) giveItems(id, n);
     setBlock(x, y, null);
     notify(T('gain.items', { items: dropsText(drops) }), '#a6f0a0');
@@ -5659,9 +5722,10 @@ function pickUpBlock(x, y){
     const b = blockAt(x, y), def = b && Blocks.get(b.id);
     if(!def || def.kind !== 'pickup') return;
     const drops = def.dropsFor ? def.dropsFor(b) : def.drops;
-    if(!hasRoomFor(drops)){ notify(T('inv.full'), '#ff8a7a'); return; }
+    if(!hasRoomFor(drops)){ notify(T('inv.full'), '#ff8a7a'); TheayaAudio.emit('ui', null, { what:'inventory', phase:'full' }); return; }
     for(const [id, n] of drops) giveItems(id, n);
     setBlock(x, y, null);
+    TheayaAudio.emit('pickup', 'player', { x, y, id: b.id });   // (player.pickup[egg])
     notify(T('gain.items', { items: dropsText(drops) }), '#a6f0a0');
 }
 /** "Pick up 2 eggs": the wheel / left-click label of a pickup block. */
@@ -5686,6 +5750,7 @@ function plantSeed(x, y){
     if(why){ notify(why, '#ffb070'); return; }
     const k = b.seeds.items.findIndex(it => !it);
     b.seeds.setSlot(k, item.split(1));
+    TheayaAudio.emit('plant', 'player', { x, y, item: b.seeds.getSlot(k) });   // (player.plant[wheat_seeds])
     player.inventory._changed({ event:'plant' });
     syncFarmland(b);
     Theaya.dirty.add(cellIndex(x, y));
@@ -5713,6 +5778,7 @@ function waterFarmland(x, y){
     const units = Math.min(w.value, Math.ceil(room / FARM.bucketUnit));
     w.value -= units;
     b.water = Math.min(cap, b.water + units * FARM.bucketUnit);
+    TheayaAudio.emit('water', 'player', { x, y, kind: 'farmland', tags: flood ? ['flood'] : [] });   // (player.water, player.water[flood])
     Theaya.dirty.add(cellIndex(x, y));
     const pond = FARM.waterMax * FARM.floodAt;
     notify(flood ? T('farm.flooded', { w: Math.round(b.water), max: FARM.waterMax, note: T(b.water > pond ? 'farm.floodNoteOver' : 'farm.floodNoteUnder', { pond }) })
@@ -5819,15 +5885,16 @@ function tickFarmland(i, b, dt, days, drain){
             p.dry += days;
             if(p.dry >= FARM.dryDays && p.age < crop.rotAge){   // withered
                 if(crop.rotAge === Infinity){ b.seeds.setSlot(k, null); b.plants[k] = null; }
-                else p.age = crop.rotAge;
+                else { p.age = crop.rotAge; growMoment(b, crop, Crops.stageAt(crop, p.age)); }   // (rotted: grow[rotten])
                 Theaya.dirty.add(i);
                 continue;
             }
         } else {
             p.dry = 0;
-            p.age += days;
+            p.age += days * GameRules.num('world.growth');   // (gamerule world.growth)
         }
-        if(Crops.stageAt(crop, p.age) !== before) Theaya.dirty.add(i);
+        const after = Crops.stageAt(crop, p.age);
+        if(after !== before){ Theaya.dirty.add(i); growMoment(b, crop, after); }
     }
 }
 /** Grows plants and drains farmland water (every tick). */
@@ -5842,9 +5909,10 @@ function tickPlants(dt){
         if(!crop) continue;
         const before = Crops.stageAt(crop, p.age);
         p.dry = 0;
-        p.age += days;
+        p.age += days * GameRules.num('world.growth');
         if(p.age >= crop.rotAge + 1) p.age = 0;   // wild plants rot away and sprout again
-        if(Crops.stageAt(crop, p.age) !== before) Theaya.dirty.add(i);
+        const after = Crops.stageAt(crop, p.age);
+        if(after !== before){ Theaya.dirty.add(i); growMoment(b, crop, after); }
     }
 }
 
@@ -5858,6 +5926,7 @@ function placeBlock(x, y){
     } else if((cur && !cur.replaceable) || !g || !g.passable || !def){ notify(T('place.cantBuild'), '#ff8a7a'); return; }
     if(pc && pc.x === x && pc.y === y && blocksMover(def, 'player')){ notify(T('place.standingThere'), '#ff8a7a'); return; }
     setBlock(x, y, item.block, def.placeState ? def.placeState() : {});
+    TheayaAudio.emit('place', 'player', { x, y, id: item.block });
     item.removeCount(1);
     player.inventory._changed({ event:'place' });
     if(def.onPlace) def.onPlace(x, y, blockAt(x, y));
@@ -5882,8 +5951,9 @@ const fillWaterTime = (tool, res = 'sand') => Math.max(0.4, MINE_TIME_SCALE * (B
 const fillWaterLabel = (x, y, tool) => { const res = fillResourceAtXY(x, y); return T('wheel.fillInWith', { item: nameOf(res), secs: fillWaterTime(tool, res).toFixed(1) }); };
 function startFillWater(x, y){
     const tool = heldItem(), can = canFillWaterCell(x, y, tool);
-    if(!can.ok){ notify(can.reason, '#ff8a7a'); return; }
+    if(!can.ok){ notify(can.reason, '#ff8a7a'); TheayaAudio.emit('action', null, { kind:'fail' }); return; }
     startJob({ x, y, time: fillWaterTime(tool, fillResourceAtXY(x, y)), tool, verb: T('verb.fillIn'), check: () => canFillWaterCell(x, y, tool).ok, done: finishFillWater });
+    TheayaAudio.emit('fillWater', 'player', { x, y });
 }
 function finishFillWater(j){
     const { x, y } = j, i = cellIndex(x, y), res = fillResourceAt(i);
@@ -5914,6 +5984,7 @@ function fillContainer(x, y){
     if(w.full){ notify(T('water.alreadyFull', { item: nameOf(item.id) }), '#ffb070'); return; }
     const n = Math.min(src.left, w.capacity - w.value);
     w.value += n;
+    TheayaAudio.emit('interaction', 'player', { kind:'fill_water', item });
     if(src.kind === 'water'){
         Theaya.water[i] = src.left - n;
         if(Theaya.water[i] <= 0 && WATER_REFILL_SECONDS > 0) Theaya.refilling.set(i, sceneTime() + WATER_REFILL_SECONDS);
@@ -6051,6 +6122,7 @@ function castLine(x, y){
     Act.job = null; Act.combat = null;
     areaZones.home.stopMove(player);
     Fishing.line = { x, y, rod, wait: FISHING.settle, bite: 0, t0: performance.now() };
+    TheayaAudio.emit('cast', 'player', { x, y, item: rod });   // (player.cast)
     const c = fishChance(f, x, y);
     notify(T('fish.cast', { lure: fishPct(f.lure), success: fishPct(c.chance), w: Theaya.water[cellIndex(x, y)] ?? 0, max: WATER_UNITS }) + fishModsText(c), '#8fd0ff');
 }
@@ -6058,6 +6130,7 @@ function castLine(x, y){
 function reelIn(quiet = false){
     if(!Fishing.line) return;
     Fishing.line = null;
+    TheayaAudio.emit('reel', 'player', { kind:'empty' });   // pulled in with nothing on it (player.reel[empty])
     if(!quiet) notify(T('fish.reeled'), '#cfd8e0');
 }
 /** F key with a rod: reel in, or cast at the nearest water in reach. */
@@ -6076,18 +6149,22 @@ function landCatch(L){
     Mobs.fx.push({ kind:'poof', x: at.x, y: at.y, t0: performance.now(), dur: 450, color:'#bfe6ff' });
     rod.wear(1);
     if(rod.isBroken){ player.inventory.removeRef(rod); notify(T('notify.broke', { item: nameOf(rod.id) }), '#ff8a7a'); }
-    if(Math.random() >= fishSuccess(f, L.x, L.y)){ notify(T('fish.gotAway'), '#ffb070'); return; }   // conditions as they are now, at the bite
+    // the sounds: the line always comes back (player.reel[escaped | full | junk | caught]), a catch is player.catch
+    const reel = kind => TheayaAudio.emit('reel', 'player', { kind });
+    if(Math.random() >= fishSuccess(f, L.x, L.y)){ reel('escaped'); notify(T('fish.gotAway'), '#ffb070'); return; }   // conditions as they are now, at the bite
     if(Math.random() < FISHING.junkChance){   // something that isn't a fish
         const [id, n] = rollFishingJunk();
-        if(roomForItems(id) < n){ notify(T('fish.noRoom', { fish: nameOf(id) }), '#ff8a7a'); return; }
+        if(roomForItems(id) < n){ reel('full'); notify(T('fish.noRoom', { fish: nameOf(id) }), '#ff8a7a'); return; }
         giveItems(id, n);
+        reel('junk'); TheayaAudio.emit('catch', 'player', { item: Items.create(id), tags: ['junk'] });
         notify(T('fish.junk', { items: T('item.count', { n, name: nameOf(id) }) }), '#d8c8a0');
         gainXp(FISHING.junkXp, 'fishing');
         return;
     }
     const fish = rollFish(f.tier);
-    if(roomForItems(fish) < 1){ notify(T('fish.noRoom', { fish: nameOf(fish) }), '#ff8a7a'); return; }
+    if(roomForItems(fish) < 1){ reel('full'); notify(T('fish.noRoom', { fish: nameOf(fish) }), '#ff8a7a'); return; }
     giveItems(fish, 1);
+    reel('caught'); TheayaAudio.emit('catch', 'player', { item: Items.create(fish), tags: ['fish'] });
     notify(T('fish.caught', { fish: nameOf(fish) }), '#a6f0a0');
     gainXp(XP.fish, 'fishing');
 }
@@ -6105,7 +6182,7 @@ function tickFishing(dt){
         return;
     }
     if(L.wait > 0){ L.wait -= dt; return; }
-    if(Math.random() < rodStats(L.rod).lure * dt){ L.bite = FISHING.biteTime; L.biteAt = performance.now(); }
+    if(Math.random() < rodStats(L.rod).lure * dt){ L.bite = FISHING.biteTime; L.biteAt = performance.now(); TheayaAudio.emit('bite', 'player', { x: L.x, y: L.y }); }
 }
 /** World space: the line from the player's rod tip to the bobbing float. */
 function drawFishingLine(){
@@ -6156,6 +6233,7 @@ function useItem(item, ref){
         if(item.water.empty){ notify(T('use.canteenEmpty'), '#ffb070'); return; }
         item.water.value--;
         p.thirst = Math.min(100, p.thirst + SURVIVAL.sip);
+        TheayaAudio.emit('use', 'player', { item });   // drinking from a canteen (player.use[#drink])
         notify(T('use.drankWater', { thirst: Math.round(p.thirst) }), '#8fd0ff');
         return;
     }
@@ -6168,11 +6246,14 @@ function useItem(item, ref){
         p.health = Math.min(p.maxHealth, p.health + bandage.heal);
         p.bandageCd = bandage.cooldown;
         item.removeCount(1);
+        TheayaAudio.emit('use', 'player', { item });
         if(box === p.inventory) p.inventory._changed({ event:'consume' }); else box.changed({ event:'consume' });
         notify(T('use.bandaged', { hp: Math.round(p.health - before), secs: bandage.cooldown }), '#a6f0a0');
         return;
     }
     if(item.has('consume')){
+        TheayaAudio.emit('use', 'player', { item });   // eating / drinking (a drink is tagged 'drink')
+        if(!isDrink(item)) TheayaAudio.emit('eat', 'player', { item });   // eating a food (player.eat; drinks are drunk instead)
         const r = item.consume(p);
         p.hunger = Math.min(100, p.hunger + (r.hunger || 0));
         p.satruation = Math.min(SURVIVAL.saturationMax, p.satruation + (r.saturation || 0));
@@ -6339,6 +6420,7 @@ function doCreatureAction(m, key, act){
         actionItem(act).removeCount(act.require.count ?? 1);
         player.inventory._changed({ event:'creatureAction' });
     }
+    TheayaAudio.emit('interaction', 'player', { kind: key, mob: m });   // e.g. 'milk' (a cow)
     if(res) giveItems(res, act.result.count ?? 1);
     if(act.cooldown){ m.actionAt = m.actionAt || {}; m.actionAt[key] = Mobs.now + act.cooldown; }
     notify(res ? T('gain.items', { items: T('item.count', { n: act.result.count ?? 1, name: nameOf(res) }) }) : T('action.done', { action: nameOf(key) }), '#a6f0a0');
@@ -6568,6 +6650,8 @@ function craft(recipe, times = 1){
     if(roomForItems(out.id) < out.count * times){ notify(T('craft.noRoom'), '#ff8a7a'); return false; }
     recipe.consume(inv, times);
     giveItems(out.id, out.count * times, isGear(out.id));   // new gear lands on the hotbar first
+    const at = recipe.station || 'hand';   // (player.craft[iron_pickaxe], player.craft@workbench)
+    TheayaAudio.emit('craft', 'player', { item: Items.create(out.id), count: out.count * times, kind: at, tags: [at] });
     notify(T('craft.crafted', { items: T('item.count', { n: out.count * times, name: nameOf(out.id) }) }), '#a6f0a0');
     return true;
 }
@@ -6689,6 +6773,7 @@ function tickMachines(dt){
                             const bp = r.byproduct;
                             if(bp && Math.random() < (bp.chance ?? 1)) b.output.give(Items.create(bp.id, bp.count ?? 1));
                             if(!r.canCraft(b.input)) b.active = null;
+                            TheayaAudio.emit('done', b, { item: Items.create(out.id), kind, tags: [kind] });   // an item is ready (block[forge].done[iron_ingot])
                         }
                     } else status = T('machine.needsFuel');
                 }
@@ -6795,6 +6880,7 @@ const Regrowth = {
         return true;
     },
     tick(dt){
+        if(!GameRules.on('world.regrowth')) return;   // (gamerule world.regrowth off: nothing grows back)
         this.timer -= dt;
         if(this.timer > 0) return;
         this.timer = REGROW.every;
@@ -6850,7 +6936,8 @@ const Clock = {
     elapsed: 0,    // game seconds since year 1 day 0 sunrise
     startDay: 0,   // dayIndex the game started on ("Day 1")
     get day(){ return Number(this.cfg.day) || 900; },
-    get speed(){ return Number(this.cfg.speed) || 1; },
+    /** Game seconds per real second: the time cycle's own speed x the gamerule time.speed (0 = time stands still). */
+    get speed(){ return (Number(this.cfg.speed) || 1) * GameRules.num('time.speed', 1); },
     get sunTime(){ return Math.min(this.day, Number(this.cfg.sunTime) || this.day * 2 / 3); },
     get monthDays(){ return Number(this.cfg.month) || 28; },
     get months(){ return Number(this.cfg.months) || (this.cfg.monthNames || []).length || 12; },
@@ -6870,7 +6957,7 @@ const Clock = {
     get timeOfDay(){ return (this.elapsed % this.day) / this.day; },
     get isDay(){ return (this.elapsed % this.day) < this.sunTime; },
     /** Real (scene) seconds until the sun is up, 0 while it is. */
-    untilDay(){ const t = this.elapsed % this.day; return t < this.sunTime ? 0 : (this.day - t) / this.speed; },
+    untilDay(){ const t = this.elapsed % this.day; return t < this.sunTime ? 0 : this.speed > 0 ? (this.day - t) / this.speed : Infinity; },
     /** 24 hour clock, sunrise = 06:00. */
     get hour(){ return (6 + this.timeOfDay * 24) % 24; },
     timeText(){ const h = this.hour, hh = Math.floor(h), mm = Math.floor((h - hh) * 60); return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`; },
@@ -6979,7 +7066,7 @@ const Weather = {
     /** Do clouds hide the sun right now? (a weather with `shade`: rain, storms; the sun can't burn creatures of the dark) */
     shadesSun(){ return !!(this.current && this.data().shade); },
     /** Real (scene) seconds until the current weather ends, 0 when it's clear. */
-    left(){ return this.current ? Math.max(0, (this.current.end - Clock.elapsed) / Clock.speed) : 0; },
+    left(){ return !this.current ? 0 : Clock.speed > 0 ? Math.max(0, (this.current.end - Clock.elapsed) / Clock.speed) : Infinity; },   // (time standing still: it never ends)
     name(){
         if(!this.current) return nameOf('clear');
         // the game's weathers are named in THEAYA_NAMES; one added to _weatherControl without a translation uses its own `name`
@@ -7006,13 +7093,14 @@ const Weather = {
         const W = _weatherControl[type];
         this.current = { type, start: Clock.elapsed, end: Clock.elapsed + duration,
             hail: type === 'hail' || (!!W.hailChance && temp <= hailMax && Math.random() < W.hailChance) };
+        GameNumbers.add('world.weathers');
         notify(T('weather.begin', { name: this.name() }), '#bcd6ff');
     },
     end(){ if(this.current) notify(T('weather.end', { name: this.name().toLowerCase() }), '#bcd6ff'); this.current = null; },
     tick(dt){
-        const day = Clock.dayIndex;
-        if(day !== this.lastDay){ this.lastDay = day; if(!this.current && !this.next) this.roll(); }
-        if(!this.current && this.next && Clock.elapsed >= this.next.start){ const n = this.next; this.next = null; this.begin(n.type, n.duration); }
+        const day = Clock.dayIndex, cycle = GameRules.on('weather.cycle');   // (gamerule weather.cycle off: no weather comes on its own)
+        if(day !== this.lastDay){ this.lastDay = day; if(!this.current && !this.next && cycle) this.roll(); }
+        if(!this.current && this.next && cycle && Clock.elapsed >= this.next.start){ const n = this.next; this.next = null; this.begin(n.type, n.duration); }
         if(this.current && Clock.elapsed >= this.current.end) this.end();
         this.acc += dt * Clock.speed;
         if(this.acc >= 1){ this.step(this.acc); this.acc = 0; }
@@ -7076,7 +7164,7 @@ const Weather = {
                     }
                 }
             }
-            if(chance(W.lightning)) this.strike();
+            if(chance(W.lightning) && GameRules.on('weather.lightning')) this.strike();
         }
         if(this.type === 'drought'){
             for(let n = count(W.evaporate); n > 0 && T.waterCells.length; n--){
@@ -7118,8 +7206,11 @@ const Weather = {
         const b = blockAt(x, y), W = this.data(), w = Theaya.zone.toWorld(x, y);
         this.flash = 1;
         this.bolt = { x: w.x, y: w.y, until: performance.now() + 220 };
-        if(b && b.id === 'sand'){ setBlock(x, y, 'glass'); notify(T('weather.lightningGlass'), '#fff2a8'); }
-        if(x === pc.x && y === pc.y){ damagePlayer(W.lightningDamage ?? 3, 'lightning'); notify(T('weather.struck'), '#ff8a7a'); }
+        const glass = !!(b && b.id === 'sand'), hit = x === pc.x && y === pc.y;
+        // the sounds: weather.lightning on every strike ([glass]: it turned sand to glass, [hit]: it struck the player)
+        TheayaAudio.emit('lightning', null, { x, y, kind:'strike', tags: [...(glass ? ['glass'] : []), ...(hit ? ['hit'] : [])] });
+        if(glass){ setBlock(x, y, 'glass'); notify(T('weather.lightningGlass'), '#fff2a8'); }
+        if(hit){ damagePlayer(W.lightningDamage ?? 3, 'lightning'); notify(T('weather.struck'), '#ff8a7a'); }
     },
 };
 
@@ -7427,6 +7518,7 @@ const Mobs = {
         if(def.roles){ m.role = opts.role && def.roles[opts.role] ? opts.role : this.randomRole(def); m.gear = this.rollGear(def, m.role); }
         this.list.push(m);
         this.occ.set(cellIndex(x, y), m);
+        TheayaAudio.emit('spawn', m);
         return m;
     },
 
@@ -7484,10 +7576,11 @@ const Mobs = {
         const p = player.transform.position, hit = Math.random() >= ARMED.missChance, a = Math.random() * Math.PI * 2;
         this.face(m);
         m.cooldown = w.cooldown * ARMED.shotEvery;
+        TheayaAudio.emit('attack', m, { how:'arrow' });
         this.fx.push({ kind:'arrow', x0: m.px, y0: m.py, x1: p.x + (hit ? 0 : Math.cos(a) * 28), y1: p.y + (hit ? 0 : Math.sin(a) * 28),
                        t0: performance.now(), dur: 180, color:'#4a4a55', item: Items.has(ARMED.arrow) ? ARMED.arrow : null });
         if(!hit) return;
-        const dmg = damagePlayer(ARMED.arrowDamage * (w.power || 1), m.def.name);
+        const dmg = damagePlayer(ARMED.arrowDamage * (w.power || 1), m.def.name, 'arrow');
         notify(T('combat.shotYou', { creature: m.def.name.toLowerCase(), dmg: dmg.toFixed(1) }), '#ff8a7a');
     },
     face(m){ const p = player.transform.position; m.facing = Math.atan2(p.y - m.py, p.x - m.px); },
@@ -7496,11 +7589,14 @@ const Mobs = {
         this.list = this.list.filter(o => o !== m);
         for(const [k, o] of this.occ) if(o === m) this.occ.delete(k);
     },
-    /** Damage a creature (from the player). Animals run, hostiles get angry. Kills give the drops. Worn armor soaks part of it. */
-    hurt(m, dmg){
+    /** Damage a creature (from the player). Animals run, hostiles get angry. Kills give the drops. Worn armor soaks part of it.
+     *  how = 'arrow' for a shot, else a hit (only the sounds read it). */
+    hurt(m, dmg, how = 'melee'){
         if(!m.alive) return;
+        TheayaAudio.emit('damage', m, { source:'player', how });
         const armor = this.defenseOf(m);
         if(armor > 0) dmg *= ARMOR_SCALE / (ARMOR_SCALE + armor);   // the same rule as the player's armor (damagePlayer)
+        GameNumbers.add('player.damageDealt', Math.max(0, Math.min(dmg, m.hp)));   // (game numbers: what the hit really took off)
         m.hp -= dmg;
         m.lastHitDmg = dmg;                                               // how hard you hit (smart+: MOB_AI.fleeHits)
         m.hitAt = performance.now();
@@ -7516,6 +7612,7 @@ const Mobs = {
         if(m.hp <= 0) this.kill(m);
     },
     kill(m, byPlayer = true){
+        TheayaAudio.emit('die', m, { byPlayer });
         this.remove(m);
         this.fx.push({ kind:'poof', x: m.px, y: m.py, t0: performance.now(), dur: 400, color: m.def.color });
         if(!byPlayer) return;
@@ -7629,6 +7726,7 @@ const Mobs = {
         m.facing = Math.atan2(player.transform.position.y - m.py, player.transform.position.x - m.px);
         if(m.cooldown > 0) return;
         const hit = this.meleeOf(m);
+        TheayaAudio.emit('attack', m, { how:'melee' });
         const dmg = damagePlayer(hit.damage, m.def.name);
         m.cooldown = hit.cooldown;
         this.fx.push({ kind:'swing', x: player.transform.position.x, y: player.transform.position.y, t0: performance.now(), dur: 200, color:'#ff6a5a' });
@@ -7939,7 +8037,12 @@ const Mobs = {
         // call the group: the ones close enough join in (they know what it knows)
         if(now - (m.calledAt ?? -1e9) >= G.callEvery){
             m.calledAt = now;
-            for(const o of this.groupOf(m)) if(this.isHostile(o) && hexDist(o, m) <= G.callRange) o.seenAt = Math.max(o.seenAt ?? -1e9, m.seenAt ?? -1e9);
+            let told = 0;   // friends the call brings in (they weren't after you yet): the sounds hear it (goblin.call)
+            for(const o of this.groupOf(m)) if(o !== m && this.isHostile(o) && hexDist(o, m) <= G.callRange){
+                if(!o.chasing && (o.seenAt ?? -1e9) < (m.seenAt ?? -1e9)) told++;
+                o.seenAt = Math.max(o.seenAt ?? -1e9, m.seenAt ?? -1e9);
+            }
+            if(told) TheayaAudio.emit('call', m, { n: told });
         }
         // hurt: fall back and heal while another enemy keeps the player busy (with nobody to cover it, it fights on).
         // A genius heals to FULL before it comes back, keeps falling back once it has started (the cover may go),
@@ -8251,6 +8354,7 @@ const Mobs = {
         if(near >= (L.max ?? 4)) return;
         if(b){ b.count = (b.count || 1) + 1; syncCell(m.x, m.y); }
         else setBlock(m.x, m.y, L.block);
+        TheayaAudio.emit('lay', m, { x: m.x, y: m.y, id: L.block });   // (chicken.lay[egg])
     },
     tick(dt){
         this.now += dt;
@@ -8269,8 +8373,9 @@ const Mobs = {
             if(!m.alive) continue;
             m.cooldown = Math.max(0, m.cooldown - dt);
             m.wait -= dt;
-            // zombies burn in the sun on the surface (not while rain clouds hide it)
-            if(m.def.dark && sun && T.biome[cellIndex(m.x, m.y)] !== 'cave'){
+            // zombies burn in the sun on the surface (not while rain clouds hide it); m.burning: the sounds hear it (zombie.burn)
+            m.burning = !!(m.def.dark && sun && T.biome[cellIndex(m.x, m.y)] !== 'cave');
+            if(m.burning){
                 m.hp -= HOSTILE.sunBurn * dt;
                 this.noteDamage(m, HOSTILE.sunBurn * dt);   // counts toward the damage per second smart+ creatures flee from
                 m.lastHurt = now;  // burning is damage too: healing waits until it's been out of the sun regenDelay seconds
@@ -8321,6 +8426,23 @@ const Mobs = {
         return null;
     },
     count(pred){ return this.list.filter(pred).length; },
+    /**
+     * May a creature of this type come into the world on its own now? The gamerules' limits (WOT_GAMERULES.entity):
+     * entity.max for every creature together, and entity.caps for its type ('zombie') and its behaviour groups
+     * ('#hostile', '#animal'; see creatureGroups). The natural spawns ask (spawnHostiles, repopulate, the camps'
+     * Structures.spawnFor); the admin console's spawn and loading a save don't.
+     */
+    canSpawn(type){
+        const def = CREATURES[type];
+        if(!def || this.list.length >= GameRules.num('entity.max', Infinity)) return false;
+        const own = GameRules.capOf(type);
+        if(own != null && this.count(m => m.type === type) >= own) return false;
+        for(const g of creatureGroups(def)){
+            const cap = GameRules.capOf('#' + g);
+            if(cap != null && this.count(m => creatureGroups(m.def).includes(g)) >= cap) return false;
+        }
+        return true;
+    },
     nearLitForge(c, r = 3){
         for(const i of Theaya.forges){ const b = Theaya.blocks[i]; if(b && b.lit && hexDist(cellXY(i), c) <= r) return true; }
         return false;
@@ -8336,7 +8458,7 @@ const Mobs = {
     },
     spawnHostiles(){
         const pc = playerCell();
-        if(!pc) return;
+        if(!pc || !GameRules.on('entity.spawning')) return;   // (gamerule entity.spawning off: no monsters come on their own)
         const Th = Theaya, inCave = i => Th.biome[i] === 'cave';   // (not `T`: that's the text function)
         const ok = (i, cave) => {
             const c = cellXY(i), d = hexDist(c, pc);
@@ -8348,23 +8470,27 @@ const Mobs = {
         const dark = Clock.light() < HOSTILE.darkLight;
         const surface = this.count(m => m.def.dark && !inCave(cellIndex(m.x, m.y)));
         const cave = this.count(m => m.def.dark && inCave(cellIndex(m.x, m.y)));
-        // the difficulty scales the caps (and how often this runs: tick, so orcs come more or less often too)
-        const k = Difficulty.mult('spawns'), cap = n => Math.max(1, Math.round(n * k));
-        if(dark && surface < cap(HOSTILE.maxNight)){ const c = this.randomCell(i => ok(i, false)); if(c) this.spawn('zombie', c.x, c.y); }
-        if(cave < cap(HOSTILE.maxCave)){ const c = this.randomCell(i => ok(i, true), 120); if(c) this.spawn('zombie', c.x, c.y); }
+        // the difficulty scales the caps (and how often this runs: tick, so orcs come more or less often too).
+        // A type's own gamerule limit (zombie.max[30] in the admin console) takes the place of its usual caps; canSpawn keeps to it.
+        const k = Difficulty.mult('spawns'), cap = n => Math.max(1, Math.round(n * k)), own = type => GameRules.capOf(type) != null;
+        if(dark && (own('zombie') || surface < cap(HOSTILE.maxNight)) && this.canSpawn('zombie')){ const c = this.randomCell(i => ok(i, false)); if(c) this.spawn('zombie', c.x, c.y); }
+        if((own('zombie') || cave < cap(HOSTILE.maxCave)) && this.canSpawn('zombie')){ const c = this.randomCell(i => ok(i, true), 120); if(c) this.spawn('zombie', c.x, c.y); }
         // orcs: a very rare daytime spawn on the surface
-        if(Clock.light() >= 0.5 && this.count(m => m.type === 'orc') < cap(HOSTILE.maxOrcs) && Math.random() < HOSTILE.orcChance){
+        if(Clock.light() >= 0.5 && (own('orc') || this.count(m => m.type === 'orc') < cap(HOSTILE.maxOrcs)) && this.canSpawn('orc') && Math.random() < HOSTILE.orcChance){
             const c = this.randomCell(i => ok(i, false));
             if(c){ this.spawn('orc', c.x, c.y); notify(T('combat.orcNear'), '#ffb070'); }
         }
     },
-    /** Tops up every animal type to its `count` (all at once at load, one at a time later). */
+    /** Tops up every animal type to its `count` (all at once at load, one at a time later). A type's own gamerule
+     *  limit (deer.max[20] in the admin console) is how many it's topped up to instead; entity.animals off stops it. */
     repopulate(all = true){
+        if(!GameRules.on('entity.animals')) return;
         const pc = playerCell() || Theaya.spawn;
         for(const [type, def] of Object.entries(CREATURES)){
             if(!def.count) continue;
+            const want = GameRules.capOf(type) ?? def.count;
             let have = this.count(m => m.type === type);
-            while(have < def.count){
+            while(have < want && this.canSpawn(type)){
                 const c = this.randomCell(i => {
                     const xy = cellXY(i);
                     if(!def.biomes.includes(Theaya.biome[i]) || hexDist(xy, pc) < (all ? 6 : 10) || this.occ.has(i)) return false;
@@ -8485,7 +8611,8 @@ function attackMob(m, w){
         w.item.wear(1);
         if(w.item.isBroken){ player.inventory.removeRef(w.item); notify(T('notify.broke', { item: nameOf(w.item.id) }), '#ff8a7a'); }
     }
-    Mobs.hurt(m, dmg * (1 + 0.08 * skillLevel('brawler')));   // Brawler
+    TheayaAudio.emit('attack', 'player', { how: w.kind === 'ranged' ? 'arrow' : 'melee', item: w.item });
+    Mobs.hurt(m, dmg * (1 + 0.08 * skillLevel('brawler')), w.kind === 'ranged' ? 'arrow' : 'melee');   // Brawler
     return true;
 }
 function tickCombat(dt){
@@ -8739,14 +8866,43 @@ const GameUI = {
     craftFilter: 'all',   // crafting menus: 'all' recipes, or only the 'craftable' ones (the toggle next to the search bar)
     toasts: [],
     paused: false,        // pause menu open (P): the world stops
-    pauseView: 'main',    // 'main' | 'controls' | 'restart'
+    pauseView: 'main',    // 'main' | 'restart' | 'slots' (Game Data > Online Save Slots) | 'load' (Game Data > Load Save) | 'profile' (My Profile, ProfileView)
     showHelp: false,      // the controls list on the right side of the HUD (off until turned on in the pause menu)
     settingsOpen: false,  // the settings menu (pause menu > Settings) is open
-    calendar: null,       // { year, month } the calendar under the clock shows (month -1 = new year day), null = folded up
+    settingsView: null,   // a page of it: null (the settings themselves) | 'controls' | 'audio'
+    calendar: null,      // { year, month } the calendar under the clock shows (month -1 = new year day), null = folded up
 };
 
+/*
+ * Dev switches for testing, all off for players. Turn one on here, or from the browser console while playing
+ * (_devSecrets.audioTest = true). Keys for them are fixed keyboard keys read by DevTools.tick() every game tick;
+ * they aren't in the Controls panel, and they do nothing while typing in a text field.
+ *   immortal      the player doesn't die at 0 health
+ *   audioTest     Y plays the player's hurt sound (THEAYA_SOUNDS entity/player/hurt.synth) through
+ *                 TheayaAudio.preview, so a change to its synth in the console is heard on the next press
+ *   adminConsole  the admin console (Enter, world_of_theaya_console.js) opens for everyone, signed in or not;
+ *                 otherwise only an account with the 'admin' role (MALOnline) gets it
+ */
 const _devSecrets = {
     immortal:false,
+    audioTest:true,
+    adminConsole:false,
+};
+const DevTools = {
+    _was: {},
+    /** A fixed keyboard key going down this tick ('key@y'). */
+    pressed(key){
+        const typing = typeof uiTextBox !== 'undefined' && uiTextBox.blocksInput('key');   // (the recipe search bar)
+        const now = !typing && InputDevice.keyboard() && !!getInput(key), was = !!this._was[key];
+        this._was[key] = now;
+        return now && !was;
+    },
+    tick(){
+        if(_devSecrets.audioTest && this.pressed('key@y')){
+            const voice = TheayaAudio.preview('entity/player/hurt.synth');
+            console.info('[dev secrets] audioTest: entity/player/hurt.synth ' + (voice ? 'played' : 'could not play (see the warning above)'));
+        }
+    },
 };
 
 /**
@@ -8780,6 +8936,8 @@ function resetRecipeSearch(){ RecipeSearch.blur(); RecipeSearch.clear(); }
  * also switch between it and the backpack. With Settings > Controls > Controller cursor on "Snap to cells" there's no cursor
  * at all (PadSnap): the `cursor` stick moves a selection from cell to cell (and through menus).
  * Action ids are lower case (`move` keeps its id: saved binds use it; it's called "Selection" on screen).
+ * `console` (the admin console, world_of_theaya_console.js) is a keyboard action of admin accounts only: the
+ * Controls panel shows it to them alone, and for everyone else it never swaps binds with another action (Binds.hidden).
  */
 const THEAYA_BINDS = {
     move:      'mouse@left',     // walk to the cell under the mouse (or use the held item there / attack a creature)
@@ -8792,6 +8950,7 @@ const THEAYA_BINDS = {
     close:     'key@escape',     // close what's open, or pause
     pause:     'key@p',
     hotbar1: 'key@1', hotbar2: 'key@2', hotbar3: 'key@3', hotbar4: 'key@4', hotbar5: 'key@5', hotbar6: 'key@6', hotbar7: 'key@7',
+    console:   'key@enter',      // the admin console (admin accounts only)
 };
 /** The controller's binds (engine names: 'select' = A, 'back' = B, 'primary' = X, 'secondary' = Y on an Xbox layout). */
 const THEAYA_PAD_BINDS = {
@@ -8845,7 +9004,9 @@ const Binds = {
         return !/^mouse@(left|right)$/.test(input) || this.pointerOnly.includes(action);
     },
     /** The action of a device that uses this input, or null. */
-    owner(input, except = null, device = 'keyboard'){ return this.actionsOf(device).find(a => a !== except && this.get(a, device) === input) ?? null; },
+    owner(input, except = null, device = 'keyboard'){ return this.actionsOf(device).find(a => a !== except && !this.hidden(a) && this.get(a, device) === input) ?? null; },
+    /** An action this player doesn't have (the admin console without an admin account): not in the Controls panel, and no bind swaps with it. */
+    hidden(action){ return action === 'console' && !AdminConsole.allowed(); },
     /**
      * Bind an action to an input. When another action uses it, the two swap binds.
      * Returns { ok, other, old } or { ok:false, reason: 'mouse' | 'stick' | 'swap', other }.
@@ -9441,11 +9602,12 @@ const PadNav = {
         }
         return null;
     },
-    /** Left / right on a slider: one step. */
+    /** Left / right on a slider: one step (a slider with a `padStep`, the Audio volumes: to the next multiple of it that way, 47% -> 50% / 45%). */
     slide(r, dx){
         if(r.kind === 'slider'){
-            const S = SLIDERS[r.id];
-            S.set(Math.max(S.min, Math.min(S.max, S.get() + dx * S.step)));
+            const S = SLIDERS[r.id], cur = S.get(), k = S.padStep;
+            const v = k ? (dx > 0 ? Math.floor(cur / k + 1e-9) + 1 : Math.ceil(cur / k - 1e-9) - 1) * k : cur + dx * S.step;
+            S.set(Math.max(S.min, Math.min(S.max, v)));
             Settings.save();
         } else {
             const im = GameUI.itemMenu, it = im && refItem(im.ref);
@@ -9727,7 +9889,7 @@ const Keys = {
  *     at the spot that was clicked, even if the mouse has moved since.
  * Either way it's a one-tick press of the 'default@<action>' input (see Keys.update), and
  * DoubleClick.at holds the clicked world position for that tick. Menu clicks are never delayed.
- * The wait is a setting (pause menu > Settings, Settings.data.doubleClickMs); 0 turns it all off.
+ * The wait is a setting (pause menu > Settings > Controls, keyboard page; Settings.data.doubleClickMs); 0 turns it all off.
  */
 const DoubleClick = {
     /** ms a world click waits for a second click (0 = no waiting and no double-click). */
@@ -9815,7 +9977,7 @@ function refreshWheel(){
     if(key !== GameUI.wheel.from){ GameUI.wheel.options = buildActions(GameUI.wheel.x, GameUI.wheel.y); GameUI.wheel.from = key; }
 }
 function chooseOption(opt){
-    if(!opt.enabled){ notify(opt.reason || T('wheel.notPossible'), '#ff8a7a'); return; }
+    if(!opt.enabled){ notify(opt.reason || T('wheel.notPossible'), '#ff8a7a'); TheayaAudio.emit('action', null, { kind:'fail' }); return; }
     GameUI.wheel = null;
     Act.combat = null;
     opt.run();
@@ -10026,6 +10188,7 @@ function deleteRef(ref){
     if(!it) return;
     ref.box.setSlot(ref.i, null);
     ref.box.changed({ event:'delete' });
+    TheayaAudio.emit('drop', 'player', { item: it });   // thrown away (player.drop)
     notify(T('itemMenu.deleted', { items: it.count > 1 ? T('item.count', { n: it.count, name: nameOf(it.id) }) : nameOf(it.id) }), '#ffb070');
 }
 /** The first canteen / bucket (cls) in your inventory, other than `item`, that still has room for water; or null. */
@@ -10085,6 +10248,7 @@ function dumpWater(item, n){
     n = Math.min(n, w ? w.value : 0);
     if(n <= 0){ notify(T('water.isEmptyDot', { item: nameOf(item.id) }), '#ffb070'); return; }
     w.value -= n;
+    TheayaAudio.emit('itemAction', null, { item, action:'dump_water' });
     notify(T('water.dumped', { n, item: nameOf(item.id), v: w.value, c: w.capacity }), '#8fd0ff');
 }
 function setItemMenuAmount(im, mx){
@@ -10146,10 +10310,12 @@ function setPaused(on = true){
     if(on === GameUI.paused) return;
     GameUI.paused = on;
     GameUI.pauseView = 'main';
+    GameUI.gameDataOpen = false;   // the pause menu's Game Data drop down starts closed
+    SaveSlots.confirm = null;
     Binds.cancel();   // a rebind waiting in the Controls panel
     GameUI.settingsOpen = false; GameUI.settingsView = null;
     theayaScene.pause = on;
-    if(on){ GameUI.wheel = null; GameUI.press = null; GameUI.itemMenu = null; GameUI.confirmDelete = null; }
+    if(on){ GameUI.wheel = null; GameUI.press = null; GameUI.itemMenu = null; GameUI.confirmDelete = null; AdminConsole.hide(); }
 }
 const togglePause = () => setPaused(!GameUI.paused);
 /** The player looked away (another window focused / tab hidden): open the pause menu if a game is being played. */
@@ -10184,7 +10350,10 @@ function handlePausedInput(hit){
     }
     if(Keys.pressed('default@close')){
         if(LanguagePicker.close()) return;   // an open drop down closes first
-        if(GameUI.settingsOpen && GameUI.settingsView) closeControls();   // Controls goes back to the settings
+        if(SaveSlots.confirm){ SaveSlots.confirm = null; return; }   // so does the "replace this save?" pop-up (Online Save Slots)
+        if(ProfileView.confirm){ ProfileView.confirm = null; return; }   // and My Profile's "remove / block this player?"
+        if(GameUI.settingsOpen && GameUI.settingsView === 'audio') closeAudio();   // Audio and Controls go back to the settings
+        else if(GameUI.settingsOpen && GameUI.settingsView) closeControls();
         else if(GameUI.settingsOpen) closeSettings();   // the settings menu goes back to the pause menu
         else if(GameUI.pauseView !== 'main') GameUI.pauseView = 'main';
         else setPaused(false);
@@ -10211,6 +10380,7 @@ function handleInput(){
     const mx = mouse.rawX, my = mouse.rawY;
     // (the controller's snap selection on a cell: whatever HUD is drawn over that cell doesn't take its presses)
     const hits = PadSnap.onCell() ? [] : uiHitAll(mx, my), hit = hits[0] ?? null;
+    if(AdminConsole.input(hit)) return;   // Enter: the admin console, for admin accounts (world_of_theaya_console.js)
 
     if(GameUI.choice){   // level-up pick: click a card or press the hotbar keys 1 / 2 / 3, then confirm it
         const c = GameUI.choice;
@@ -10285,7 +10455,7 @@ function handleInput(){
         const q = c ? quickActionFor(c.x, c.y, px, py) : null;
         Act.combat = null;
         if(!q){ if(c) moveToward(c.x, c.y); }
-        else if(q.reason) notify(q.reason, '#ff8a7a');
+        else if(q.reason){ notify(q.reason, '#ff8a7a'); TheayaAudio.emit('action', null, { kind:'fail' }); }
         else q.run();
         handled = true;
     }
@@ -10316,7 +10486,9 @@ function handleInput(){
 /** Every game tick (scene script). */
 function gameTick(dt){
     if(!Theaya.ready) return;
+    TheayaAudio.hold(Menu.active || GameUI.paused);   // the pause menu / start menu: playing sounds wait (TheayaAudio, world_of_theaya_sounds.js)
     if(Menu.active){ handleMenuInput(); return; }   // the start menu: the world behind it waits
+    DevTools.tick();   // testing switches (_devSecrets): all off for players
     if(!GameUI.paused) openChoice();   // a level-up is waiting for its skill / upgrade pick
     handleInput();
     if(GameUI.paused || GameUI.choice) return;   // the pause menu / level-up pick is open: nothing in the world moves
@@ -10324,7 +10496,8 @@ function gameTick(dt){
     // walking speed follows Active Runner and sneaking right away (not just when a walk starts)
     const walk = areaZones.home._linked && areaZones.home._linked.get(player);
     if(walk && walk.move && walk.move.settings) walk.move.settings.speed = playerSpeed();
-    if(!Tutorial.active) Clock.advance(dt);   // the tutorial's clock stands still (no nightfall, no weather changes)
+    if(!Tutorial.active && GameRules.on('time.cycle')) Clock.advance(dt);   // the tutorial's clock stands still (no nightfall, no weather changes), and so does it with the gamerule time.cycle off
+    GameNumbers.tick(dt);   // play time and the days going by (WOT_GAME_NUMBERS)
     AutoSave.tick();   // a new day: auto save (12c)
     Weather.tick(dt);
     if(!Tutorial.active) tickSurvival(dt);   // the tutorial is calm: no hunger, thirst or monsters
@@ -10341,11 +10514,15 @@ function gameTick(dt){
     // doors are drawn open while the player stands in them
     const pc = playerCell(), here = pc ? cellIndex(pc.x, pc.y) : -1;
     if(here !== GameUI.lastCell){
+        if(GameUI.lastCell >= 0 && here >= 0 && hexDist(cellXY(GameUI.lastCell), cellXY(here)) === 1) GameNumbers.add('player.walked');   // (a step, not a teleport)
         for(const i of [GameUI.lastCell, here]) if(i >= 0 && Theaya.blocks[i] && Blocks.get(Theaya.blocks[i].id).kind === 'door') Theaya.dirty.add(i);
+        const door = here >= 0 && Theaya.blocks[here];
+        if(door && Blocks.get(door.id).kind === 'door') TheayaAudio.emit('door', 'player', { x: pc.x, y: pc.y, id: door.id });   // walks into a door (player.door)
         GameUI.lastCell = here;
     }
     if(GameUI.wheel) refreshWheel();
     if(GameUI.station) checkStation();
+    TheayaAudio.tick(dt);   // sounds for this tick's moments and states (THEAYA_SOUNDS)
 }
 
 
@@ -13065,7 +13242,8 @@ function drawHelp(top = 12){
  * controller. Click a bind, then press the new key / mouse button (or controller button) (Binds.listen /
  * Binds.capture). Rows marked `fixed` can't be changed: using a held item and attacking a creature follow the
  * Selection (`move`) bind, and the mouse wheel always changes the hotbar slot. The controller page also has the
- * controller's cursor (free / snap to cells, drawPadCursorPicker) and the free cursor's speed.
+ * controller's cursor (free / snap to cells, drawPadCursorPicker) and the free cursor's speed; the keyboard page
+ * has the double-click wait (DoubleClick).
  */
 const CONTROL_COLUMNS = {
     keyboard: [
@@ -13078,13 +13256,16 @@ const CONTROL_COLUMNS = {
     ],
 };
 function drawControlsPanel(){
-    const page = GameUI.controlsPage || 'keyboard', columns = CONTROL_COLUMNS[page];
+    const page = GameUI.controlsPage || 'keyboard';
+    // the admin console's key, for admin accounts only (Binds.hidden), under the hotbar keys (the panel keeps its size)
+    const columns = page === 'keyboard' && !Binds.hidden('console') ? [CONTROL_COLUMNS.keyboard[0], [...CONTROL_COLUMNS.keyboard[1], 'console']] : CONTROL_COLUMNS[page];
     const rows = Math.max(...CONTROL_COLUMNS.keyboard.map(c => c.length));   // both pages are the keyboard page's size
     const colW = 330, w = colW * 2 + 40, top = 98;
     const rowH = 30;   // (full height even on a short window: two-line names need it, and the panel scrolls instead, see MenuView)
     // the controller page's settings under its binds (connected line, the cursor picker + speed slider, the dead zone slider +
     // stick test: 200 px) need more room than the keyboard page's extra rows give (both pages keep the same size, so the tabs don't move)
-    const extra = Math.max(0, 200 - (rows - CONTROL_COLUMNS.controller[0].length) * rowH);
+    // (and the keyboard page's double-click wait slider under its binds: 92 px)
+    const extra = Math.max(92, 200 - (rows - CONTROL_COLUMNS.controller[0].length) * rowH);
     const h = top + 4 + rows * rowH + extra + 122;   // the footer: status / hint (up to 2 lines), the note (2 lines), the buttons
     MenuView.draw('controls', w, h, (x, y) => drawControlsBody(x, y, { page, columns, rows, colW, w, h, top, rowH, extra }));   // (scrolls when it doesn't fit the window)
 }
@@ -13135,6 +13316,9 @@ function drawControlsBody(x, y, L){
         else drawSettingSlider('snapSpeed', x + 20 + colW, ly + 22, colW - 12, T('settings.snapSpeed'), T('settings.snapSpeedHelp'));
         drawSettingSlider('padDeadzone', x + 20, ly + 112, colW - 22, T('settings.padDeadzone'), T('settings.padDeadzoneHelp'));
         drawStickTest(x + 20 + colW, ly + 112, colW - 12);
+    } else {
+        // under the binds: the double-click wait (see DoubleClick), a mouse setting
+        drawSettingSlider('doubleClick', x + 20, y + top + rows * rowH + 6, w - 52, T('settings.doubleClick'), T('settings.doubleClickHelp'));
     }
     // what's going on: waiting for a key / the last change / how it works
     const sy = y + top + 4 + rows * rowH + extra;
@@ -13193,43 +13377,52 @@ function drawPadCursorPicker(x, y, w){
         fill(255); textSize(12); textAlign(CENTER, CENTER); text(label, sx + sw / 2, sy + 16);
     });
 }
-/** The pause menu (P): Resume, Settings, Controls, show / hide the on-screen controls list, Restart. */
+/**
+ * The pause menu (P): Resume, Game Data (a drop down: Save to Client, Online Save Slots, Download Data, Load Save),
+ * Settings, My Profile (signed in only), Restart, Main Menu, Return to Home Page. Online Save Slots and Load Save are
+ * slot lists of their own (pauseView 'slots' / 'load', drawSlotsPanel).
+ */
 function drawPauseMenu(){
     noStroke(); fill(6, 8, 14, 165); rect(0, 0, width, height);
     region(0, 0, width, height, { kind:'pauseScreen' });   // nothing under the menu reacts to the mouse
     const view = GameUI.pauseView, w = 320;
-    // the main view's buttons: [label, onClick, enabled]
+    if(view === 'slots' || view === 'load'){
+        const mode = view === 'slots' ? 'save' : 'load', sw = 440, sh = slotsPanelHeight(mode);
+        MenuView.draw('pause.' + view, sw, sh, (x, y) => drawSlotsPanel(x, y, sw, sh, mode, () => { GameUI.pauseView = 'main'; SaveSlots.confirm = null; }));
+        if(view === 'slots' && SaveSlots.confirm) drawSlotConfirm();   // "replace this save?", on top
+        return;
+    }
+    if(view === 'profile'){ drawProfileMenu(() => { GameUI.pauseView = 'main'; ProfileView.confirm = null; }); return; }
+    const dataOpen = !!GameUI.gameDataOpen;
+    // the main view's buttons: [label, onClick, enabled, { sub: under the Game Data drop down, drop: the drop down itself }]
+    const sub = { sub: true };
     const buttons = [
         [T('pause.resume', keyVars()), () => setPaused(false)],
-        [T(Tutorial.active ? 'pause.saveTutorial' : 'pause.save'), () => SaveGame.download(), SaveGame.canSave()],   // see SaveGame (12c)
-        [T('pause.load'), () => { GameUI.pauseView = 'load'; }, SaveGame.available()],
+        [T('pause.gameData'), () => { GameUI.gameDataOpen = !dataOpen; }, true, { drop: true, open: dataOpen }],
+        ...(dataOpen ? [   // see SaveSlots / AutoSave / SaveGame (12c); none of them saves in the tutorial
+            [T(Tutorial.active ? 'pause.saveClientTutorial' : 'pause.saveClient'), () => AutoSave.saveNow(), AutoSave.can() && !AutoSave.leaving, sub],
+            [T('pause.slots'), () => openSlots('save'), SaveSlots.on && AutoSave.can() && !AutoSave.leaving, sub],   // pick the account slot to use / replace
+            [T(Tutorial.active ? 'pause.saveTutorial' : 'pause.save'), () => SaveGame.download(), SaveGame.canSave(), sub],
+            [T('pause.load'), () => openSlots('load'), SaveGame.available(), sub],
+        ] : []),
         [T('pause.settings'), () => openSettings()],   // a menu of its own (see drawSettingsMenu)
-        [T(GameUI.showHelp ? 'pause.helpOn' : 'pause.helpOff'), () => { GameUI.showHelp = !GameUI.showHelp; }],
+        ...(TheayaOnline.signedIn ? [[T('pause.profile'), () => { GameUI.pauseView = 'profile'; ProfileView.open(); }]] : []),   // status and friends (ProfileView)
         [T('pause.restart'), () => { GameUI.pauseView = 'restart'; }],
         // leaving auto saves first (AutoSave, 12c)
         [AutoSave.leaving ? T('autosave.saving') : T('pause.mainMenu'), () => AutoSave.leave(() => relaunch('')), !AutoSave.leaving],
         [AutoSave.leaving ? T('autosave.saving') : T('pause.home'), () => AutoSave.leave(() => { ReloadResume.skip(); window.location.href = 'index.html'; }), !AutoSave.leaving],   // the game picker
     ];
-    const h = view === 'restart' ? 170 : view === 'load' ? 260 : 92 + buttons.length * 44 + 34;
+    const h = view === 'restart' ? 170 : 92 + buttons.reduce((s, b) => s + pauseButtonH(b) + 10, 0) + 34;
     MenuView.draw('pause.' + view, w, h, (x, y) => drawPausePanel(x, y, w, h, view, buttons));   // (scrolls when it doesn't fit the window)
 }
-/** The pause menu's panel (the main view, or the load / restart question), top-left at (x, y). */
+/** The pause menu's panel (the main view, or the restart question), top-left at (x, y). */
 function drawPausePanel(x, y, w, h, view, buttons){
     panel(x, y, w, h);
     noStroke(); fill(255); textAlign(CENTER, TOP); textStyle(BOLD); textSize(22);
-    text(T(view === 'restart' ? 'pause.restartTitle' : view === 'load' ? 'pause.loadTitle' : 'pause.title'), x + w / 2, y + 16);
+    text(T(view === 'restart' ? 'pause.restartTitle' : 'pause.title'), x + w / 2, y + 16);
     textStyle(NORMAL);
     const bx = x + 30, bw = w - 60, bh = 34;
     const st = SaveGame.shown();   // the last save / load message
-    if(view === 'load'){   // load a saved game: this one ends (a bad file is refused and this game goes on)
-        fill(215); textSize(12.5); textAlign(CENTER, TOP);
-        text(T('pause.loadText'), x + 20, y + 54, w - 40);
-        if(st){ fill(st.color); textSize(11.5); text(st.text, x + 16, y + h - bh - 62, w - 32); }
-        const half = (bw - 10) / 2;
-        button(bx, y + h - bh - 18, half, bh, T('ui.cancel'), true, () => { GameUI.pauseView = 'main'; }, true);
-        button(bx + half + 10, y + h - bh - 18, half, bh, SaveGame.busy ? T('load.reading') : T('pause.chooseFile'), !SaveGame.busy, () => SaveGame.chooseAndLoad(), true);
-        return;
-    }
     if(view === 'restart'){
         fill(215); textSize(12.5); textAlign(CENTER, TOP);
         text(Tutorial.active ? T('pause.restartTutorial') : T('pause.restartWorld', { seed: LAUNCH.seed }), x + 20, y + 54, w - 40);
@@ -13242,8 +13435,146 @@ function drawPausePanel(x, y, w, h, view, buttons){
     text(T('pause.when', { date: Clock.dateText(), time: Clock.timeText(), day: Math.max(1, Clock.dayIndex - Clock.startDay + 1) }), x + w / 2, y + 48);
     fill(140); textSize(11); text(Tutorial.active ? T('pause.tutorial') : T('pause.seed', { seed: LAUNCH.seed }), x + w / 2, y + 66);
     let by = y + 92;
-    for(const [label, fn, enabled = true] of buttons){ button(bx, by, bw, bh, label, enabled, fn, true); by += bh + 10; }
+    for(const b of buttons){
+        const [label, fn, enabled = true, opt = {}] = b, H = pauseButtonH(b);
+        if(opt.sub){   // the drop down's options: indented under it, with a line down their left side
+            noStroke(); fill(255, 255, 255, 40); rect(bx + 6, by - 10, 2, H + 10);
+            button(bx + 18, by, bw - 18, H, label, enabled, fn, true);
+        } else button(bx, by, bw, H, label, enabled, fn, true);
+        if(opt.drop){   // the drop down's arrow: down when closed, up when open
+            const ax = bx + bw - 18, ay = by + H / 2;
+            noStroke(); fill(255);
+            if(opt.open) triangle(ax - 5, ay + 3, ax + 5, ay + 3, ax, ay - 3);
+            else triangle(ax - 5, ay - 3, ax + 5, ay - 3, ax, ay + 3);
+        }
+        by += H + 10;
+    }
     if(st){ fill(st.color); textSize(11); textAlign(CENTER, TOP); text(st.text, x + 12, by - 2, w - 24); }
+}
+/** A pause menu button's height (the Game Data options are a little shorter). */
+function pauseButtonH(b){ return b[3] && b[3].sub ? 30 : 34; }
+
+/* ----- The slot lists: pause menu > Game Data > Online Save Slots ('save') and Load Save ('load'), and start menu >
+ * Load Saved Game ('load'). What's in them and the rules are in SaveSlots (12c). ----- */
+/** Opens a pause menu slot list: 'save' (Online Save Slots) or 'load' (Load Save). */
+function openSlots(mode){
+    GameUI.pauseView = mode === 'save' ? 'slots' : 'load';
+    SaveSlots.confirm = null;
+    SaveSlots.refresh();
+}
+const SLOT_CARD_H = 66, SLOT_ROW_H = 74;
+/** How tall a slot list is: its header, the two online slots (accounts on), this browser's save and the file button ('load'). */
+function slotsPanelHeight(mode){
+    const rows = (SaveSlots.on ? SaveSlots.IDS.length : 0) + (mode === 'load' ? 1 : 0);
+    return 124 + rows * SLOT_ROW_H + (mode === 'load' ? 44 : 0) + 34 + 52;
+}
+/**
+ * A slot list, top-left at (x, y). 'save': the online slot this game saves into (Use an empty one, Save into the one in
+ * use, Replace... another save, which asks first); 'load': load an online slot, this browser's save, or a file.
+ * back(): the Back button.
+ */
+function drawSlotsPanel(x, y, w, h, mode, back){
+    panel(x, y, w, h);
+    noStroke(); fill(255); textAlign(CENTER, TOP); textStyle(BOLD); textSize(22);
+    text(T(mode === 'save' ? 'pause.slots' : 'pause.loadTitle'), x + w / 2, y + 16);
+    textStyle(NORMAL);
+    fill(200); textSize(12); textAlign(CENTER, TOP);
+    text(T(mode === 'save' ? 'slots.help' : Menu.active ? 'slots.loadHelpMenu' : 'pause.loadText'), x + 24, y + 50, w - 48, 50);   // (up to 3 lines)
+    // who is signed in, and where this copy runs (World.installation)
+    const where = T('slots.where.' + World.installation);
+    fill(140); textSize(11);
+    text(!SaveSlots.on ? T('slots.off') : TheayaOnline.signedIn ? T('slots.account', { name: TheayaOnline.displayName(), where }) : T('slots.signedOut', { where }),
+         x + 24, y + 102, w - 48, 16);
+    const bx = x + 20, bw = w - 40;
+    let cy = y + 124;
+    if(SaveSlots.on) for(const id of SaveSlots.IDS){ drawSlotCard(bx, cy, bw, id, mode); cy += SLOT_ROW_H; }
+    if(mode === 'load'){
+        drawBrowserCard(bx, cy, bw); cy += SLOT_ROW_H;
+        button(bx, cy, bw, 34, SaveGame.busy ? T('load.reading') : T('pause.chooseFile'), SaveGame.available() && !SaveGame.busy, () => SaveGame.chooseAndLoad(), true);
+        cy += 44;
+    }
+    const st = SaveGame.shown();   // the last save / load message
+    if(st){ noStroke(); fill(st.color); textSize(11.5); textAlign(CENTER, TOP); text(st.text, x + 16, cy, w - 32, 32); }
+    button(x + w / 2 - 90, y + h - 48, 180, 34, T('ui.back'), true, back, true);
+}
+/** A slot list's card: a title, two lines about the save, and a button on the right. Returns the button's box. */
+function slotCard(x, y, w, title, badge, line2, line3, warn){
+    noStroke(); fill(255, 255, 255, badge ? 16 : 9); rect(x, y, w, SLOT_CARD_H, 8);
+    if(badge){ stroke('#4f8f5a'); strokeWeight(1.5); noFill(); rect(x + 0.75, y + 0.75, w - 1.5, SLOT_CARD_H - 1.5, 8); noStroke(); }
+    fill(240); textStyle(BOLD); textSize(14); textAlign(LEFT, TOP); text(title, x + 12, y + 9);
+    const tw = textWidth(title); textStyle(NORMAL);
+    if(badge){   // 'In use': the slot this game saves into
+        textSize(10.5); const bw2 = textWidth(badge) + 12;
+        fill('#3d7347'); rect(x + 20 + tw, y + 9, bw2, 17, 8);
+        fill(255); textAlign(CENTER, CENTER); text(badge, x + 20 + tw + bw2 / 2, y + 18); textAlign(LEFT, TOP);
+    }
+    fill(205); textSize(11.5); text(line2, x + 12, y + 31, w - 150, line3 ? 16 : 32);   // (beside the button)
+    if(line3){ fill(warn ? '#ffb070' : 150); textSize(10.5); text(line3, x + 12, y + 47, w - 24, 16); }   // (under it: the whole width)
+    return { x: x + w - 128, y: y + 10, w: 118, h: 30 };
+}
+/** One online slot: what it holds (or why it can't be loaded), and its button. */
+function drawSlotCard(x, y, w, id, mode){
+    const S = SaveSlots, info = S.shown(id), signed = TheayaOnline.signedIn;
+    const inUse = !!(S.current && S.current.slot === id);
+    let line2, line3 = '', warn = false, problem = null;
+    if(!signed) line2 = T('slots.signIn');
+    else if(!S.list) line2 = S.error ? T('slots.lookupFailed', { why: S.why(S.error) }) : T('slots.lookingUp');
+    else if(!info) line2 = T('slots.empty');
+    else {
+        const m = info.meta || {};
+        line2 = S.details(Object.assign({ gameVersion: S.versionOf(info) }, m));
+        problem = S.problem(info);
+        if(problem){ line3 = T('slots.' + problem, { version: S.versionOf(info) || '?' }); warn = true; }
+        else line3 = T(info.legacy ? 'slots.legacy' : 'slots.when', { when: S.when(m.savedAt || info.updatedAt) });
+    }
+    const b = slotCard(x, y, w, S.name(id), inUse ? T('slots.inUse') : null, line2, line3, warn);
+    const busy = !!S.busy || SaveGame.busy;
+    if(signed && !S.list && S.error){ button(b.x, b.y, b.w, b.h, T('slots.retry'), !S.loading, () => S.refresh(), true); return; }
+    if(mode === 'save'){
+        const can = signed && !!S.list && AutoSave.can() && !busy;
+        const mine = inUse && info && !info.legacy && S.ours(info);   // this game's own save: saving again doesn't ask
+        const label = S.busy === id ? T('autosave.saving') : !info ? T('slots.use') : mine ? T('slots.saveHere') : T('slots.replace');
+        if(info && !mine) colorButton(b.x, b.y, b.w, b.h, label, can, () => S.choose(id), '#a2433e');   // replaces another save: asks first
+        else button(b.x, b.y, b.w, b.h, label, can, () => S.choose(id), true);
+    }
+    else button(b.x, b.y, b.w, b.h, T('slots.load'), signed && !!info && !problem && !busy, () => S.load(id), true);
+}
+/** 'load': this browser's save (the one start menu > Continue loads). */
+function drawBrowserCard(x, y, w){
+    const m = AutoSave.localMeta();
+    let line2 = T('slots.noBrowser'), line3 = '', warn = false, problem = null;
+    if(m){
+        line2 = SaveSlots.details(m);
+        problem = SaveSlots.problem(m);
+        if(problem){ line3 = T('slots.' + problem, { version: m.gameVersion || '?' }); warn = true; }
+        else line3 = T('slots.when', { when: SaveSlots.when(m.savedAt) }) + (!m.legacy && SaveSlots.IDS.includes(m.slot) ? ' · ' + T('slots.linked', { n: SaveSlots.number(m.slot) }) : '');
+    }
+    const b = slotCard(x, y, w, T('slots.browser'), null, line2, line3, warn);
+    button(b.x, b.y, b.w, b.h, T('slots.load'), !!m && !problem && SaveGame.available() && !SaveGame.busy && !SaveSlots.busy, () => AutoSave.resume(), true);
+}
+/** Online Save Slots: "replace this save?" before a slot holding another save is written over (SaveSlots.choose). */
+function drawSlotConfirm(){
+    const cf = SaveSlots.confirm, info = cf.info || {}, m = info.meta || {}, n = SaveSlots.number(cf.slot);
+    noStroke(); fill(6, 8, 14, 170); rect(0, 0, width, height);
+    region(0, 0, width, height, { kind:'pauseScreen' });   // nothing under the pop-up reacts
+    const body = info.legacy ? T('slots.confirmLegacy', { n, day: m.day ?? 1 })
+                             : T('slots.confirmText', { n, details: SaveSlots.details(Object.assign({ gameVersion: SaveSlots.versionOf(info) }, m)), when: SaveSlots.when(m.savedAt || info.updatedAt) });
+    const warn = SaveSlots.problem(info) === 'newer' ? T('slots.confirmNewer', { version: SaveSlots.versionOf(info) || '?' }) : '';
+    const w = 400, tw = w - 32, lead = 18;
+    textSize(13);
+    const lines = s => s ? Math.max(1, Math.ceil(textWidth(s) * 1.12 / tw)) : 0;   // (about how many lines it wraps to)
+    const bodyH = lines(body) * lead, warnH = warn ? lines(warn) * lead + 8 : 0;
+    const h = 44 + bodyH + warnH + 64;
+    const x = Math.round(width / 2 - w / 2), y = Math.round(height / 2 - h / 2);
+    panel(x, y, w, h, T('slots.confirmTitle', { n }));
+    push();
+    noStroke(); fill(225); textSize(13); textLeading(lead); textAlign(LEFT, TOP);
+    text(body, x + 16, y + 40, tw, bodyH + 6);
+    if(warn){ fill('#ffb070'); text(warn, x + 16, y + 40 + bodyH + 8, tw, warnH); }
+    pop();
+    const bw = (w - 44) / 2, by = y + h - 48;
+    colorButton(x + 16, by, bw, 34, T('slots.confirmReplace'), !SaveSlots.busy, () => SaveSlots.choose(cf.slot, true), '#a2433e');
+    colorButton(x + 28 + bw, by, bw, 34, T('ui.cancel'), true, () => { SaveSlots.confirm = null; }, '#4a5568');
 }
 
 /* ----- Settings (pause menu > Settings): its own menu, the game stays paused while it's open ----- */
@@ -13252,12 +13583,13 @@ function closeSettings(){ GameUI.settingsOpen = false; GameUI.settingsView = nul
 /** Settings > Controls (drawControlsPanel): opens on the device in use. */
 function openControls(){ GameUI.settingsView = 'controls'; GameUI.controlsPage = Pad.active ? 'controller' : 'keyboard'; }
 function closeControls(){ Binds.cancel(); GameUI.settingsView = null; }   // back to the settings
-/** The settings menu: language, double-click wait, and the Controls panel. Saved between visits, see Settings. */
+/** The settings menu: language, input device, difficulty, the on-screen controls list, and the Audio and Controls panels. Saved between visits, see Settings. */
 function drawSettingsMenu(){
     noStroke(); fill(6, 8, 14, 185); rect(0, 0, width, height);
     region(0, 0, width, height, { kind:'pauseScreen' });   // nothing under the menu reacts to the mouse
     if(GameUI.settingsView === 'controls'){ drawControlsPanel(); return; }
-    const w = 440, rowH = 40, devH = 126, diffH = 104, h = 284 + rowH + devH + diffH;
+    if(GameUI.settingsView === 'audio'){ drawAudioPanel(); return; }
+    const w = 440, rowH = 40, devH = 126, diffH = 104, h = 240 + rowH + devH + diffH;   // (the show-controls button: 34 px, where a slider took 78)
     MenuView.draw('settings', w, h, (x, y) => drawSettingsPanel(x, y, w, h, rowH, devH, diffH));   // (scrolls when it doesn't fit the window)
 }
 /**
@@ -13324,10 +13656,12 @@ function drawSettingsPanel(x, y, w, h, rowH, devH, diffH){
     // difficulty (see Difficulty)
     const fy = iy + devH;
     drawDifficultyPicker(bx, fy, bw);
-    // double-click wait (see DoubleClick): a slider
+    // the controls list on the HUD's right side (drawHelp): green while it's shown, red while it's hidden
     const dy = fy + diffH;
-    drawSettingSlider('doubleClick', bx, dy, bw, T('settings.doubleClick'), T('settings.doubleClickHelp'));
-    button(bx, y + h - 92, bw, 34, T('pause.controls'), true, () => openControls(), true);
+    colorButton(bx, dy, bw, 34, T('settings.showControls'), true, () => { GameUI.showHelp = !GameUI.showHelp; }, GameUI.showHelp ? '#3d7347' : '#8a3434');
+    const half = (bw - 10) / 2;   // the Audio and Controls panels, side by side
+    button(bx, y + h - 92, half, 34, T('settings.audio'), true, () => openAudio(), true);
+    button(bx + half + 10, y + h - 92, half, 34, T('pause.controls'), true, () => openControls(), true);
     button(bx, y + h - 48, bw, 34, T('ui.back'), true, () => closeSettings(), true);
     drawLanguageList();
 }
@@ -13361,13 +13695,22 @@ const SLIDERS = {
     padDeadzone: { get: () => Settings.padDeadzone(), set: v => { Settings.data.padDeadzone = Math.round(v * 100) / 100; }, ...Settings.padDeadzoneRange,
                    show: v => T('settings.percent', { n: Math.round(v * 100) }) },
 };
+// Settings > Audio: one per sound tag ('audio.footsteps'), 0..100 % (Settings.audioLevel; TheayaAudio.tags() lists the tags)
+for(const tag of TheayaAudio.tags())
+    SLIDERS['audio.' + tag] = { get: () => Settings.audioLevel(tag), set: v => Settings.setAudioLevel(tag, v), ...Settings.audioRange,
+                                show: v => T('settings.percent', { n: Math.round(v) }) };
 /** A labelled slider row: the name and value on top, a help line, then the bar (y = its top; ~84 px tall). */
 function drawSettingSlider(id, x, y, w, label, help){
     const S = SLIDERS[id], v = S.get();
     fill(220); noStroke(); textSize(13); textAlign(LEFT, TOP); text(label, x, y);
     textAlign(RIGHT, TOP); fill('#ffd75e'); text(S.show(v), x + w, y);
     fill(140); textSize(10.5); textAlign(LEFT, TOP); text(help, x, y + 18, w);
-    const sx = x + 8, sw = w - 16, ty = y + 66, hx = sx + (v - S.min) / (S.max - S.min) * sw;
+    drawSliderBar(id, x + 8, w - 16, y + 66);
+}
+/** A slider's bar and knob, sw px long from sx, centred on height ty, and the 'slider' region that is dragged
+ *  (handlePausedInput) and stepped with the controller (PadNav.slide). */
+function drawSliderBar(id, sx, sw, ty){
+    const S = SLIDERS[id], v = S.get(), hx = sx + (v - S.min) / (S.max - S.min) * sw;
     noStroke(); fill(60, 66, 80); rect(sx, ty - 3, sw, 6, 3);
     fill('#4f8f5a'); rect(sx, ty - 3, hx - sx, 6, 3);
     const dragging = GameUI.sliderDrag && GameUI.sliderDrag.id === id;
@@ -13378,6 +13721,49 @@ function drawSettingSlider(id, x, y, w, label, help){
 function setSliderAt(r, mx){
     const S = SLIDERS[r.id], k = Math.max(0, Math.min(1, (mx - r.sx) / r.sw));
     S.set(Math.round((S.min + k * (S.max - S.min)) / S.step) * S.step);
+}
+
+/* ----- Settings > Audio: how loud each kind of sound is, a slider per sound tag (an audio object's `tag` in
+ * THEAYA_SOUNDS, world_of_theaya_sounds.js). A slider is the volume of its tag's loudest sound and starts there
+ * (weather: rain_light.mp3, 35%); the tag's other sounds move with it, each staying as far below the loudest as
+ * it is in THEAYA_SOUNDS (TheayaAudio.tagShift). A new tag gets its slider by itself; its name is the text
+ * 'settings.audioTag.<tag>' (world_of_theaya_text.js). The game stays paused while it's open, so a change is
+ * heard when the game goes on, by sounds already playing too. ----- */
+function openAudio(){ GameUI.settingsView = 'audio'; }
+function closeAudio(){ GameUI.settingsView = null; }   // back to the settings
+const _audioTagNoName = new Set();
+/** A sound tag's name: its 'settings.audioTag.<tag>' text, else the tag itself tidied up ('my_tag' -> My Tag; the console asks for the text once). */
+function audioTagName(tag){
+    const key = 'settings.audioTag.' + tag;
+    if(THEAYA_TEXT[key]) return T(key);
+    if(!_audioTagNoName.has(tag)){ _audioTagNoName.add(tag); console.warn(`Settings > Audio: the sound tag '${tag}' has no name (add '${key}' to world_of_theaya_text.js)`); }
+    return prettify(tag);
+}
+/** The Audio panel: a row per sound tag, by name (scrolls when it doesn't fit the window, see MenuView). */
+function drawAudioPanel(){
+    const tags = TheayaAudio.tags().filter(t => SLIDERS['audio.' + t]);
+    const w = 480, top = 88, rowH = 38, h = top + tags.length * rowH + 66;
+    MenuView.draw('audio', w, h, (x, y) => drawAudioBody(x, y, { w, h, top, rowH, tags }));
+}
+/** The Audio panel itself, top-left at (x, y); L = its layout from drawAudioPanel. */
+function drawAudioBody(x, y, L){
+    const { w, h, top, rowH, tags } = L;
+    panel(x, y, w, h);
+    noStroke(); fill(255); textAlign(CENTER, TOP); textStyle(BOLD); textSize(22);
+    text(T('settings.audioTitle'), x + w / 2, y + 16);
+    textStyle(NORMAL);
+    fill(140); textSize(10.5); textAlign(CENTER, TOP); text(T('settings.audioHelp'), x + 30, y + 50, w - 60);
+    const rows = tags.map(tag => ({ id: 'audio.' + tag, name: audioTagName(tag) })).sort((a, b) => a.name.localeCompare(b.name));
+    rows.forEach((r, k) => drawAudioRow(r.id, x + 20, y + top + k * rowH, w - 40, rowH - 4, r.name, k));
+    button(x + 30, y + h - 50, w - 60, 34, T('ui.back'), true, () => closeAudio(), true);
+}
+/** One row of the Audio panel (y = its top, h tall): the tag's name, its slider, and the % it's at. */
+function drawAudioRow(id, x, y, w, h, label, k){
+    const S = SLIDERS[id], ty = y + h / 2, nameW = 132, valueW = 52;
+    noStroke(); fill(k % 2 ? 'rgba(255,255,255,0.03)' : 'rgba(255,255,255,0.06)'); rect(x, y, w, h, 5);
+    fill(225); textSize(12.5); textAlign(LEFT, CENTER); text(label, x + 10, ty, nameW - 14);
+    drawSliderBar(id, x + nameW + 8, w - nameW - valueW - 16, ty);
+    fill('#ffd75e'); textSize(12.5); textAlign(RIGHT, CENTER); text(S.show(S.get()), x + w - 10, ty);
 }
 function itemInfoLines(item){
     const lines = [nameOf(item.id)];
@@ -13491,7 +13877,7 @@ const hudLayer = {
         }
         if(Tutorial.active) drawTutorial(statsBottom + 10);
         if(GameUI.paused) GameUI.settingsOpen ? drawSettingsMenu() : drawPauseMenu();   // settings replace the pause menu while open
-        else { drawQuickHint(); drawTooltip(); }
+        else { AdminConsole.draw(); drawQuickHint(); drawTooltip(); }   // (the admin console first: no hint or tooltip shows through it)
         if(GameUI.paused) GameUI.quick = null;
         PadSnap.drawFocus();   // (snap mode: the ring around the selected option, on top of everything)
         Cursor.update();
@@ -13550,7 +13936,7 @@ function relaunch(hash){
 
 const Menu = {
     active: LAUNCH.mode === 'menu',
-    view: LAUNCH.view || 'main',    // 'main' | 'new'
+    view: LAUNCH.view || 'main',    // 'main' | 'new' | 'load' (the slot list: drawSlotsPanel)
     launching: false,
     input: null,                    // the seed <input>, laid over the canvas
     _focused: false,
@@ -13592,42 +13978,71 @@ if(Menu.active) theayaScene.pause = true;   // the world behind the menu waits
 function handleMenuInput(){
     Keys.update();
     const hit = uiHit(mouse.rawX, mouse.rawY);
+    if(Menu.view === 'profile'){   // My Profile scrolls when a long friends list doesn't fit (MenuView, as in the pause menu)
+        if(_wheelInput.dx || _wheelInput.dy) MenuView.wheel(_wheelInput.dx, _wheelInput.dy, Keys.down('key@shift'));
+        _wheelInput.steps = 0; _wheelInput.dx = _wheelInput.dy = 0;
+        if(MenuView.drag){
+            if(Keys.down('mouse@left')) MenuView.dragTo(mouse.rawX, mouse.rawY);
+            else MenuView.drag = null;
+            return;
+        }
+        if(Keys.pressed('mouse@left') && hit && hit.kind === 'menuScroll'){ MenuView.grab(hit, mouse.rawX, mouse.rawY); return; }
+    }
     if(Keys.pressed('mouse@left') && hit && hit.kind === 'button' && hit.enabled !== false) hit.onClick(false);
-    if(Keys.pressed('default@close') && Menu.view === 'new') Menu.view = 'main';
+    if(Keys.pressed('default@close')){
+        if(Menu.view === 'profile' && ProfileView.confirm) ProfileView.confirm = null;   // "remove / block this player?" closes first
+        else if(Menu.view === 'new' || Menu.view === 'load' || Menu.view === 'profile') Menu.view = 'main';
+    }
 }
 
 function drawMenu(){
     noStroke(); fill(6, 8, 14, 175); rect(0, 0, width, height);
     region(0, 0, width, height, { kind:'pauseScreen' });   // nothing under the menu reacts to the mouse
+    if(Menu.view === 'load'){   // Load Saved Game: the online slots, this browser's save, or a file (the list pause menu > Game Data > Load Save shows)
+        Menu.hideInput();
+        const w = 440, h = slotsPanelHeight('load');
+        drawSlotsPanel(Math.round(width / 2 - w / 2), Math.max(8, Math.round(height / 2 - h / 2)), w, h, 'load', () => { Menu.view = 'main'; });
+        return;
+    }
+    if(Menu.view === 'profile'){ Menu.hideInput(); drawProfileMenu(() => { Menu.view = 'main'; ProfileView.confirm = null; }); return; }   // My Profile: status and friends
     const newView = Menu.view === 'new';
-    const resume = !newView && AutoSave.newest();   // the auto save to carry on from (AutoSave, 12c), or null
-    const w = 400, h = newView ? 390 : 440 + (resume ? 82 : 0);
+    const resume = !newView && AutoSave.localMeta();   // this browser's save to carry on from (AutoSave, 12c), or null
+    const profile = !newView && TheayaOnline.signedIn;   // My Profile (ProfileView), above the Home Page row
+    const w = 400, h = newView ? 390 : 440 + (resume ? 82 : 0) + (profile ? 40 : 0);
     const x = Math.round(width / 2 - w / 2), y = Math.round(height / 2 - h / 2);
     panel(x, y, w, h);
     noStroke(); fill('#ffd75e'); textAlign(CENTER, TOP); textStyle(BOLD); textSize(30);
     text(T('menu.title'), x + w / 2, y + 22);
     textStyle(NORMAL);
-    fill(115); textSize(10); textAlign(RIGHT, BOTTOM); text(T('menu.version', { version: GAME_VERSION + ' "' + GAME_VERSION_NAME + '"' }), x + w - 10, y + h - 6);
+    fill('#8fe39a'); textSize(15); textAlign(CENTER, TOP); text(T('menu.release'), x + w / 2, y + 58);   // the update's name, below the title
+    // the version, and where this copy runs (World.installation: 'local' from disk, 'global' on the website)
+    fill(115); textSize(10); textAlign(RIGHT, BOTTOM);
+    text(T('menu.versionWhere', { version: GAME_VERSION, where: T('slots.where.' + World.installation) }), x + w - 10, y + h - 6);
     const account = TheayaOnline.accountText();   // signed in on the home page, or a guest (nothing when accounts are off)
     if(account){ textAlign(LEFT, BOTTOM); text(account, x + 10, y + h - 6, w - 110); }
     textAlign(CENTER, TOP);
     const bx = x + 40, bw = w - 80;
     if(!newView){
         Menu.hideInput();
-        fill(190); textSize(13); text(T('menu.begin'), x + w / 2, y + 64);
+        fill(190); textSize(13); text(T('menu.begin'), x + w / 2, y + 80);
         let by = y + 100;
         const entry = (label, desc, fn, enabled = true) => {
             button(bx, by, bw, 44, label, enabled, fn, true);
             noStroke(); fill(150); textSize(11); textAlign(CENTER, TOP); text(desc, bx, by + 50, bw);
             by += 82;
         };
-        if(resume) entry(SaveGame.busy ? T('load.reading') : T('menu.continue'), AutoSave.describe(resume), () => AutoSave.resume(), SaveGame.available() && !SaveGame.busy);
+        if(resume){   // (a save from a newer version, or one too old, says so instead and can't be loaded)
+            const why = SaveSlots.problem(resume);
+            entry(SaveGame.busy ? T('load.reading') : T('menu.continue'), why ? T('slots.' + why, { version: resume.gameVersion || '?' }) : AutoSave.describe(resume),
+                  () => AutoSave.resume(), !why && SaveGame.available() && !SaveGame.busy);
+        }
         entry(T('menu.tutorial'), T('menu.tutorialDesc'), () => relaunch('tutorial'));
         entry(T('menu.newGame'), T('menu.newGameDesc'), () => { Menu.view = 'new'; });
-        // a .malengine save file (or drop one on the page): see SaveGame in 12c
-        entry(SaveGame.busy ? T('load.reading') : T('menu.load'), T('menu.loadDesc'), () => SaveGame.chooseAndLoad(), SaveGame.available() && !SaveGame.busy);
+        // the online slots, this browser's save, or a .malengine file (or drop one on the page): the slot list, see SaveSlots in 12c
+        entry(T('menu.load'), T('menu.loadDesc'), () => { Menu.view = 'load'; SaveSlots.refresh(); }, SaveGame.available() && !SaveGame.busy);
         const st = SaveGame.shown();
-        if(st){ noStroke(); fill(st.color); textSize(12); textAlign(CENTER, TOP); text(st.text, bx - 20, y + h - 88, bw + 40); }
+        if(st){ noStroke(); fill(st.color); textSize(12); textAlign(CENTER, TOP); text(st.text, bx - 20, y + h - 88 - (profile ? 40 : 0), bw + 40); }
+        if(profile) button(bx, y + h - 92, bw, 30, T('pause.profile'), true, () => { Menu.view = 'profile'; ProfileView.open(); }, true);
         button(bx, y + h - 52, bw - 110, 30, T('menu.home'), true, () => { window.location.href = 'index.html'; }, true);
         // the language can be picked here too, before a game starts (in a game: pause menu > Settings)
         const other = LANGUAGES[(LANGUAGES.findIndex(l => l.id === currentLanguage()) + 1) % LANGUAGES.length];
@@ -14377,18 +14792,19 @@ function drawTutorial(top = 150){
 
 /* ---------------------------------------------------------------------
  * 12c. Saved games (.malengine files)
- *   Save: pause menu > Save Game downloads the running game as a .malengine file, made with the engine's
+ *   Save: pause menu > Game Data > Download Data downloads the running game as a .malengine file, made with the engine's
  *   male/MALEngine_Encryption.js: compressed, encrypted and sealed with SAVE_FILE.key, so a file that was
  *   edited in any way won't load.
- *   Load: start menu > Load Saved Game, pause menu > Load Game, or dropping a file on the page. The file is
+ *   Load: start menu > Load Saved Game, pause menu > Game Data > Load Save, or dropping a file on the page. The file is
  *   checked right away (a bad one is refused with a message), kept in SaveStash, and the page reloads into
  *   '#load': the world is generated from the save's seed, then SaveGame.apply lays the saved state over it
  *   (the last lines of this file), before the first frame.
  *   Inside, a save is plain JSON (SaveGame.capture): every cell (ground, water, blocks with their state,
- *   containers and machines), the clock, weather, player, inventory, armor, levels, skills and creatures.
+ *   containers and machines), the clock, weather, player, inventory, armor, levels, skills, creatures, and the
+ *   world's gamerules and game numbers (WOT_GAMERULES / WOT_GAME_NUMBERS, world_of_theaya_console.js).
  *   Items keep only what differs from a new one (durability, water...), so balance changes reach old saves.
- *   Every save carries GAME_VERSION (data.gameVersion). A save from an older 0.5.x patch is brought up to date
- *   by SAVE_PATCHES on load (SaveVersion.upgrade, in start), so small changes to its contents go there.
+ *   Every save carries GAME_VERSION (data.gameVersion). A save from an older version is brought up to date
+ *   by SAVE_PATCHES on load (SaveVersion.upgrade, in start), so changes to its contents go there.
  *   Bump SAVE_FILE.version when the layout changes in a way older code can't read.
  * --------------------------------------------------------------------- */
 const SaveGame = {
@@ -14396,7 +14812,7 @@ const SaveGame = {
     busy: false,      // a save file is being read
     pendingSub: '',   // the loading screen's second line while the page reloads into a save
     _fresh: new Map(),
-    _mobSkip: new Set(['id', 'type', 'def', 'x', 'y', 'px', 'py', 'next', 'breaking', 'alive', 'hitAt', 'chasing']),
+    _mobSkip: new Set(['id', 'type', 'def', 'x', 'y', 'px', 'py', 'next', 'breaking', 'alive', 'hitAt', 'chasing', 'burning']),
 
     available(){ return typeof MALEngine_Encryption !== 'undefined'; },
     canSave(){ return this.available() && !Tutorial.active; },
@@ -14405,7 +14821,7 @@ const SaveGame = {
     shown(){ return this.status && this.status.until > performance.now() ? this.status : null; },
 
     /* ----- saving ----- */
-    /** Pause menu > Save Game: download the running game as a .malengine file. */
+    /** Pause menu > Game Data > Download Data: download the running game as a .malengine file. */
     download(){
         if(!this.canSave()) return;
         try {
@@ -14452,6 +14868,8 @@ const SaveGame = {
             mobs: { now: Mobs.now, spawnTimer: Mobs.spawnTimer, repopTimer: Mobs.repopTimer, list: Mobs.list.filter(m => m.alive).map(m => this.packMob(m)) },
             structures: Structures.capture(),   // goblin camps: where they are, their creatures' timers, abandoned or not, and when each type ran out
             regrowth: { timer: Regrowth.timer },
+            gamerules: GameRules.capture(),     // the rules this world plays by (WOT_GAMERULES, world_of_theaya_console.js)
+            numbers: GameNumbers.capture(),     // what has happened in it, counted (WOT_GAME_NUMBERS)
         };
     },
 
@@ -14697,6 +15115,10 @@ const SaveGame = {
             }
         }
         Regrowth.timer = num(data.regrowth && data.regrowth.timer, Regrowth.timer);
+        // the world's gamerules and game numbers (an older save has none: the defaults, counting from zero). The numbers
+        // come last: putting the creatures and blocks back above reported moments that mustn't count.
+        GameRules.load(data.gamerules);
+        GameNumbers.load(data.numbers);
         return lost;
     },
     /** '#load': apply the save (the last lines of this file). One that breaks halfway goes back to the start menu with a message. */
@@ -14729,9 +15151,10 @@ const SaveGame = {
     },
     /** A save file (picked or dropped): check it, then reload the page into it. A bad file stays here with a message. */
     loadFile(file){ return this.loadBytes(() => MALEngine_Encryption.readFile(file)); },
-    /** Sealed save bytes (or an async function that gets them: a file, the cloud, AutoSave): check them, then reload
-     *  the page into that save. A bad one stays here with a message. Returns false when nothing was loaded. */
-    async loadBytes(get){
+    /** Sealed save bytes (or an async function that gets them: a file, an online slot, this browser's save): check them,
+     *  then reload the page into that save. A bad one stays here with a message. link: the online slot the loaded game
+     *  goes on saving into ({ slot, known }, see SaveSlots), or null. Returns false when nothing was loaded. */
+    async loadBytes(get, link = null){
         if(!this.available() || this.busy || Menu.launching) return false;
         this.busy = true;
         this.flash(T('load.reading'), '#bcd6ff', 60000);
@@ -14739,182 +15162,748 @@ const SaveGame = {
             const bytes = typeof get === 'function' ? await get() : get;
             if(bytes.length > SAVE_FILE.maxBytes){ this.flash(T('load.err.tooBig'), '#ff8a7a'); return false; }
             const data = MALEngine_Encryption.decode(bytes, saveOpts());
-            let why = saveProblem(data);
+            let why = saveProblem(data);   // (a newer version's save, or one too old, is refused here too)
             if(!why && (!Array.isArray(data.map) || data.map[0] !== MAP_COLS || data.map[1] !== MAP_ROWS)) why = 'map';
             if(why){ this.flash(T('load.err.' + why), '#ff8a7a', 10000); return false; }
             if(!SaveStash.put(bytes)){ this.flash(T('load.err.storage'), '#ff8a7a', 10000); return false; }
+            SaveSlots.carry(link);   // the loaded game's online slot (or none), read back after the reload
+            AutoSave.quiet = true;   // this game isn't saved on the way out: the loaded one takes its place
             this.status = null;
             this.pendingSub = T('loading.saveSub', { day: data.day ?? 1, seed: data.seed });
             relaunch('load');
             return true;
         } catch(e){
-            if(saveErrorCode(e) === 'read' || saveErrorCode(e) === 'cloud') console.error('Reading the save failed:', e);
-            this.flash(T('load.err.' + saveErrorCode(e)), '#ff8a7a', 10000);
+            const code = saveErrorCode(e);
+            if(code === 'read' || code === 'cloud') console.error('Reading the save failed:', e);
+            // an online slot that couldn't be downloaded says why (an expired sign-in, no connection...)
+            this.flash(code === 'cloud' ? T('load.err.cloudWhy', { why: SaveSlots.why(e.code) }) : T('load.err.' + code), '#ff8a7a', 10000);
             return false;
         } finally {
             this.busy = false;
         }
     },
-    /** Can a save file dropped on the page be loaded right now? (the start menu, or pause menu > Load Game) */
-    dropOk(){ return (Menu.active && Menu.view === 'main' && !Menu.launching) || (GameUI.paused && !GameUI.settingsOpen && GameUI.pauseView === 'load'); },
+    /** Can a save file dropped on the page be loaded right now? (the start menu and its Load list, or pause menu > Game Data > Load Save) */
+    dropOk(){ return (Menu.active && (Menu.view === 'main' || Menu.view === 'load') && !Menu.launching) || (GameUI.paused && !GameUI.settingsOpen && GameUI.pauseView === 'load'); },
 };
 
 /**
  * Accounts: the engine's MALOnline (male/onlineServices.js), set up in onlineConfig.js. The player signs in on the
  * home page (index.html); this page shares that sign-in. While MALE_ONLINE_CONFIG is empty (or the scripts are
- * missing) accounts are off: client stays null and auto saves stay in this browser.
+ * missing) accounts are off: client stays null, there are no online slots and saves stay in this browser.
  */
 const TheayaOnline = {
     client: null,
-    /** setup(): connect the world (its ticks run the client's events) and look up the account's auto save. */
+    /** setup(): connect the world (its ticks run the client's events) and look up the account's save slots. */
     connect(world){
         const cfg = typeof MALE_ONLINE_CONFIG !== 'undefined' ? MALE_ONLINE_CONFIG : null;
         if(typeof MALOnline === 'undefined' || !cfg || !cfg.url || !cfg.key) return null;
         try { this.client = world.connectOnline({ url: cfg.url, key: cfg.key, game: SAVE_FILE.game }); }
         catch(e){ console.warn('Accounts are off:', e); this.client = null; return null; }
-        // online status: friends see "playing World of Theaya" while this page is open (MALOnline presence)
-        const online = () => { if(this.client.signedIn && !this.client.presence.running) this.client.presence.start({ game: SAVE_FILE.game }); };
-        this.client.on('signedIn', () => { AutoSave.refreshCloud(); online(); });
-        this.client.on('signedOut', () => { AutoSave.cloud = null; this.client.presence.stop(); });
-        this.client.ready().then(() => { AutoSave.refreshCloud(); online(); });
+        // online status: friends see "playing World of Theaya" while this page is open, and the account's status records
+        // where it's played from (user_presence.installation_location: 'local' from disk, 'global' on the website)
+        const online = () => {
+            if(this.client.signedIn && !this.client.presence.running) this.client.presence.start({ game: SAVE_FILE.game, installation: World.installation });
+        };
+        this.client.on('signedIn', () => { SaveSlots.refresh(); online(); });
+        this.client.on('signedOut', () => { SaveSlots.list = null; this.client.presence.stop(); });
+        // the server turned the saved sign-in down (MALOnline checks it): saves stay in this browser until signing in again
+        this.client.on('sessionExpired', () => notify(T('cloud.sessionExpired'), '#ffb070', 10000));
+        this.client.ready().then(() => { SaveSlots.refresh(); online(); });
         return this.client;
     },
     get signedIn(){ return !!(this.client && this.client.signedIn); },
+    /** The signed-in account's name for the menus. */
+    displayName(){
+        const me = this.client && this.client.me, u = this.client && this.client.user;
+        return (me && (me.displayName || me.username)) || (u && u.email) || '?';
+    },
     /** The start menu's account line: who is signed in, or that this is a guest. '' when accounts are off. */
     accountText(){
         if(!this.client) return '';
         if(!this.client.signedIn) return T('menu.guest');
-        const me = this.client.me, u = this.client.user;
-        return T('menu.signedIn', { name: (me && (me.displayName || me.username)) || (u && u.email) || '?' });
+        return T('menu.signedIn', { name: this.displayName() });
     },
 };
 
 /**
- * Auto save: the running game is saved at the start of every in-game day (Clock.dayIndex changes, AutoSave.tick in
- * gameTick) and when the player leaves: pause menu > Main Menu / Return to Home Page (leave(), which waits for the
- * cloud copy, at most 8 s), the tab hidden, or the page closed / reloaded (onHide). Never in the tutorial or the start
- * menu's backdrop world. Each auto save goes to two places:
- *   - this browser: localStorage LOCAL (the sealed .malengine bytes, base64) and LOCAL_META, always
- *   - the account: MALOnline cloud save slot SLOT, while signed in (the bytes and the same meta)
- * Start menu > Continue (resume) loads the newer of the two, through SaveGame.loadBytes, like a save file.
- * Pause menu > Save Game still downloads a .malengine file (SaveGame.download); it doesn't touch the auto save.
+ * Pause menu / start menu > My Profile (signed in only): a smaller version of the home page's profile window, drawn in
+ * the game so it keeps running where it is. Two tabs:
+ *   - Status: your online status (online / away / busy / invisible) and who can see it, saved as soon as it's picked
+ *     (online.presence.set).
+ *   - Friends: add a friend by username, friend requests, friends with their live status, sent requests and blocked
+ *     players (online.friends). The list is looked up again every 30 s while the tab shows (ProfileView.tick).
+ * Editing the profile itself (name, picture, bio) and the account stay on the home page. The panel is
+ * drawProfilePanel; it's pauseView 'profile' in the pause menu and Menu.view 'profile' on the start menu.
+ */
+const STATUS_DOT = { online:'#4caf50', away:'#f0b429', busy:'#e5534b', invisible:'#8a8f99', offline:'#8a8f99', hidden:'#4a4f5a' };
+const ProfileView = {
+    W: 520,
+    STATES: ['online', 'away', 'busy', 'invisible'],
+    VISIBLE: ['everyone', 'friends', 'nobody'],
+    h: 520,                // the panel's height as last drawn (its content decides it)
+    tab: 'status',         // 'status' | 'friends'
+    presence: null,        // your status as loaded / last picked: { status, visibleTo }; null while loading
+    statusFailed: false,   // the status couldn't be looked up (a Try again button shows)
+    friends: null,         // online.friends.list() rows, null until looked up
+    states: {},            // a friend's id -> online.presence.of() entry (left out when they hide it from you)
+    gameNames: null,       // game id -> name, for "playing ..."
+    loading: false,
+    _again: false,         // a look-up was asked for while one ran: run it again after
+    loadedAt: -Infinity,   // performance.now() of the last friends look-up
+    busy: null,            // what's being sent: 'status', 'add' or a player's id; null when nothing is
+    msg: null,             // { text, color, until }: the line under the tab
+    confirm: null,         // { text, label, run } while "remove / block this player?" is open
+
+    get client(){ return TheayaOnline.client; },
+    get on(){ return TheayaOnline.signedIn; },
+    /** Opens on the Status tab (the menus set their own view; this resets the panel). */
+    open(){
+        this.confirm = null; this.busy = null;
+        FriendNameBox.clear();
+        this.show('status');
+        this.loadFriends(true);   // (for the request count on the Friends tab)
+    },
+    show(tab){
+        this.tab = tab; this.msg = null; this.confirm = null;
+        if(tab === 'status') this.loadStatus();
+        else this.loadFriends();
+    },
+    say(text, color = '#bcd6ff', ms = 6000){ this.msg = { text, color, until: performance.now() + ms }; },
+    good(text){ this.say(text, '#8fe39a'); },
+    /** A failed request (an onlineError), or a message of its own. */
+    bad(e){ this.say(typeof e === 'string' ? e : this.why(e), '#ff8a7a', 10000); },
+    why(e){
+        const code = e && e.code, known = ['network', 'not_signed_in', 'no_permission', 'rate_limited', 'not_set_up', 'not_found'];
+        if(!known.includes(code)) console.error('My Profile:', e);
+        return T('profile.err.' + (known.includes(code) ? code : 'other'));
+    },
+    shownMsg(){ return this.msg && performance.now() < this.msg.until ? this.msg : null; },
+
+    /* ----- Status ----- */
+    async loadStatus(){
+        if(!this.on) return;
+        this.presence = null; this.statusFailed = false;
+        try {
+            const p = await this.client.presence.get();
+            this.presence = { status: (p && p.status) || 'online', visibleTo: (p && p.visibleTo) || 'everyone' };
+        } catch(e){ this.statusFailed = true; this.bad(e); }
+    },
+    /** Picks a status or who sees it: shown at once, put back if the server says no. */
+    async setStatus(patch){
+        if(this.busy || !this.presence) return;
+        const was = this.presence;
+        this.presence = Object.assign({}, was, patch);
+        this.busy = 'status'; this.say(T('profile.saving'));
+        try { await this.client.presence.set(patch); this.good(T('profile.statusSaved')); }
+        catch(e){ this.presence = was; this.bad(e); }
+        finally { this.busy = null; }
+    },
+
+    /* ----- Friends ----- */
+    async loadFriends(quiet){
+        if(!this.on) return;
+        if(this.loading){ this._again = true; return; }
+        this.loading = true; this.loadedAt = performance.now();
+        const c = this.client;
+        try {
+            if(!this.gameNames){
+                this.gameNames = {};
+                try { for(const g of await c.games.list()) this.gameNames[g.id] = g.name; } catch(e){ /* names are optional */ }
+            }
+            const list = await c.friends.list();
+            const ids = list.filter(f => f.relation === 'friend').map(f => f.user.id);
+            this.states = ids.length ? await c.presence.of(ids) : {};
+            this.friends = list;
+        } catch(e){ if(!quiet) this.bad(e); }
+        finally {
+            this.loading = false;
+            if(this._again){ this._again = false; this.loadFriends(true); }
+        }
+    },
+    /** Every frame the panel shows: the Friends tab looks the list up again every 30 s. */
+    tick(){
+        if(this.tab === 'friends' && !this.loading && !this.busy && performance.now() - this.loadedAt > 30000) this.loadFriends(true);
+    },
+    async addFriend(){
+        if(this.busy || !this.on) return;
+        const c = this.client, name = FriendNameBox.value.trim();
+        if(!name){ this.bad(T('profile.typeName')); return; }
+        if(!MALOnline.validate.username(name)){ this.bad(T('profile.noPlayer', { name })); return; }
+        if(c.me && name.toLowerCase() === String(c.me.username).toLowerCase()){ this.bad(T('profile.thatsYou')); return; }
+        this.busy = 'add'; this.say(T('profile.sending'));
+        try {
+            const result = await c.friends.request(name);
+            FriendNameBox.clear();
+            this.good(T(result === 'accepted' ? 'profile.nowFriends' : 'profile.requestSent', { name }));
+            this.loadFriends(true);
+        } catch(e){ this.bad(e && e.code === 'not_found' ? T('profile.noPlayer', { name }) : e); }
+        finally { this.busy = null; }
+    },
+    /** A row's button: online.friends[method](player). */
+    async act(method, f){
+        if(this.busy) return;
+        this.busy = f.user.id; this.confirm = null;
+        try { await this.client.friends[method](f.user.id); this.loadFriends(true); }
+        catch(e){ this.bad(e); }
+        finally { this.busy = null; }
+    },
+    /** Remove / Block ask first (drawProfileConfirm). */
+    ask(method, label, f, key){ this.confirm = { text: T(key, { name: this.nameOf(f.user) }), label, run: () => this.act(method, f) }; },
+    /** A row's buttons: [label, method, confirm text key or null]. */
+    actions(f){
+        const L = k => T('profile.act.' + k);
+        if(f.relation === 'incoming') return [[L('accept'), 'accept', null], [L('decline'), 'decline', null], [L('block'), 'block', 'profile.confirm.block']];
+        if(f.relation === 'friend') return [[L('remove'), 'remove', 'profile.confirm.remove'], [L('block'), 'block', 'profile.confirm.blockFriend']];
+        if(f.relation === 'outgoing') return [[L('cancel'), 'remove', null]];
+        return [[L('unblock'), 'unblock', null]];
+    },
+    nameOf(u){ return (u && (u.displayName || u.username)) || T('profile.unknown'); },
+    gameName(id){ return id === SAVE_FILE.game ? T('menu.title') : (this.gameNames && this.gameNames[id]) || id; },
+    /** A row's second line: a friend's status, or what a request / block is. */
+    line(f){
+        if(f.relation !== 'friend') return T('profile.line.' + f.relation, { user: f.user.username || '?' });
+        const st = this.states[f.user.id];
+        if(!st) return T('profile.hidden');
+        if(st.state === 'offline') return st.lastSeen ? T('profile.lastSeen', { when: this.ago(st.lastSeen) }) : T('profile.state.offline');
+        let s = T('profile.state.' + st.state);
+        if(st.gameId) s = T('profile.playing', { state: s, game: this.gameName(st.gameId) });
+        if(st.installation === 'local' || st.installation === 'global') s += ' (' + T('slots.where.' + st.installation) + ')';
+        return s;
+    },
+    ago(iso){
+        const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+        if(s < 90) return T('profile.ago.now');
+        if(s < 3600) return T('profile.ago.min', { n: Math.round(s / 60) });
+        if(s < 86400) return T('profile.ago.hours', { n: Math.round(s / 3600) });
+        if(s < 86400 * 14) return T('profile.ago.days', { n: Math.round(s / 86400) });
+        return SaveSlots.when(iso);
+    },
+    count(relation){ return this.friends ? this.friends.filter(f => f.relation === relation).length : 0; },
+};
+/** My Profile > Friends: the username box (a uiTextBox drawn by hand, like the recipe search bar; Enter sends). */
+const FriendNameBox = new uiTextBox(0, 0, 200, 32, { maxLength: 24, format: { text: { size: 13 } } }, 'theaya_hud');
+FriendNameBox.on('submit', () => ProfileView.addFriend());
+
+/** Draws a profile picture (MALAvatars preset), top-left at (x, y); a plain circle when male/avatars.js isn't loaded. */
+function drawAvatar(id, x, y, size){
+    if(typeof MALAvatars !== 'undefined'){ MALAvatars.draw(drawingContext, id, x, y, size); return; }
+    noStroke(); fill('#5b6378'); circle(x + size / 2, y + size / 2, size);
+}
+/** Cuts a line to fit maxW px in the current text size (with '…'). */
+function fitText(s, maxW){
+    s = String(s);
+    if(textWidth(s) <= maxW) return s;
+    while(s.length > 1 && textWidth(s + '…') > maxW) s = s.slice(0, -1);
+    return s + '…';
+}
+/** One option of a group (My Profile's status, who sees it, the tabs): the picked one is green, the rest grey. */
+function choiceButton(x, y, w, h, label, picked, enabled, fn, dot){
+    if(picked){
+        noStroke(); fill('#3d7347'); rect(x, y, w, h, 6);
+        fill(255); textSize(12); textAlign(CENTER, CENTER); text(label, x + w / 2, y + h / 2 + 1);
+        region(x, y, w, h, { kind:'button', enabled: true, onClick: () => {} });
+    } else colorButton(x, y, w, h, label, enabled, fn, '#4a5160');
+    if(dot){ noStroke(); fill(dot); circle(x + 16, y + h / 2, 10); }
+}
+/** Draws My Profile (pause menu / start menu) through MenuView: it scrolls when a long friends list doesn't fit. */
+function drawProfileMenu(back){
+    if(!ProfileView.on){ back(); return; }   // signed out meanwhile
+    const P = ProfileView, w = P.W;
+    MenuView.draw('profile', w, P.h, (x, y) => { P.h = drawProfilePanel(x, y, w, P.h, back); });
+    if(P.confirm) drawProfileConfirm();
+}
+/** The panel, top-left at (x, y). Returns the height its content took (the next frame's h). */
+function drawProfilePanel(x, y, w, h, back){
+    const P = ProfileView, me = (P.client && P.client.me) || {};
+    P.tick();
+    panel(x, y, w, h);
+    noStroke(); fill(255); textAlign(CENTER, TOP); textStyle(BOLD); textSize(22);
+    text(T('pause.profile'), x + w / 2, y + 16);
+    // who: the picture, name, @username and role (changed on the home page)
+    const ax = x + 24, ay = y + 54, tx = ax + 60;
+    drawAvatar(me.avatar, ax, ay, 48);
+    fill(240); textAlign(LEFT, TOP); textStyle(BOLD); textSize(16);
+    text(fitText(me.displayName || me.username || TheayaOnline.displayName(), w - 110), tx, ay + 4);
+    textStyle(NORMAL); fill(160); textSize(12);
+    const sub = me.username ? '@' + me.username : '';
+    text(sub, tx, ay + 28);
+    if(me.role === 'admin' || me.role === 'moderator'){
+        const label = T('profile.role.' + me.role), bx = tx + textWidth(sub) + (sub ? 8 : 0);
+        textSize(10.5); const bw = textWidth(label) + 12;
+        fill('#6a4fb0'); rect(bx, ay + 27, bw, 16, 8);
+        fill(255); textAlign(CENTER, CENTER); text(label, bx + bw / 2, ay + 35);
+    }
+    // the tabs (Friends shows how many requests wait)
+    const tw = (w - 50) / 2, ty = y + 116;
+    ['status', 'friends'].forEach((t, k) => {
+        const n = t === 'friends' ? P.count('incoming') : 0;
+        choiceButton(x + 20 + k * (tw + 10), ty, tw, 32, T('profile.tab.' + t) + (n ? ' (' + n + ')' : ''), P.tab === t, !P.busy, () => P.show(t));
+    });
+    let cy = ty + 48;
+    cy = P.tab === 'status' ? drawProfileStatus(x + 20, cy, w - 40) : drawProfileFriends(x + 20, cy, w - 40);
+    const m = P.shownMsg();   // the last request's answer
+    if(m){ noStroke(); fill(m.color); textSize(12); textAlign(CENTER, TOP); text(m.text, x + 20, cy, w - 40, 34); }
+    cy += 38;
+    button(x + w / 2 - 90, cy, 180, 34, T('ui.back'), true, back, true);
+    return cy + 34 + 18 - y;
+}
+/** The Status tab, from (x, y) across w. Returns where it ends. */
+function drawProfileStatus(x, y, w){
+    const P = ProfileView, p = P.presence;
+    noStroke(); fill(220); textSize(13); textAlign(LEFT, TOP); text(T('profile.statusTitle'), x, y);
+    y += 24;
+    if(!p){
+        if(P.statusFailed) button(x, y, 160, 32, T('slots.retry'), true, () => P.loadStatus(), true);
+        else { fill(150); textSize(12); textAlign(LEFT, TOP); text(T('profile.loading'), x, y + 8); }
+        return y + 46;
+    }
+    const can = !P.busy, bw = (w - 10) / 2;
+    P.STATES.forEach((s, k) => choiceButton(x + (k % 2) * (bw + 10), y + Math.floor(k / 2) * 40, bw, 32, T('profile.state.' + s), s === p.status, can, () => P.setStatus({ status: s }), STATUS_DOT[s]));
+    y += 80;
+    noStroke(); fill(150); textSize(11); textAlign(LEFT, TOP); text(T('profile.stateHelp.' + p.status), x, y, w, 30);
+    y += 30;
+    fill(220); textSize(13); text(T('profile.visibleTitle'), x, y);
+    y += 24;
+    const vw = (w - 20) / 3;
+    P.VISIBLE.forEach((v, k) => choiceButton(x + k * (vw + 10), y, vw, 32, T('profile.visible.' + v), v === p.visibleTo, can, () => P.setStatus({ visibleTo: v })));
+    y += 46;
+    noStroke(); fill(150); textSize(11); textAlign(LEFT, TOP);
+    text(T('profile.statusInfo'), x, y, w, 32);
+    text(T('profile.installation', { where: T('slots.where.' + World.installation) }), x, y + 34, w, 16);
+    return y + 56;
+}
+/** The Friends tab, from (x, y) across w. Returns where it ends. */
+function drawProfileFriends(x, y, w){
+    const P = ProfileView, sw = 130;
+    // add a friend: a username and Send request (or Enter in the box)
+    FriendNameBox.placeholder = T('profile.addPlaceholder');
+    const v = MenuView.cur;   // the box hit-tests in screen pixels: undo a scrolled view's offset while it's drawn
+    push();
+    if(v) translate(v.sx, v.sy);
+    FriendNameBox.place(x - (v ? v.sx : 0), y - (v ? v.sy : 0), w - sw - 10, 32).render();
+    pop();
+    button(x + w - sw, y, sw, 32, P.busy === 'add' ? T('profile.sending') : T('profile.sendRequest'), !P.busy, () => P.addFriend(), true);
+    y += 48;
+    if(!P.friends){
+        if(P.loading){ noStroke(); fill(150); textSize(12); textAlign(LEFT, TOP); text(T('profile.loading'), x, y); }
+        else button(x, y, 160, 32, T('slots.retry'), true, () => P.loadFriends(), true);
+        return y + 44;
+    }
+    const order = { online: 0, busy: 1, away: 2, offline: 3 };
+    const rank = f => { const st = P.states[f.user.id]; return st ? order[st.state] ?? 4 : 4; };
+    for(const [relation, empty] of [['incoming', true], ['friend', true], ['outgoing', false], ['blocked', false]]){
+        let rows = P.friends.filter(f => f.relation === relation);
+        if(!rows.length && !empty) continue;
+        if(relation === 'friend') rows = rows.slice().sort((a, b) => rank(a) - rank(b) || P.nameOf(a.user).localeCompare(P.nameOf(b.user)));
+        noStroke(); fill(230); textStyle(BOLD); textSize(13); textAlign(LEFT, TOP);
+        text(T('profile.group.' + relation) + (rows.length ? ' (' + rows.length + ')' : ''), x, y);
+        textStyle(NORMAL);
+        y += 22;
+        if(!rows.length){ fill(140); textSize(11.5); text(T('profile.empty.' + relation), x, y, w, 32); y += 34; continue; }
+        for(const f of rows){ drawFriendRow(x, y, w, f); y += 54; }
+        y += 6;
+    }
+    return y;
+}
+/** One player in the Friends tab: picture, name, status (or what the request is) and its buttons. */
+function drawFriendRow(x, y, w, f){
+    const P = ProfileView, u = f.user, H = 48, acts = P.actions(f), abw = 76;
+    noStroke(); fill(255, 255, 255, 9); rect(x, y, w, H, 8);
+    drawAvatar(u.avatar, x + 8, y + 6, 36);
+    const tx = x + 54, tw = w - 54 - acts.length * (abw + 6) - 8;
+    fill(240); textStyle(BOLD); textSize(13); textAlign(LEFT, TOP); text(fitText(P.nameOf(u), tw), tx, y + 7);
+    textStyle(NORMAL);
+    let lx = tx;
+    if(f.relation === 'friend'){
+        const st = P.states[u.id];
+        fill(STATUS_DOT[st ? st.state : 'hidden']); circle(tx + 4, y + 33, 8);
+        lx += 12;
+    }
+    fill(170); textSize(11); textAlign(LEFT, TOP); text(fitText(P.line(f), tw - (lx - tx)), lx, y + 27);
+    acts.forEach(([label, method, ask], k) => {
+        const bx = x + w - (acts.length - k) * (abw + 6), fn = ask ? () => P.ask(method, label, f, ask) : () => P.act(method, f);
+        if(method === 'accept') button(bx, y + 10, abw, 28, label, !P.busy, fn, true);
+        else colorButton(bx, y + 10, abw, 28, label, !P.busy, fn, method === 'block' ? '#a2433e' : '#4a5160');
+    });
+}
+/** "Remove / block this player?" over My Profile. */
+function drawProfileConfirm(){
+    const cf = ProfileView.confirm;
+    noStroke(); fill(6, 8, 14, 170); rect(0, 0, width, height);
+    region(0, 0, width, height, { kind:'pauseScreen' });   // nothing under the pop-up reacts
+    const w = 380, h = 150, x = Math.round(width / 2 - w / 2), y = Math.round(height / 2 - h / 2);
+    panel(x, y, w, h, T('profile.confirmTitle'));
+    noStroke(); fill(225); textSize(13); textAlign(LEFT, TOP); text(cf.text, x + 16, y + 42, w - 32, 54);
+    const half = (w - 42) / 2;
+    button(x + 16, y + h - 48, half, 34, T('ui.cancel'), true, () => { ProfileView.confirm = null; }, true);
+    colorButton(x + 26 + half, y + h - 48, half, 34, cf.label, !ProfileView.busy, () => cf.run(), '#a2433e');
+}
+
+/**
+ * Saving a game: where it goes. Three places, kept apart on purpose:
+ *   - this browser (the "client" save, AutoSave below): every save of the game being played lands here. A game that
+ *     isn't using an online slot is saved only here.
+ *   - an online slot (SaveSlots): Slot 1 or Slot 2 on the player's account, the same two on the website and on copies
+ *     run from disk. A game uses one only after the player picks it (pause menu > Game Data > Online Save Slots, where
+ *     replacing a save asks first) or loads from it; from then on its auto saves update that slot too.
+ *   - a .malengine file (Game Data > Download Data, SaveGame.download).
+ * Every save notes where it was made (World.installation: 'local' = a copy run from this computer, 'global' = the
+ * website) and with which version. Protections:
+ *   - a save from a newer version, or one older than SaveVersion.OLDEST, can't be loaded: its Load button says why
+ *     (from the version written with the save, before anything is downloaded; SaveGame.loadBytes checks again).
+ *   - an auto save never writes over a slot that changed since this game last saved there (another device, copy or
+ *     tab): the game stops using that slot, says so, and goes on saving in this browser.
+ *   - this browser's save isn't written over by an older version of the game: copies on one computer share it.
+ *   - the account's save from before slots (cloud slot 'auto', 1.0.x) shows as Slot 1 until Slot 1 is first used, and
+ *     this browser's (theaya.autosave) until this version saves one. Neither is ever deleted.
+ */
+const SaveSlots = {
+    IDS: ['slot1', 'slot2'],
+    LEGACY: 'auto',                  // the account's one save before slots (1.0.x auto saves): read, never written or deleted
+    CARRY: 'theaya.slot',            // sessionStorage: the slot link carried across the reload into a save (see the end of the file)
+    current: null,                   // the online slot this game saves into: { slot, known: [savedAt of this game's saves the slot may hold] }, or null
+    list: null,                      // the account's slots once looked up: { slot1, slot2, auto }, each the save's info or null
+    loading: false,
+    error: null,                     // why the last look-up failed (an onlineError code), or null
+    busy: null,                      // the slot being written right now
+    confirm: null,                   // { slot, info } while the "replace this save?" pop-up is open
+    _refreshing: null,
+
+    /** Accounts are on (onlineConfig.js), so there are online slots. */
+    get on(){ return !!TheayaOnline.client; },
+    number(id){ return this.IDS.indexOf(id) + 1; },
+    name(id){ return T('slots.name', { n: this.number(id) }); },
+
+    /** Looks the account's slots up (one request; the menus call it when they open). */
+    refresh(){
+        const c = TheayaOnline.client;
+        if(!c || !c.signedIn){ this.list = null; this.error = null; return Promise.resolve(null); }
+        if(this._refreshing) return this._refreshing;
+        this.loading = true;
+        return this._refreshing = c.saves.list()
+            .then(rows => {
+                const by = { slot1: null, slot2: null, auto: null };
+                for(const r of rows || []) if(r && r.slot in by) by[r.slot] = r;
+                this.list = by; this.error = null;
+                return by;
+            })
+            .catch(e => { console.warn("Save slots: the account's slots couldn't be read:", e); this.error = (e && e.code) || 'server'; return null; })
+            .finally(() => { this.loading = false; this._refreshing = null; });
+    },
+    /** What a slot holds as the menus show it: its save's info, or for Slot 1 before it's used, the earlier auto save (legacy). */
+    shown(id){
+        const L = this.list;
+        if(!L) return null;
+        if(L[id]) return L[id];
+        return id === 'slot1' && L.auto ? Object.assign({}, L.auto, { legacy: true }) : null;
+    },
+    /** The version a save was made with: from a slot's info, or from this browser's save meta. */
+    versionOf(s){ return (s && ((s.meta && s.meta.gameVersion) || s.version || s.gameVersion)) || null; },
+    /** Why this game can't load a save (a slot's info or the browser's meta): 'newer' | 'older' | 'damaged', or null. */
+    problem(s){
+        if(!s) return null;
+        const v = this.versionOf(s);
+        return SaveVersion.problem({ gameVersion: v == null ? undefined : String(v) });
+    },
+    /** A save's details for the menus: 'Day 12 · Normal · v1.1.0 · local'. */
+    details(m){
+        m = m || {};
+        const parts = [T('slots.day', { day: m.day ?? 1 })];
+        if(Difficulty.levels.includes(m.difficulty)) parts.push(T('difficulty.' + m.difficulty));
+        if(m.gameVersion) parts.push('v' + m.gameVersion);
+        if(m.installation === 'local' || m.installation === 'global') parts.push(T('slots.where.' + m.installation));
+        return parts.join(' · ');
+    },
+    /** When a save was made, for the menus (in the player's language). */
+    when(iso){
+        const locales = { english:'en', japanese:'ja', dutch:'nl' };
+        try { return new Date(iso).toLocaleString(locales[currentLanguage()] || undefined, { dateStyle:'medium', timeStyle:'short' }); }
+        catch(e){ return ''; }
+    },
+    /** Why a slot wasn't written or read, as a phrase for the messages (an onlineError code in). */
+    why(code){
+        const known = ['network', 'not_signed_in', 'no_permission', 'too_big', 'not_set_up'];
+        return T('cloud.why.' + (known.includes(code) ? code : 'other'), { code: code || '?' });
+    },
+
+    /* ----- the slot this game uses ----- */
+    /** Does the account's slot (its info now) hold one of this game's own saves? Only then may an auto save replace it. */
+    ours(info){
+        const cur = this.current;
+        return !!(cur && info && info.meta && cur.known.includes(info.meta.savedAt));
+    },
+    /** This game is about to put the save made at `savedAt` in its slot. */
+    remember(savedAt){
+        const cur = this.current;
+        if(!cur || !savedAt || cur.known.includes(savedAt)) return;
+        cur.known.push(savedAt);
+        if(cur.known.length > 6) cur.known.splice(0, cur.known.length - 6);
+    },
+    /** Stop using the online slot: the game goes on saving in this browser only. */
+    drop(){
+        this.current = null;
+        AutoSave.updateLink();
+    },
+    /** Keeps the slot link across the page reload into a save (SaveGame.loadBytes, ReloadResume); null forgets it. */
+    carry(link){
+        try {
+            if(link && this.IDS.includes(link.slot)) sessionStorage.setItem(this.CARRY, JSON.stringify(link));
+            else sessionStorage.removeItem(this.CARRY);
+        } catch(e){}
+    },
+    /** The carried slot link (taken: it's read once), or null. */
+    takeCarried(){
+        let raw = null;
+        try { raw = JSON.parse(sessionStorage.getItem(this.CARRY) || 'null'); sessionStorage.removeItem(this.CARRY); } catch(e){}
+        return this.link(raw);
+    },
+    /** A slot link read back from storage, checked: { slot, known } or null. */
+    link(raw){
+        if(!raw || !this.IDS.includes(raw.slot)) return null;
+        return { slot: raw.slot, known: Array.isArray(raw.known) ? raw.known.filter(s => typeof s === 'string').slice(-6) : [] };
+    },
+
+    /* ----- writing ----- */
+    /** Uploads a save into a slot; resolves to the slot's new info (or throws an onlineError). */
+    async upload(id, bytes, meta){
+        this.busy = id;
+        try {
+            const info = await TheayaOnline.client.saves.save(id, bytes, { name: id, version: GAME_VERSION, meta });
+            if(this.list) this.list[id] = info;
+            return info;
+        } finally { this.busy = null; }
+    },
+    /**
+     * An auto save (or Save to Client) of a game that uses a slot: written there too, unless the slot changed since this
+     * game last saved it (another device or copy) or now holds a newer version's save; then the game stops using it and
+     * says so. Resolves to true, or why not: 'changed' | 'newer' | an onlineError code. null when no slot is used.
+     */
+    autoUpload(bytes, meta){
+        const cur = this.current, c = TheayaOnline.client;
+        if(!cur) return null;
+        if(!c || !c.signedIn) return Promise.resolve('not_signed_in');
+        const id = cur.slot;
+        this.remember(meta.savedAt);
+        return (async () => {
+            try {
+                const info = await c.saves.info(id);
+                if(info && !this.ours(info)){
+                    const why = this.problem(info) === 'newer' ? 'newer' : 'changed';
+                    if(this.current && this.current.slot === id) this.drop();
+                    notify(T('slots.' + why + 'Elsewhere', { n: this.number(id) }), '#ffb070', 12000);
+                    return why;
+                }
+                await this.upload(id, bytes, meta);
+                return true;
+            } catch(e){
+                console.warn('Save slots: ' + id + " wasn't saved:", e);
+                return (e && e.code) || 'server';
+            }
+        })();
+    },
+    /**
+     * Pause menu > Game Data > Online Save Slots: save this game into a slot and use it from now on. A slot holding
+     * another save asks first (the pop-up; choose(id, true) replaces it); the slot this game already uses doesn't.
+     */
+    async choose(id, confirmed = false){
+        const c = TheayaOnline.client;
+        if(!c || !c.signedIn || this.busy || !AutoSave.can()) return;
+        const n = this.number(id);
+        this.busy = id;
+        SaveGame.flash(T('autosave.saving'), '#e8e8e8', 30000);
+        let info = null;
+        try {
+            info = await c.saves.info(id);
+            if(!info && id === 'slot1'){ const old = await c.saves.info(this.LEGACY); if(old) info = Object.assign({}, old, { legacy: true }); }
+        } catch(e){
+            this.busy = null;
+            SaveGame.flash(T('slots.saveFailed', { n, why: this.why(e && e.code) }), '#ff8a7a', 12000);
+            return;
+        }
+        this.busy = null;
+        const mine = info && !info.legacy && this.current && this.current.slot === id && this.ours(info);
+        if(info && !mine && !confirmed){ this.confirm = { slot: id, info }; SaveGame.status = null; return; }
+        this.confirm = null;
+        let data, bytes;
+        try { data = SaveGame.capture(); bytes = MALEngine_Encryption.encode(data, saveOpts()); }
+        catch(e){ console.error('Saving the game failed:', e); SaveGame.flash(T('save.failed'), '#ff8a7a', 10000); return; }
+        const meta = AutoSave.metaOf(data);
+        try { await this.upload(id, bytes, meta); }
+        catch(e){
+            console.warn('Save slots: ' + id + " wasn't saved:", e);
+            SaveGame.flash(T('slots.saveFailed', { n, why: this.why(e && e.code) }), '#ff8a7a', 12000);
+            return;
+        }
+        this.current = { slot: id, known: [meta.savedAt] };
+        AutoSave.lastAt = performance.now();
+        AutoSave.lastBytes = bytes;
+        AutoSave.writeLocal(bytes, meta);   // this browser's copy, which names the slot now
+        SaveGame.flash(T('slots.saved', { n }), '#8fe39a', 10000);
+    },
+
+    /* ----- loading ----- */
+    /** Loads a slot's save (this game ends). The loaded game uses that slot from then on. */
+    load(id){
+        const info = this.shown(id), c = TheayaOnline.client;
+        if(!info || !c || this.problem(info)) return;
+        const from = info.legacy ? this.LEGACY : id;
+        return SaveGame.loadBytes(async () => {
+            const bytes = await c.saves.load(from);
+            if(!bytes) throw new onlineError('That save is no longer on the account', 'not_found');
+            return bytes;
+        }, { slot: id, known: info.meta && info.meta.savedAt ? [info.meta.savedAt] : [] });
+    },
+};
+
+/**
+ * This browser's save (the client save) and the auto save; see SaveSlots above for the whole picture. The game being
+ * played is saved at every in-game midnight (AutoSave.tick in gameTick) and when the player leaves: pause menu > Main
+ * Menu / Return to Home Page (leave(), which waits for the slot's copy, at most 8 s), the tab hidden, or the page closed
+ * or reloaded (onHide). Never in the tutorial or the start menu's backdrop world. Each save goes to this browser (KEY:
+ * the sealed .malengine bytes, base64; META: what the menus show, and the slot link) and, when the game uses an online
+ * slot, to that slot (SaveSlots.autoUpload). Start menu > Continue (resume) loads this browser's save, and a game that
+ * was using a slot goes on using it. Game Data > Save to Client (saveNow) saves right away.
  */
 const AutoSave = {
-    LOCAL: 'theaya.autosave',
-    LOCAL_META: 'theaya.autosave.meta',   // { savedAt, day, seed, difficulty, gameVersion }
-    SLOT: 'auto',
+    KEY: 'theaya.save.' + World.installation,             // (World.installation: 'local' or 'global', where this copy runs)
+    META: 'theaya.save.' + World.installation + '.meta',  // { savedAt, day, seed, difficulty, gameVersion, installation, slot, known }
+    LEGACY: 'theaya.autosave',                            // this browser's save before slots (1.0.x): read when there's no new one, never written
+    LEGACY_META: 'theaya.autosave.meta',
     HIDE_GAP_MS: 10000,      // onHide skips a save this soon after the last one (pagehide right after leave())
-    LEAVE_WAIT_MS: 8000,     // leave() waits at most this long for the cloud copy
-    lastDay: null,           // the day of the last tick: a different one starts a new day
-    lastAt: -Infinity,       // performance.now() of the last auto save
-    cloud: null,             // the account's auto save meta (refreshCloud / upload), or null
-    leaving: false,          // leave() is waiting for the cloud copy
+    LEAVE_WAIT_MS: 8000,     // leave() waits at most this long for the slot's copy
+    lastDay: null,           // the midnight count of the last tick: a different one means 00:00 passed
+    lastAt: -Infinity,       // performance.now() of the last save
+    lastMeta: null,          // the browser meta of this page's last save
+    leaving: false,          // leave() is waiting for the slot's copy
+    quiet: false,            // the page is going away into another save: this game isn't saved on the way out (SaveGame.loadBytes)
     _local: undefined,       // localMeta() cache (undefined = not read yet)
-    _refreshing: null,
     _cloudWarned: false,
+    _newerWarned: false,
 
     /** A game is being played that can be saved (not the start menu, the tutorial, or a save that failed to load). */
     can(){ return Theaya.ready && !Menu.active && SaveGame.canSave(); },
 
-    /** Every game tick (after the clock moves): a new in-game day saves the game. */
+    /** Every game tick (after the clock moves): in-game midnight (00:00) saves the game. */
     tick(){
         if(!this.can()) return;
-        const d = Clock.dayIndex;
+        // the clock's day starts at sunrise (06:00), so count midnights instead: 00:00 is 3/4 of the way through a clock day
+        const d = Math.floor(Clock.elapsed / Clock.day + 0.25);
         if(this.lastDay === null || d === this.lastDay){ this.lastDay = d; return; }
         this.lastDay = d;
         const r = this.save();
-        if(r) notify(T('autosave.done', { day: r.meta.day }), '#8fe39a', 3500);
+        if(!r) return;
+        if(r.local === true) notify(T('autosave.done', { day: r.meta.day }), '#8fe39a', 3500);
+        if(r.cloud) r.cloud.then(res => this.cloudFailed(res, r.slot));
+    },
+    /** A slot's copy that didn't happen, told once per game ('changed' / 'newer' are told by SaveSlots already). */
+    cloudFailed(res, slot){
+        if(res === true || res === 'changed' || res === 'newer' || this._cloudWarned) return;
+        this._cloudWarned = true;
+        notify(T('autosave.cloudFailed', { n: SaveSlots.number(slot), why: SaveSlots.why(res) }), '#ffb070', 10000);
     },
 
-    /** Saves the running game now: { meta, local (stored in this browser), cloud (a promise of true / false, or null) }, or null. */
+    /** What a save notes about itself (the menus show it): when, which day, version and where (World.installation). */
+    metaOf(data){
+        return { savedAt: data.savedAt, day: data.day, seed: data.seed, difficulty: data.difficulty, gameVersion: GAME_VERSION, installation: World.installation };
+    },
+    /**
+     * Saves the game being played now: in this browser, and in its online slot when it uses one. Returns { meta, slot
+     * (the slot it went to, or null), local (true, false, or 'newer': a newer version's save is here and was kept),
+     * cloud (a promise of true / why not, or null) }, or null when nothing could be saved.
+     */
     save(){
         if(!this.can()) return null;
         let data, bytes;
         try { data = SaveGame.capture(); bytes = MALEngine_Encryption.encode(data, saveOpts()); }
         catch(e){ console.error('Auto save failed:', e); notify(T('autosave.failed'), '#ff8a7a', 6000); return null; }
-        const meta = { savedAt: data.savedAt, day: data.day, seed: data.seed, difficulty: data.difficulty, gameVersion: GAME_VERSION };
+        const meta = this.metaOf(data);
         this.lastAt = performance.now();
         this.lastBytes = bytes;   // ReloadResume reuses a save made right as the page goes away
+        const slot = SaveSlots.current ? SaveSlots.current.slot : null;
+        const cloud = SaveSlots.autoUpload(bytes, meta);   // (first: it notes this save as one the slot may hold, which the browser's copy records)
         const local = this.writeLocal(bytes, meta);
-        const cloud = this.upload(bytes, meta);
-        if(!local && !cloud) notify(T('autosave.failed'), '#ff8a7a', 6000);
-        return { meta, local, cloud };
+        if(local === false && !cloud) notify(T('autosave.failed'), '#ff8a7a', 6000);
+        return { meta, slot, local, cloud };
     },
-
+    /**
+     * Writes this browser's save, with the slot link. Not over a newer version's save: copies of the game on one
+     * computer share this browser's storage (World.installation 'local'), and an older copy couldn't load it anyway.
+     */
     writeLocal(bytes, meta){
+        const here = this.localMeta(true);
+        if(here && !here.legacy && SaveSlots.problem(here) === 'newer'){
+            if(!this._newerWarned){ this._newerWarned = true; notify(T('autosave.newerHere', { version: here.gameVersion }), '#ffb070', 10000); }
+            return 'newer';
+        }
+        const cur = SaveSlots.current;
+        const m = Object.assign({}, meta, { slot: cur ? cur.slot : null, known: cur ? cur.known.slice() : [] });
         try {
-            localStorage.setItem(this.LOCAL, MALEngine_Encryption.toBase64(bytes));
-            localStorage.setItem(this.LOCAL_META, JSON.stringify(meta));
-            this._local = meta;
+            localStorage.setItem(this.KEY, MALEngine_Encryption.toBase64(bytes));
+            localStorage.setItem(this.META, JSON.stringify(m));
+            this._local = m; this.lastMeta = m;
             return true;
         } catch(e){ console.warn("Auto save: this browser's storage refused it:", e); return false; }
     },
-    /** This browser's auto save meta, or null. */
-    localMeta(){
-        if(this._local !== undefined) return this._local;
-        try {
-            const m = JSON.parse(localStorage.getItem(this.LOCAL_META) || 'null');
-            return this._local = m && m.savedAt && localStorage.getItem(this.LOCAL) ? m : null;
-        } catch(e){ return this._local = null; }
+    /** The browser's save names the slot this game uses: written again when that changes (only while it's this game's save). */
+    updateLink(){
+        const m = this.localMeta(true), last = this.lastMeta;
+        if(!m || m.legacy || !last || m.savedAt !== last.savedAt) return;
+        const cur = SaveSlots.current;
+        m.slot = cur ? cur.slot : null;
+        m.known = cur ? cur.known.slice() : [];
+        try { localStorage.setItem(this.META, JSON.stringify(m)); this._local = m; this.lastMeta = m; } catch(e){}
     },
-
-    /** The cloud copy (signed in only). Resolves to true / false; a failure is told once and the browser copy stays. */
-    upload(bytes, meta){
-        const c = TheayaOnline.client;
-        if(!c || !c.signedIn) return null;
-        return c.saves.save(this.SLOT, bytes, { name: 'auto', version: GAME_VERSION, meta })
-            .then(() => { this.cloud = meta; return true; })
-            .catch(e => {
-                console.warn('Auto save: the cloud copy failed:', e);
-                if(!this._cloudWarned){ this._cloudWarned = true; notify(T('autosave.cloudFailed'), '#ffb070', 7000); }
-                return false;
-            });
+    /** This browser's save meta (the one from before slots, marked legacy, when there's no new one), or null. fresh: read it again. */
+    localMeta(fresh){
+        if(this._local !== undefined && !fresh) return this._local;
+        const read = (key, metaKey, legacy) => {
+            try {
+                const m = JSON.parse(localStorage.getItem(metaKey) || 'null');
+                if(!m || !m.savedAt || !localStorage.getItem(key)) return null;
+                if(legacy) m.legacy = true;
+                return m;
+            } catch(e){ return null; }
+        };
+        return this._local = read(this.KEY, this.META, false) || read(this.LEGACY, this.LEGACY_META, true);
     },
-    /** Looks up the account's auto save (for the start menu's Continue). */
-    refreshCloud(){
-        const c = TheayaOnline.client;
-        if(!c || !c.signedIn){ this.cloud = null; return Promise.resolve(null); }
-        if(this._refreshing) return this._refreshing;
-        return this._refreshing = c.saves.info(this.SLOT)
-            .then(info => (this.cloud = info && info.meta && info.meta.savedAt ? info.meta : null))
-            .catch(e => { console.warn("Auto save: the account's copy couldn't be checked:", e); return null; })
-            .finally(() => { this._refreshing = null; });
-    },
-
-    /** The auto save to carry on from: { from: 'cloud' | 'local', meta } (the newer one), or null. */
-    newest(){
-        const local = this.localMeta(), cloud = TheayaOnline.signedIn ? this.cloud : null;
-        if(local && cloud) return String(cloud.savedAt) >= String(local.savedAt) ? { from:'cloud', meta: cloud } : { from:'local', meta: local };
-        if(cloud) return { from:'cloud', meta: cloud };
-        return local ? { from:'local', meta: local } : null;
+    /** This browser's save, as sealed bytes. */
+    localBytes(){
+        const m = this.localMeta();
+        const text = m ? localStorage.getItem(m.legacy ? this.LEGACY : this.KEY) : null;
+        if(!text) throw new Error('No save in this browser');
+        return MALEngine_Encryption.fromBase64(text);
     },
     /** The start menu's line under Continue. */
-    describe(n){
-        const locales = { english:'en', japanese:'ja', dutch:'nl' };
-        let when = '';
-        try { when = new Date(n.meta.savedAt).toLocaleString(locales[currentLanguage()] || undefined, { dateStyle:'medium', timeStyle:'short' }); } catch(e){}
-        return T('menu.continueDesc', { day: n.meta.day ?? 1, when, where: T(n.from === 'cloud' ? 'menu.where.cloud' : 'menu.where.local') });
+    describe(m){
+        const where = !m.legacy && SaveSlots.IDS.includes(m.slot) ? T('menu.where.slot', { n: SaveSlots.number(m.slot) }) : T('menu.where.local');
+        return T('menu.continueDesc', { day: m.day ?? 1, when: SaveSlots.when(m.savedAt), where });
     },
-    /** Start menu > Continue: load the newest auto save (the cloud one, or this browser's when that fails). */
+    /** Start menu > Continue: load this browser's save. A game that was using an online slot goes on using it. */
     async resume(){
-        const n = this.newest();
-        if(!n) return;
-        if(n.from === 'cloud'){
-            const ok = await SaveGame.loadBytes(async () => {
-                const bytes = await TheayaOnline.client.saves.load(this.SLOT);
-                if(!bytes) throw new onlineError('The auto save on the account is gone', 'not_found');
-                return bytes;
-            });
-            if(ok || !this.localMeta()) return;
-        }
-        await SaveGame.loadBytes(() => {
-            const text = localStorage.getItem(this.LOCAL);
-            if(!text) throw new Error('No auto save in this browser');
-            return MALEngine_Encryption.fromBase64(text);
+        const m = this.localMeta(true);
+        if(!m || SaveSlots.problem(m)) return;
+        await SaveGame.loadBytes(() => this.localBytes(), m.legacy ? null : SaveSlots.link(m));
+    },
+    /**
+     * Pause menu > Game Data > Save to Client: save now, in this browser and (when the game uses one) its online slot,
+     * the same way an auto save does. The outcome goes in the pause menu's message line (SaveGame.flash).
+     */
+    saveNow(){
+        const r = this.save();
+        if(!r){ SaveGame.flash(T('save.failed'), '#ff8a7a', 10000); return; }
+        const local = r.local === true, n = SaveSlots.number(r.slot);
+        const notLocal = () => r.local === 'newer' ? T('autosave.newerHere', { version: (this.localMeta(true) || {}).gameVersion || '?' }) : T('save.failed');
+        if(!r.cloud){ SaveGame.flash(local ? T('save.clientLocal') : notLocal(), local ? '#8fe39a' : '#ff8a7a', 10000); return; }
+        SaveGame.flash(T('autosave.saving'), '#e8e8e8', 30000);
+        r.cloud.then(res => {
+            if(res === true) SaveGame.flash(local ? T('save.clientBoth', { n }) : T('save.clientCloud', { n }), '#8fe39a', 10000);
+            else if(res === 'changed' || res === 'newer') SaveGame.flash(T('slots.' + res + 'Elsewhere', { n }), '#ffb070', 12000);
+            else if(local) SaveGame.flash(T('save.clientCloudFailed', { n, why: SaveSlots.why(res) }), '#ffb070', 12000);
+            else SaveGame.flash(notLocal(), '#ff8a7a', 12000);
         });
     },
 
-    /** Pause menu > Main Menu / Return to Home Page: save, wait for the cloud copy (briefly), then go(). */
+    /** Pause menu > Main Menu / Return to Home Page: save, wait for the slot's copy (briefly), then go(). */
     async leave(go){
         if(this.leaving) return;
         const r = this.save();
@@ -14927,13 +15916,13 @@ const AutoSave = {
     },
     /** The tab was hidden or the page is going away: save (this browser's copy is written right away). */
     onHide(){
-        if(this.leaving || performance.now() - this.lastAt < this.HIDE_GAP_MS) return;
+        if(this.leaving || this.quiet || performance.now() - this.lastAt < this.HIDE_GAP_MS) return;
         this.save();
     },
 };
 document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'hidden') AutoSave.onHide(); });
 window.addEventListener('pagehide', () => { AutoSave.onHide(); ReloadResume.onPageHide(); });   // a reload carries on this game (ReloadResume)
-// Dropping a save file on the page loads it (start menu, pause menu > Load Game). Any other time it only says where
+// Dropping a save file on the page loads it (start menu, pause menu > Game Data > Load Save). Any other time it only says where
 // to go: the browser would otherwise open the dropped file in place of the game.
 {
     const hasFiles = e => !!(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files'));
@@ -14958,7 +15947,9 @@ window.addEventListener('pagehide', () => { AutoSave.onHide(); ReloadResume.onPa
  * 13. Scene
  * --------------------------------------------------------------------- */
 
-// A saved game ('#load', see 12c): lay it over the world generated from its seed, before the first frame.
+// A saved game ('#load', see 12c): lay it over the world generated from its seed, before the first frame. A loaded
+// game goes on using the online slot it came with (SaveSlots, carried across the reload); any other start uses none.
+{ const link = SaveSlots.takeCarried(); if(LAUNCH.save) SaveSlots.current = link; }
 if(LAUNCH.save) SaveGame.start(LAUNCH.save);
 else if(LAUNCH.loadError) SaveGame.flash(T('load.err.' + LAUNCH.loadError), '#ff8a7a', 15000);   // shown in the start menu
 

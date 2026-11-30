@@ -1,5 +1,5 @@
 // ============================================================
-// MALEngine.js  -  v1.5.0
+// MALEngine.js  -  v1.7.0
 // ------------------------------------------------------------
 // A small, dependency-free graphics + audio asset library.
 //
@@ -32,7 +32,11 @@
 //                  alpha, flip, hit-test, crop, tint)
 //   SpriteObject - an ImageObject cut into frames with named animations
 //   SoundObject  - a sound (multi-voice pool, loop, fade, volume groups,
-//                  autoplay-unlock handling)
+//                  autoplay-unlock handling, stereo pan, and sounds placed in
+//                  the world that get quieter with distance and come from
+//                  their direction: help('proximity')), or a sound made in
+//                  the page from waves and noise instead of a file:
+//                  new SoundObject('synth', { layers: [...] })  (help('synth'))
 //
 // Quick start:
 //   const img  = newImage('ship.png', { x: 100, y: 100 });
@@ -46,8 +50,11 @@
 //
 // Why it is file:// safe:
 //   - images load through <img> (never fetch / XHR)
-//   - audio plays through <audio> elements (never fetch + decodeAudioData,
-//     never createMediaElementSource - both fail on file:// pages)
+//   - audio plays through <audio> elements (never fetch + decodeAudioData)
+//   - a sound is only routed through Web Audio (createMediaElementSource)
+//     to pan it, and only where that can't mute it: browsers silence a
+//     routed file:// audio file, so on a page opened from disk only blob: /
+//     data: sounds pan (the rest play centred, as before: help('proximity'))
 //   - `crossOrigin` is NOT set unless you ask for it (setting it breaks
 //     loading on file://)
 //   Limitation: browsers mark a canvas "tainted" once a file:// image is
@@ -60,10 +67,16 @@
     // ============================================
     // CONSTANTS / ENVIRONMENT
     // ============================================
-    const VERSION  = '1.5.0';
+    const VERSION  = '1.7.0';
     const HAS_DOM  = typeof document !== 'undefined';
     const IS_FILE  = HAS_DOM && !!root.location && root.location.protocol === 'file:';
     const DEG2RAD  = Math.PI / 180;
+    // Web Audio, only used to pan sounds (see MAL._route)
+    const AUDIO_CTX = HAS_DOM ? (root.AudioContext || root.webkitAudioContext || null) : null;
+    const PAN_GLIDE = 0.02;     // seconds: how smoothly a playing sound's direction follows changes
+    // The hearing settings a placed sound can be given (play({ x, y, range, ... }), voice.moveTo, soundProximity)
+    const HEARING = ['range', 'near', 'curve', 'width', 'maxPan'];
+    const hearingOf = (o) => { const h = {}; if (o) for (const k of HEARING) if (o[k] != null) h[k] = o[k]; return h; };
 
     // Extension -> mime, used to pick the first playable source of a list.
     const EXT_MIME = {
@@ -625,6 +638,173 @@
     }
 
     // ============================================
+    // SYNTHESIZED SOUNDS  (new SoundObject('synth', { layers: [...] }), help('synth'))
+    // ============================================
+    // A synth spec is layers of waves / noise that play together. It is rendered once, in plain synchronous JS
+    // (no Web Audio, so it also runs in Node and on file://), into a 16-bit mono WAV held in memory (a blob: URL),
+    // which then plays through an <audio> element like any file. Being a blob: URL, it also pans on file://.
+    //   spec:  { layers: [layer, ...], vary 0..1, variants, length (s), seed }
+    //   layer: { wave: 'sine'|'triangle'|'square'|'saw'|'noise', freq: Hz | [from, to], glide: 'exp'|'linear',
+    //            duty 0..1 (square), volume 0..1, delay, attack, hold, decay (s),
+    //            filter: { type: 'lowpass'|'highpass'|'bandpass', freq: Hz | [from, to], q } }
+    const SYNTH_WAVES     = ['sine', 'triangle', 'square', 'saw', 'noise'];
+    const SYNTH_FILTERS   = ['lowpass', 'highpass', 'bandpass'];
+    const SYNTH_RATE      = 44100;
+    const SYNTH_SPEC_KEYS = ['layers', 'vary', 'variants', 'length', 'seed'];
+    const num = (v, d) => (v == null ? d : Number(v));
+
+    /** A seeded random 0..1 (mulberry32), so a synth sounds the same every time. */
+    function synthRandom(seed) {
+        let a = seed >>> 0;
+        return () => {
+            a = (a + 0x6D2B79F5) >>> 0;
+            let t = Math.imul(a ^ (a >>> 15), a | 1);
+            t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+            return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+    }
+    /** 440 -> [440, 440]; [380, 120] -> [380, 120] */
+    const synthPair  = (v) => Array.isArray(v) ? [Number(v[0]), Number(num(v[1], v[0]))] : [Number(v), Number(v)];
+    /** A value sliding from a to b as x goes 0..1: evenly to the ear ('exp') or in a straight line. */
+    const synthSlide = (a, b, x, exp) => exp && a > 0 && b > 0 ? a * Math.pow(b / a, x) : a + (b - a) * x;
+
+    /** A layer's timing in seconds: { delay, attack, hold, decay, end }. */
+    function synthTimes(L) {
+        const n = (v, d) => { v = num(v, d); return isFinite(v) && v > 0 ? v : 0; };
+        const delay = n(L.delay, 0), attack = n(L.attack, 0.005), hold = n(L.hold, 0), decay = Math.max(0.001, n(L.decay, 0.2));
+        return { delay, attack, hold, decay, end: delay + attack + hold + decay };
+    }
+
+    /** A biquad filter (lowpass / highpass / bandpass) whose frequency can slide; returns f(sample, progress 0..1). */
+    function synthFilter(F, rate, pitch) {
+        const type = SYNTH_FILTERS.includes(F.type) ? F.type : 'lowpass';
+        const c = synthPair(F.freq != null ? F.freq : 1000).map((f) => f * pitch), q = Math.max(0.05, Number(F.q) || 0.707);
+        let b0 = 0, b1 = 0, b2 = 0, a1 = 0, a2 = 0, x1 = 0, x2 = 0, y1 = 0, y2 = 0, k = 0;
+        const tune = (fc) => {
+            fc = clamp(fc, 10, rate * 0.45);
+            const w = 2 * Math.PI * fc / rate, cs = Math.cos(w), al = Math.sin(w) / (2 * q), a0 = 1 + al;
+            let B0, B1, B2;
+            if (type === 'highpass') { B0 = (1 + cs) / 2; B1 = -(1 + cs); B2 = (1 + cs) / 2; }
+            else if (type === 'bandpass') { B0 = al; B1 = 0; B2 = -al; }
+            else { B0 = (1 - cs) / 2; B1 = 1 - cs; B2 = (1 - cs) / 2; }
+            b0 = B0 / a0; b1 = B1 / a0; b2 = B2 / a0; a1 = -2 * cs / a0; a2 = (1 - al) / a0;
+        };
+        return (x, p) => {
+            if (k++ % 16 === 0) tune(synthSlide(c[0], c[1], p, true));
+            const y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+            x2 = x1; x1 = x; y2 = y1; y1 = y;
+            return y;
+        };
+    }
+
+    const SYNTH = {
+        WAVES: SYNTH_WAVES, FILTERS: SYNTH_FILTERS, SAMPLE_RATE: SYNTH_RATE,
+
+        /** The synth spec in a sound's options: opts.synth, or the spec fields (layers, vary ...) written in opts itself. */
+        specOf(opts) {
+            if (opts && opts.synth && typeof opts.synth === 'object') return opts.synth;
+            const spec = {};
+            if (opts) for (const k of SYNTH_SPEC_KEYS) if (opts[k] != null) spec[k] = opts[k];
+            return spec;
+        },
+
+        /** How many versions a spec makes: `variants` (1..16), else 4 when it has `vary`, else 1. */
+        variants(spec) {
+            const v = Number(spec && spec.variants);
+            return v >= 1 ? Math.min(16, Math.round(v)) : (spec && Number(spec.vary) > 0 ? 4 : 1);
+        },
+
+        /** Problems with a spec, as messages ([] = fine). */
+        problems(spec) {
+            if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return ['synth should be an object { layers:[...] }'];
+            if (!Array.isArray(spec.layers) || !spec.layers.length) return ['synth needs a `layers` list with at least one layer'];
+            const out = [];
+            spec.layers.forEach((L, i) => {
+                if (!L || typeof L !== 'object') { out.push('synth layer ' + i + ' should be an object'); return; }
+                if (L.wave != null && !SYNTH_WAVES.includes(L.wave)) out.push('synth layer ' + i + ": wave '" + L.wave + "' should be one of " + SYNTH_WAVES.join(', '));
+                if (L.wave !== 'noise' && L.freq != null && !synthPair(L.freq).every((f) => f > 0)) out.push('synth layer ' + i + ': freq should be Hz above 0, or [from, to]');
+                if (L.filter != null && (typeof L.filter !== 'object' || (L.filter.type != null && !SYNTH_FILTERS.includes(L.filter.type))))
+                    out.push('synth layer ' + i + ': filter should be { type: ' + SYNTH_FILTERS.join(' | ') + ', freq }');
+                for (const k of ['volume', 'delay', 'attack', 'hold', 'decay'])
+                    if (L[k] != null && !(Number(L[k]) >= 0)) out.push('synth layer ' + i + ': ' + k + ' should be a number 0 or more');
+            });
+            return out;
+        },
+
+        /**
+         * Renders a spec into samples: { samples: Float32Array (-1..1), rate }. Version 0 is the sound exactly as
+         * written; versions 1, 2 ... are shifted in pitch by up to `vary` and get their own noise.
+         */
+        render(spec, variant = 0) {
+            const rate = SYNTH_RATE, layers = (spec && Array.isArray(spec.layers)) ? spec.layers.filter((L) => L && typeof L === 'object') : [];
+            const times = layers.map(synthTimes);
+            const length = Number(spec && spec.length) > 0 ? Number(spec.length) : Math.max.apply(null, [0.01].concat(times.map((t) => t.end)));
+            const n = Math.ceil(length * rate), out = new Float32Array(n);
+            const rnd = synthRandom(1 + (Number(spec && spec.seed) | 0) * 104729 + variant * 7919);
+            const vary = clamp(Number(spec && spec.vary) || 0, 0, 1);
+            const pitch = variant > 0 ? 1 + vary * (rnd() * 2 - 1) : 1;
+            layers.forEach((L, li) => {
+                const tm = times[li], wave = SYNTH_WAVES.includes(L.wave) ? L.wave : 'sine';
+                const vol = Math.max(0, Number(num(L.volume, 1)) || 0), duty = clamp(Number(num(L.duty, 0.5)) || 0.5, 0.01, 0.99);
+                const f = synthPair(L.freq != null ? L.freq : 440).map((v) => (v > 0 ? v : 0) * pitch);
+                const exp = L.glide !== 'linear', span = tm.end - tm.delay;
+                const filter = L.filter && typeof L.filter === 'object' ? synthFilter(L.filter, rate, pitch) : null;
+                const from = Math.floor(tm.delay * rate), to = Math.min(n, Math.ceil(tm.end * rate));
+                let phase = 0;
+                for (let i = from; i < to; i++) {
+                    const t = i / rate - tm.delay, x = Math.min(1, t / span);
+                    phase = (phase + synthSlide(f[0], f[1], x, exp) / rate) % 1;
+                    let v;
+                    switch (wave) {
+                        case 'square':   v = phase < duty ? 1 : -1; break;
+                        case 'saw':      v = 2 * phase - 1; break;
+                        case 'triangle': v = 1 - 4 * Math.abs(phase - 0.5); break;
+                        case 'noise':    v = rnd() * 2 - 1; break;
+                        default:         v = Math.sin(2 * Math.PI * phase);
+                    }
+                    if (filter) v = filter(v, x);
+                    // volume over time: fade in (attack), stay (hold), then fade out to exactly 0 (decay)
+                    let g;
+                    if (t < tm.attack) g = t / tm.attack;
+                    else if (t < tm.attack + tm.hold) g = 1;
+                    else { const d = Math.min(1, (t - tm.attack - tm.hold) / tm.decay); g = Math.exp(-4 * d) * (1 - d); }
+                    out[i] += v * g * vol;
+                }
+            });
+            let peak = 0;
+            for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(out[i]));
+            if (peak > 0.98) for (let i = 0; i < n; i++) out[i] *= 0.98 / peak;   // layers adding up past full: turn it down, never clip
+            return { samples: out, rate };
+        },
+
+        /** A spec rendered as the bytes of a 16-bit mono .wav file (Uint8Array). */
+        wav(spec, variant = 0) {
+            const r = SYNTH.render(spec, variant), samples = r.samples, rate = r.rate, n = samples.length;
+            const bytes = new Uint8Array(44 + n * 2), dv = new DataView(bytes.buffer);
+            const text = (at, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(at + i, s.charCodeAt(i)); };
+            text(0, 'RIFF'); dv.setUint32(4, 36 + n * 2, true); text(8, 'WAVE');
+            text(12, 'fmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+            dv.setUint32(24, rate, true); dv.setUint32(28, rate * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+            text(36, 'data'); dv.setUint32(40, n * 2, true);
+            for (let i = 0; i < n; i++) dv.setInt16(44 + i * 2, Math.round(clamp(samples[i], -1, 1) * 32767), true);
+            return bytes;
+        },
+
+        /** A spec version as a playable URL: a blob: URL (free it with synth.free), or a data: URI where blobs aren't there. */
+        url(spec, variant = 0) {
+            const bytes = SYNTH.wav(spec, variant);
+            if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && URL.createObjectURL)
+                return URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
+            let s = '';
+            for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+            return 'data:audio/wav;base64,' + (typeof btoa === 'function' ? btoa(s) : Buffer.from(s, 'binary').toString('base64'));
+        },
+
+        /** Frees URLs made by url() (data: URIs need nothing). */
+        free(urls) { for (const u of [].concat(urls || [])) if (typeof u === 'string' && u.startsWith('blob:')) { try { URL.revokeObjectURL(u); } catch (e) { /* ignore */ } } }
+    };
+
+    // ============================================
     // SoundVoice  (one playing instance of a SoundObject)
     // ============================================
     /** Returned by `sound.play()`. Lets you stop / fade / change just that playback. */
@@ -635,20 +815,42 @@
             this._volume = clamp(opts.volume != null ? opts.volume : 1, 0, 1);
             this._loop   = opts.loop != null ? !!opts.loop : null;      // null = follow the sound's own setting, live
             this._rate   = opts.rate != null ? opts.rate : null;        // null = follow the sound's own setting, live
+            this._pan    = opts.pan != null ? clamp(+opts.pan || 0, -1, 1) : null;   // null = follow the sound's own pan, live
+            // placed in the world (play({ x, y })): volume and direction then come from where it is (proximity)
+            this._at     = opts.x != null && opts.y != null ? { x: +opts.x || 0, y: +opts.y || 0, hearing: hearingOf(opts) } : null;
             this.onend   = opts.onend || null;
             this.state   = 'idle';            // idle | playing | paused | ended
             this._opts   = opts;
             this._cancelFade = null;
         }
 
-        // volume / loop / rate update the audio instantly - the playback is never restarted.
-        // loop and rate follow the owning sound until you set them on the voice itself.
+        // volume / loop / rate / pan update the audio instantly - the playback is never restarted.
+        // loop, rate and pan follow the owning sound until you set them on the voice itself.
         get volume() { return this._volume; }
         set volume(v) { this._volume = clamp(v, 0, 1); this._apply(); }
         get loop() { return this._loop != null ? this._loop : this.owner.loop; }
         set loop(b) { this._loop = !!b; this._apply(); }
         get rate() { return this._rate != null ? this._rate : this.owner.rate; }
         set rate(r) { this._rate = r; this._apply(); }
+        // -1 = all the way left, 0 = centre, 1 = all the way right (a placed voice gets it from its direction instead)
+        get pan() { return this._pan != null ? this._pan : this.owner.pan; }
+        set pan(p) { this._pan = clamp(+p || 0, -1, 1); this._apply(); }
+
+        // ---- placed in the world: its volume and direction follow from where it is and where the listener is ----
+        get placed() { return !!this._at; }
+        get x() { return this._at ? this._at.x : null; }
+        get y() { return this._at ? this._at.y : null; }
+        /**
+         * Places this playback at (x, y) in the world, or moves it there (call it as the thing making the sound
+         * moves); moveTo(null) takes it out of the world again. `hearing` (optional): range, near, curve, width,
+         * maxPan - see soundProximity(). The listener is set with setSoundListener(x, y).
+         */
+        moveTo(x, y, hearing) {
+            if (x == null || y == null) this._at = null;
+            else this._at = { x: +x || 0, y: +y || 0, hearing: hearing ? hearingOf(hearing) : (this._at ? this._at.hearing : {}) };
+            this._apply();
+            return this;
+        }
 
         get isPlaying()   { return this.state === 'playing'; }
         get duration()    { return this.element.duration; }
@@ -660,14 +862,19 @@
         get progress() { const d = this.element.duration; return d > 0 && isFinite(d) ? this.element.currentTime / d : 0; }
         set progress(f) { const d = this.element.duration; if (d > 0 && isFinite(d)) this.seek(clamp(f, 0, 1) * d); }
 
-        // Pushes every live setting (volume, mute, loop, speed) to the <audio> element.
-        _apply() {
+        // Pushes every live setting (volume, mute, loop, speed, pan) to the <audio> element. A placed voice's volume
+        // and pan also follow its distance and direction from the listener. `instant`: set the pan at once (a new
+        // playback on this element) instead of gliding there from wherever the element's last playback was.
+        _apply(instant) {
             const el = this.element;
-            el.volume = clamp(this._volume * this.owner.volume * MAL._volumeFor(this.owner.group), 0, 1);
+            let vol = this._volume * this.owner.volume * MAL._volumeFor(this.owner.group), pan = this.pan;
+            if (this._at) { const p = MAL.proximity(this._at.x, this._at.y, this._at.hearing); vol *= p.volume; pan = p.pan; }
+            el.volume = clamp(vol, 0, 1);
             el.muted  = !!(this.owner.muted || MAL.muted);
             const lp = this.loop, rt = this.rate;
             if (el.loop !== lp) el.loop = lp;
             if (el.playbackRate !== rt) el.playbackRate = rt;
+            if (pan || this._at || MAL._routes.has(el)) MAL._panElement(el, pan, instant, !!this._at);
         }
 
         _start() {
@@ -676,7 +883,7 @@
             MAL._voices.add(this);
             this.owner._claims.set(el, this);
             try { el.currentTime = o.start || 0; } catch (e) { /* metadata not ready yet; plays from 0 */ }
-            this._apply();
+            this._apply(true);
             el.onended = () => this._end(true);
             let p;
             try { p = el.play(); } catch (e) { this._end(false); return; }
@@ -729,12 +936,15 @@
         setVolume(v)  { this.volume = v; return this; }
         setRate(r)    { this.rate = r; return this; }
         setLoop(b)    { this.loop = b; return this; }
+        setPan(p)     { this.pan = p; return this; }
 
-        /** Change several settings at once, live: { volume, rate, loop, onend }. The playback keeps going from where it is. */
+        /** Change several settings at once, live: { volume, rate, loop, pan, x, y (+ hearing), onend }. The playback keeps going from where it is. */
         adjust(o = {}) {
             if (o.volume != null) this._volume = clamp(o.volume, 0, 1);
             if (o.rate   != null) this._rate = o.rate;
             if (o.loop   != null) this._loop = !!o.loop;
+            if (o.pan    != null) this._pan = clamp(+o.pan || 0, -1, 1);
+            if (o.x != null && o.y != null) this._at = { x: +o.x || 0, y: +o.y || 0, hearing: Object.assign({}, this._at ? this._at.hearing : {}, hearingOf(o)) };
             if (o.onend  !== undefined) this.onend = o.onend;
             this._apply();
             return this;
@@ -759,7 +969,12 @@
      * `src` is one URL or an array of fallbacks: ['boom.ogg', 'boom.mp3'] - the
      * first format this browser can play is used.
      *
-     * opts: name, volume (0..1), loop, rate, group ('sfx' default, 'music' ...),
+     * `src` 'synth' makes the sound in the page instead of loading a file (help('synth')):
+     *   new SoundObject('synth', { layers: [{ wave: 'sine', freq: [600, 200], decay: 0.3 }], vary: 0.1, volume: 0.5 })
+     * The spec fields (layers, vary, variants, length, seed) go in opts with the other options, or as opts.synth.
+     * With several versions (`vary` / `variants`), each play() picks one at random (play({ variant: i }) picks one).
+     *
+     * opts: name, volume (0..1), loop, rate, pan (-1 left .. 1 right), group ('sfx' default, 'music' ...),
      *       pool (max overlapping plays; default 4, music default 1),
      *       onBusy ('steal' = restart the oldest voice [default] | 'ignore'),
      *       livePlayer (true = one playback only: play() while it is playing never stacks or
@@ -777,12 +992,23 @@
             this._volume  = clamp(opts.volume != null ? opts.volume : 1, 0, 1);
             this._loop    = !!opts.loop;
             this._rate    = opts.rate != null ? opts.rate : 1;
+            this._pan     = clamp(+opts.pan || 0, -1, 1);
             this._muted   = false;
             this._live    = !!opts.livePlayer;
             this.poolSize = opts.pool != null ? opts.pool : (this._group === 'music' ? 1 : 4);
             this.onBusy   = opts.onBusy || 'steal';
-            this.sources  = [].concat(src);
-            this.url      = this._pickSource();
+            this.synth    = null;         // the synth spec, for a sound made with src 'synth'
+            this._synthUrls = [];         // one in-memory WAV per version of the synth
+            this._synthError = null;
+            if (src === 'synth') {
+                this.synth = SYNTH.specOf(opts);
+                this._renderSynth();
+                this.sources = this._synthUrls.slice();
+                this.url     = this._synthUrls[0] || null;
+            } else {
+                this.sources = [].concat(src);
+                this.url     = this._pickSource();
+            }
             this.loaded   = false;
             this.failed   = false;
             this.unverified = false;      // true if the browser never confirmed loading (e.g. iOS before a tap)
@@ -811,15 +1037,28 @@
             return first;
         }
 
+        // Renders this.synth into one in-memory WAV per version (this._synthUrls); a bad spec sets _synthError instead.
+        _renderSynth() {
+            const bad = SYNTH.problems(this.synth);
+            if (bad.length) { this._synthError = new graphicsError('Bad synth' + (this.name ? ' "' + this.name + '"' : '') + ': ' + bad.join('; ')); this._synthUrls = []; return false; }
+            this._synthError = null;
+            const urls = [];
+            for (let i = 0; i < SYNTH.variants(this.synth); i++) urls.push(SYNTH.url(this.synth, i));
+            this._synthUrls = urls;
+            return true;
+        }
+
         _makeElement() {
             const a = new Audio();
             a.preload = 'auto';
             if (this._opts.crossOrigin) a.crossOrigin = this._opts.crossOrigin;   // intentionally NOT defaulted (breaks file://)
             a.src = this.url;
+            a._malSrc = this.url;         // which version of a synth it holds (src reads back resolved, so keep our own)
             return a;
         }
 
         _init() {
+            if (this._synthError) { this._finish(false, this._synthError); return; }
             if (!HAS_DOM || typeof Audio === 'undefined') { this._finish(false, new graphicsError('Audio is not available in this environment.')); return; }
             const a = this._makeElement();
             this._elements.push(a);
@@ -843,12 +1082,14 @@
             this._resolve(this);
         }
 
-        // volume / rate / loop / muted / group / livePlayer can be assigned at any time:
+        // volume / rate / pan / loop / muted / group / livePlayer can be assigned at any time:
         // playing voices pick the change up instantly and keep playing (nothing restarts).
         get volume() { return this._volume; }
         set volume(v) { this._volume = clamp(v, 0, 1); this._refresh(); }
         get rate() { return this._rate; }
         set rate(r) { this._rate = r; this._refresh(); }
+        get pan() { return this._pan; }
+        set pan(p) { this._pan = clamp(+p || 0, -1, 1); this._refresh(); }
         get loop() { return this._loop; }
         set loop(b) { this._loop = !!b; this._refresh(); }
         get muted() { return this._muted; }
@@ -895,9 +1136,13 @@
         get isPlaying() { for (const v of this._claims.values()) if (v.isPlaying) return true; return false; }
         get voices()    { return Array.from(this._claims.values()); }
 
-        // Find an <audio> element that is not in use (or make/steal one).
-        _acquire() {
-            let el = this._elements.find((e) => !this._claims.has(e));
+        /** How many versions this sound has: a synth's `variants` (each play() picks one), 1 for a file. */
+        get variants() { return this._synthUrls.length || 1; }
+
+        // Find an <audio> element that is not in use (or make/steal one). `want`: a free one already holding that
+        // synth version is preferred.
+        _acquire(want) {
+            let el = (want && this._elements.find((e) => !this._claims.has(e) && e._malSrc === want)) || this._elements.find((e) => !this._claims.has(e));
             if (el) return el;
             if (this._live && this._elements.length >= 1) {          // livePlayer after other voices were already running: never add more copies
                 const oldest = this._claims.values().next().value;
@@ -938,8 +1183,12 @@
                     return live;
                 }
             }
-            const el = this._acquire();
+            // a synth with several versions: pick one (opts.variant, else at random) and load it into the element
+            const n = this._synthUrls.length;
+            const want = n > 1 ? this._synthUrls[opts.variant != null ? clamp(opts.variant | 0, 0, n - 1) : Math.floor(Math.random() * n)] : null;
+            const el = this._acquire(want);
             if (!el) return null;
+            if (want && el._malSrc !== want) { el.src = want; el._malSrc = want; }
             if (opts.start == null && this._startAt) { opts = Object.assign({}, opts, { start: this._startAt }); }   // seek() before play()
             this._startAt = 0;
             const voice = new SoundVoice(this, el, opts);
@@ -955,15 +1204,18 @@
         setVolume(v) { this.volume = v; return this; }
         /** Change the playback speed (playing voices update instantly, no restart). */
         setRate(r)   { this.rate = r; return this; }
+        /** Change the stereo pan, -1 (left) .. 1 (right); playing voices follow it live (unless given their own pan). */
+        setPan(p)    { this.pan = p; return this; }
         /** Turn looping on or off (a playing voice carries on and starts/stops repeating at its next end). */
         setLoop(b)   { this.loop = b; return this; }
         mute()   { this.muted = true;  return this; }
         unmute() { this.muted = false; return this; }
 
-        /** Change several settings at once, live: { volume, rate, loop, muted, group, livePlayer }. Nothing restarts. */
+        /** Change several settings at once, live: { volume, rate, pan, loop, muted, group, livePlayer }. Nothing restarts. */
         adjust(o = {}) {
             if (o.volume     != null) this._volume = clamp(o.volume, 0, 1);
             if (o.rate       != null) this._rate = o.rate;
+            if (o.pan        != null) this._pan = clamp(+o.pan || 0, -1, 1);
             if (o.loop       != null) this._loop = !!o.loop;
             if (o.muted      != null) this._muted = !!o.muted;
             if (o.group      != null) this._group = o.group;
@@ -981,13 +1233,45 @@
             return this;
         }
 
-        clone(overrides = {}) { return new SoundObject(this.sources, Object.assign({}, this._opts, { volume: this.volume, loop: this.loop, rate: this.rate, group: this.group, livePlayer: this._live, name: null }, overrides)); }
+        clone(overrides = {}) {
+            const o = Object.assign({}, this._opts, { volume: this.volume, loop: this.loop, rate: this.rate, pan: this.pan, group: this.group, livePlayer: this._live, name: null });
+            if (this.synth) o.synth = this.synth;      // a synth renders its own copy (dispose() frees each one's WAVs)
+            return new SoundObject(this.synth ? 'synth' : this.sources, Object.assign(o, overrides));
+        }
 
-        /** Stop and release the audio elements. */
+        /**
+         * A synth sound only: renders it again, from a new spec or (with none) from this.synth after you changed it.
+         * Playing copies stop; the next play() uses the new sound. A spec with problems is refused (a warning says
+         * why) and the old sound stays. Returns this.
+         */
+        setSynth(spec) {
+            if (!this.synth) { log('warn', 'setSynth() only works on a sound made with new SoundObject("synth", ...)'); return this; }
+            const oldSpec = this.synth, oldUrls = this._synthUrls;
+            if (spec) this.synth = spec;
+            if (!this._renderSynth()) {
+                log('warn', this._synthError.message + ' (the old sound is kept)');
+                this.synth = oldSpec; this._synthUrls = oldUrls; this._synthError = null;
+                return this;
+            }
+            this.stop();
+            this.sources = this._synthUrls.slice();
+            this.url = this._synthUrls[0];
+            for (const e of this._elements) { e.src = this.url; e._malSrc = this.url; }
+            if (this.failed || !this._elements.length) {               // it was a bad spec before: load it now
+                this._done = false; this.failed = false; this.error = null;
+                this._init();
+            }
+            SYNTH.free(oldUrls);
+            return this;
+        }
+
+        /** Stop and release the audio elements (and a synth's in-memory WAVs). */
         dispose() {
             this.stop();
             for (const e of this._elements) { e.removeAttribute('src'); try { e.load(); } catch (err) { /* ignore */ } }
             this._elements = [];
+            SYNTH.free(this._synthUrls);
+            this._synthUrls = [];
         }
     }
 
@@ -1001,11 +1285,17 @@
         // ---- classes ----
         Image: ImageObject, Sprite: SpriteObject, Audio: SoundObject, Voice: SoundVoice, Error: graphicsError,
 
+        // ---- synthesized sounds (help('synth')): render / wav / url / free / problems / variants / specOf ----
+        synth: SYNTH,
+
         // ---- settings ----
         basePath: '',                // prefix for relative asset paths, e.g. 'assets/'
         embedded: {},                // name -> data-URI (assets baked into a .js file; see embed())
         showMissing: true,           // draw a magenta/black marker for images that failed to load
         muted: false,                // global mute
+        fileAudioAccess: false,      // true = this page may pan file:// audio files too (an app with file access)
+        listener: { x: 0, y: 0 },    // where placed sounds are heard from (setSoundListener)
+        spatial: { range: 800, near: 0, curve: null, width: null, maxPan: 0.8 },   // hearing defaults (soundProximity)
 
         // ---- registries (named assets are filed here automatically) ----
         images: {}, sprites: {}, sounds: {},
@@ -1013,6 +1303,10 @@
         // ---- internal state ----
         _ctx: null, _p5: null,
         _voices: new Set(), _pending: new Set(),
+        _audio: undefined,           // the AudioContext that pans sounds (made on first use; null = none here)
+        _wantsPan: false,            // a sound wanted to pan before the first click: make the context on it
+        _routes: new WeakMap(),      // <audio> element -> { ctx, panner, gain, pan } once routed to be panned
+        _unroutable: new WeakSet(),  // elements that couldn't be routed (they keep playing straight out)
         _vol: { master: 1, groups: {} },
         _total: 0, _done: 0, _all: new Set(),
         _unlocked: false,
@@ -1148,6 +1442,151 @@
         pauseAllSounds()  { for (const v of Array.from(MAL._voices)) v.pause();  return MAL; },
         resumeAllSounds() { for (const v of Array.from(MAL._voices)) v.resume(); return MAL; },
 
+        // ------------------------------------------------
+        // direction and proximity (help('proximity'))
+        // ------------------------------------------------
+        /** Where the listener is (the player, the camera...): placed sounds are heard from here. Placed voices update at once. */
+        setListener(x, y) {
+            MAL.listener.x = +x || 0; MAL.listener.y = +y || 0;
+            for (const v of MAL._voices) if (v._at) v._apply();
+            return MAL;
+        },
+        getListener() { return { x: MAL.listener.x, y: MAL.listener.y }; },
+
+        /**
+         * How a sound at (x, y) is heard by the listener: { distance, volume 0..1, pan -1..1 }.
+         * hearing (each optional; the defaults are MALEngine.spatial):
+         *   range     distance from which it can't be heard (0: heard everywhere at full volume)
+         *   near      distance up to which it's at full volume; from there it fades in a straight line to `range`
+         *   curve     function(distance, range) -> 0..1: replaces the straight fade inside the range
+         *   width     how far to the side a sound must be to get its full direction; nearer ones lean less, so a
+         *             sound right where the listener is is in both ears (default range / 4)
+         *   maxPan    how far to one side a sound can go, 0..1 (default 0.8: the far ear still hears a little)
+         *   listener  { x, y } to measure from instead of the listener
+         * The direction is left / right only: the listener faces up the screen, so a sound straight above or below
+         * is centred.
+         */
+        proximity(x, y, hearing = {}) {
+            const s = MAL.spatial, L = hearing.listener || MAL.listener;
+            const pick = (k) => (hearing[k] != null ? hearing[k] : s[k]);
+            const range = +pick('range') || 0, near = Math.max(0, +pick('near') || 0), curve = pick('curve');
+            const width = pick('width') != null ? +pick('width') : range / 4, maxPan = clamp(+pick('maxPan') || 0, 0, 1);
+            const dx = (+x || 0) - L.x, dy = (+y || 0) - L.y, distance = Math.hypot(dx, dy);
+            let volume = 1;
+            if (range > 0) {
+                if (distance > range) volume = 0;
+                else if (typeof curve === 'function') volume = clamp(+curve(distance, range) || 0, 0, 1);
+                else volume = distance <= near ? 1 : clamp(1 - (distance - near) / Math.max(1e-9, range - near), 0, 1);
+            }
+            const lean = width > 0 ? Math.min(1, distance / width) : 1;
+            const pan = distance > 0 ? clamp((dx / distance) * lean * maxPan, -1, 1) : 0;
+            return { distance, volume, pan };
+        },
+
+        /** Can this sound (a SoundObject, a SoundVoice or a path) be panned here? If not, it plays centred. */
+        canPan(target) {
+            if (target instanceof SoundVoice) return MAL._routes.has(target.element) || (!MAL._unroutable.has(target.element) && MAL._routable(target.element.src, target.element.crossOrigin, true));
+            const url = target instanceof SoundObject ? target.url : typeof target === 'string' ? resolveSrc(target) : null;
+            return MAL._routable(url, target instanceof SoundObject ? target._opts.crossOrigin : null, true);
+        },
+
+        // Would routing this audio through Web Audio keep its sound? Browsers output silence for a routed sound they
+        // count as cross-origin: every audio file on a page opened from disk (file://, unless the page has file
+        // access: fileAudioAccess), and another site's file loaded without CORS (the crossOrigin option).
+        _routable(url, cors, quiet) {
+            if (!AUDIO_CTX || typeof url !== 'string' || !url) return false;
+            if (/^(blob:|data:)/i.test(url)) return true;
+            let u;
+            try { u = new URL(url, root.location ? root.location.href : undefined); } catch (e) { return false; }
+            if (u.protocol === 'file:') {
+                if (MAL.fileAudioAccess) return true;
+                if (!quiet) warnOnce('pan-file', 'Audio files are not panned on this page: it was opened from disk (file://), and browsers mute an audio file from disk when it is panned, so they play centred. Serve the page over http (any local server) to hear where they come from; sounds made in the page (blob: / data:) still pan.');
+                return false;
+            }
+            if (root.location && u.origin === root.location.origin) return true;
+            return !!cors;
+        },
+
+        // The AudioContext that pans sounds. Made the first time one pans once the player has clicked / pressed a
+        // key / touched the page (so it may start), or on that first click if a sound wanted to pan before it;
+        // null until then, and where there's no Web Audio.
+        _audioContext() {
+            if (MAL._audio === undefined) {
+                if (!MAL._unlocked) { MAL._wantsPan = true; return null; }
+                try { MAL._audio = AUDIO_CTX ? new AUDIO_CTX() : null; } catch (e) { MAL._audio = null; }
+            }
+            if (MAL._audio && MAL._audio.state !== 'running') MAL._resumeAudio();
+            return MAL._audio;
+        },
+        // Starts the AudioContext again when the browser has paused it; if it may only do that on a click / key /
+        // touch, it tries again on the next one.
+        _resumeAudio() {
+            const ctx = MAL._audio;
+            if (!ctx || ctx.state === 'running' || ctx.state === 'closed') return;
+            const t = now();
+            if (t - (MAL._resumedAt || -1e9) > 500) {
+                MAL._resumedAt = t;
+                try { const p = ctx.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* not allowed yet */ }
+            }
+            if (!MAL._resumeArmed && HAS_DOM) {
+                MAL._resumeArmed = true;
+                const again = () => {
+                    MAL._resumeArmed = false; MAL._resumedAt = -1e9;
+                    for (const ev of UNLOCK_EVENTS) document.removeEventListener(ev, again, true);
+                    MAL._resumeAudio();
+                };
+                for (const ev of UNLOCK_EVENTS) document.addEventListener(ev, again, true);
+            }
+        },
+        // Routes an <audio> element through Web Audio, once, so it can be panned: element -> StereoPanner (mono in:
+        // a sound in the world comes from one point) -> gain -> speakers. Null when it can't be: it keeps playing
+        // straight out, centred.
+        _route(el) {
+            const have = MAL._routes.get(el);
+            if (have) return have;
+            if (MAL._unroutable.has(el)) return null;
+            if (!MAL._routable(el.src, el.crossOrigin)) { MAL._unroutable.add(el); return null; }   // it never will be, on this page
+            const ctx = MAL._audioContext();
+            // Not here, or not yet: a new context says "running" a moment (up to a second) before any sound comes
+            // out of it, so until its clock moves the element keeps playing straight out, centred, and nothing is lost.
+            if (!ctx || ctx.state !== 'running' || !(ctx.currentTime > 0) || typeof ctx.createStereoPanner !== 'function') return null;
+            try {
+                const source = ctx.createMediaElementSource(el), panner = ctx.createStereoPanner(), gain = ctx.createGain();
+                panner.channelCount = 1; panner.channelCountMode = 'explicit';
+                source.connect(panner); panner.connect(gain); gain.connect(ctx.destination);
+                const r = { ctx, panner, gain, pan: 0 };
+                MAL._routes.set(el, r);
+                return r;
+            } catch (e) {
+                MAL._unroutable.add(el);
+                warnOnce('pan-route', 'A sound could not be panned, so it plays centred:', e && e.message ? e.message : e);
+                return null;
+            }
+        },
+        // Points a routed element's sound. Equal-power pan, with the gain set so the nearer ear keeps the sound's own
+        // volume: centred it is exactly as loud as a sound that was never panned, and panning never makes it louder.
+        // `force`: route it even while it's centred (a placed sound: it will move). `instant`: no glide.
+        _panElement(el, pan, instant, force) {
+            pan = clamp(+pan || 0, -1, 1);
+            let r = MAL._routes.get(el);
+            if (!r) {
+                if (!pan && !force) return;           // centred and never routed: plays straight out, as always
+                r = MAL._route(el);
+                if (!r) return;                        // can't pan here (see _routable): plays centred
+                instant = true;
+            }
+            if (r.ctx.state !== 'running') MAL._resumeAudio();
+            if (!instant && Math.abs(r.pan - pan) < 0.002) return;
+            r.pan = pan;
+            const th = (pan + 1) * Math.PI / 4, gain = 1 / Math.max(Math.cos(th), Math.sin(th)), t = r.ctx.currentTime;
+            for (const [param, v] of [[r.panner.pan, pan], [r.gain.gain, gain]]) {
+                try {
+                    if (instant) { param.cancelScheduledValues(t); param.setValueAtTime(v, t); }
+                    else param.setTargetAtTime(v, t, PAN_GLIDE);
+                } catch (e) { param.value = v; }
+            }
+        },
+
         /** True once the player has interacted with the page (browsers block sound before that). */
         get audioUnlocked() { return MAL._unlocked; },
 
@@ -1155,6 +1594,8 @@
         _unlock() {
             if (MAL._unlocked) return;
             MAL._unlocked = true;
+            if (MAL._audio) MAL._resumeAudio();
+            else if (MAL._wantsPan) MAL._audioContext();   // a sound wanted to pan already: start the context now, in the click
             for (const ev of UNLOCK_EVENTS) document.removeEventListener(ev, MAL._unlock, true);
             for (const v of Array.from(MAL._pending)) {
                 MAL._pending.delete(v);
@@ -1332,6 +1773,7 @@
         par('volume', 'number 0..1', '1', 'Base volume of this sound (multiplied with its group and master volume).'),
         par('loop', 'boolean', 'false', 'Repeat forever when played.'),
         par('rate', 'number', '1', 'Playback speed: 1 = normal, 2 = double speed (and higher pitch).'),
+        par('pan', 'number -1..1', '0', 'Stereo direction: -1 = left, 0 = centre, 1 = right. See help("proximity").'),
         par('group', 'string', '"sfx"', 'Volume group. Use any name; "music" is the usual second group. See setGroupVolume.'),
         par('pool', 'number', '4 (music group: 1)', 'How many copies may play at once. Each play() uses a free copy.'),
         par('onBusy', '"steal" | "ignore"', '"steal"', 'When every copy in the pool is busy: "steal" restarts the oldest one, "ignore" skips the new play().'),
@@ -1344,10 +1786,35 @@
         par('volume', 'number 0..1', '1', 'Volume of this one playback (multiplied with sound, group and master volume).'),
         par('loop', 'boolean', 'the sound\'s loop', 'Repeat this playback forever.'),
         par('rate', 'number', 'the sound\'s rate', 'Playback speed for this playback.'),
+        par('pan', 'number -1..1', 'the sound\'s pan', 'Stereo direction of this playback (-1 left, 1 right).'),
+        par('x, y', 'number', 'none', 'Places this playback in the world: it gets quieter with its distance from the listener (setSoundListener) and comes from its direction. Move it with voice.moveTo(x, y). See help("proximity").'),
+        par('range, near, curve, width, maxPan', 'see soundProximity', 'MALEngine.spatial', 'How a placed playback is heard (its hearing settings).'),
         par('start', 'number', '0 (or the position set by sound.seek() before play)', 'Start position in seconds.'),
         par('onend', 'function(voice)', 'none', 'Called when the sound reaches its natural end (not when stopped).'),
         par('restart', 'boolean', 'false', 'livePlayer sounds only: jump back to "start" (default 0) instead of carrying on from where it is.'),
-        par('queue', 'boolean', 'false', 'If the browser blocks sound (no click/key/touch yet), wait and start on the first interaction instead of dropping it. Looping sounds always wait.')
+        par('queue', 'boolean', 'false', 'If the browser blocks sound (no click/key/touch yet), wait and start on the first interaction instead of dropping it. Looping sounds always wait.'),
+        par('variant', 'number', 'random', 'Synth sounds with several versions only: which version to play (0 = exactly as written). See help("synth").')
+    ];
+    // the spec of a synth sound: new SoundObject('synth', { ...these, ...any sound option })
+    const SYNTH_OPTS = [
+        par('layers', 'object[]', undefined, 'One or more layers that play together (the fields are listed under "A layer" below).'),
+        par('vary', 'number 0..1', '0', 'Each version is up to this much higher or lower in pitch (0.08 = 8%), so repeats don\'t sound identical.'),
+        par('variants', 'number 1..16', '4 with vary, else 1', 'How many versions to make. Each play() picks one at random.'),
+        par('length', 'number (seconds)', 'until the last layer ends', 'Length of the sound.'),
+        par('seed', 'number', '0', 'Changes the random noise and pitch picks (the same seed always sounds the same).'),
+        par('synth', 'object', 'none', 'The spec as one object instead: new SoundObject("synth", { synth: spec, volume: 0.5 }). Keeps your object, so you can change it and call sound.setSynth().')
+    ];
+    const SYNTH_LAYER = [
+        par('wave', '"sine" | "triangle" | "square" | "saw" | "noise"', '"sine"', 'sine = pure, triangle = soft, square = buzzy, saw = bright, noise = hiss / hits / thumps.'),
+        par('freq', 'number | [from, to]', '440', 'Pitch in Hz (440 = the A above middle C), or two to slide from one to the other.'),
+        par('glide', '"exp" | "linear"', '"exp"', 'How freq slides: exp sounds even to the ear.'),
+        par('duty', 'number 0..1', '0.5', 'square only: the share of each wave that is up (0.1 = thin and nasal).'),
+        par('volume', 'number 0..1', '1', 'Loudness of this layer.'),
+        par('delay', 'number (seconds)', '0', 'Wait this long after the sound starts before this layer starts.'),
+        par('attack', 'number (seconds)', '0.005', 'Fade in.'),
+        par('hold', 'number (seconds)', '0', 'Stay at full volume after the attack.'),
+        par('decay', 'number (seconds)', '0.2', 'Fade out to silence.'),
+        par('filter', '{ type, freq, q }', 'none', 'type "lowpass" (muffles: keeps what is below freq), "highpass" (thins: keeps above) or "bandpass" (keeps around freq); freq in Hz or [from, to]; q = sharpness (0.707).')
     ];
     const SRC_IMG = 'string | HTMLImageElement | canvas | ImageBitmap | p5.Image';
 
@@ -1400,8 +1867,41 @@
             'Formats: pass a list of fallbacks, newSound(["a.ogg", "a.mp3"]); the first one the browser can play is used.',
             'Fades: sound.fadeTo(0.2, 2)   voice.fadeTo(0, 1, true)  (true = stop at the end).',
             'Fast-forward / rewind / jump: sound.skip(10)  sound.skip(-10)  sound.currentTime = 45  sound.progress = 0.5  (works on a playing sound without restarting it; set before play() to choose where it starts).',
-            'Works from file:// (plain <audio> elements; no Web Audio decoding is used).',
-            'See also: newSound, SoundObject, SoundVoice, livePlayer, setMasterVolume, setGroupVolume, muteAll.'] },
+            'Direction: boom.play({ pan: -0.5 }), or place sounds in the world: setSoundListener(px, py); growl.play({ x, y, range: 500 }). See help("proximity").',
+            'Works from file:// (plain <audio> elements; no Web Audio decoding is used). The one exception is panning audio files: help("proximity").',
+            'Made-up sounds with no file: new SoundObject("synth", { layers: [...] }). See help("synth").',
+            'See also: newSound, SoundObject, SoundVoice, synth, livePlayer, proximity, setMasterVolume, setGroupVolume, muteAll.'] },
+        proximity: { kind: 'guide', sig: 'proximity', sum: 'Direction (stereo pan) and sounds placed in the world.', body: [
+            'Pan a sound left or right:  boom.play({ pan: -0.6 })   voice.pan = 0.3   sound.pan = 1   (-1 left, 0 centre, 1 right; live).',
+            'Or place sounds in the world and let the library work out how they sound from where the listener is:',
+            '  setSoundListener(player.x, player.y);                            // whenever the listener moves',
+            '  const v = growl.play({ x: wolf.x, y: wolf.y, range: 500 });      // quieter with distance, from its direction',
+            '  v.moveTo(wolf.x, wolf.y);                                        // as the wolf moves',
+            'Doing your own volume? Ask for the numbers:  const h = soundProximity(x, y, { range: 500 });  voice.volume = h.volume;  voice.pan = h.pan;',
+            'Hearing settings (play options, voice.moveTo(x, y, hearing), soundProximity): range, near, curve(distance, range), width, maxPan. Defaults: MALEngine.spatial.',
+            'Left / right only: the listener faces up the screen, so a sound straight above or below it is centred. A sound right where the listener is is in both ears; the farther to the side, the more it leans (width), up to maxPan.',
+            'How: a sound is routed through Web Audio (a StereoPanner) the first time it pans. Centred it is exactly as loud as before, and panning never makes it louder.',
+            'Browser limit: a page opened from disk (file://) cannot pan audio FILES (the browser would mute them), so they play centred and a one-time console note says so. Sounds made in the page (blob: / data: URIs, embedAsset) pan anywhere, and everything pans over http (any local server). An app that does have file access can set MALEngine.fileAudioAccess = true.',
+            'canPanSound(sound) tells you whether a sound will pan here.',
+            'See also: setSoundListener, soundProximity, canPanSound, SoundVoice.moveTo, audio.'] },
+        synth: { kind: 'guide', sig: 'synth', sum: 'Sounds made in the page from waves and noise (no audio file).', params: SYNTH_OPTS, body: [
+            'Give "synth" instead of a file and describe the sound as layers that play together:',
+            '  const zap = new SoundObject("synth", {',
+            '    layers: [',
+            '      { wave: "square", freq: [900, 200], decay: 0.25, volume: 0.6, filter: { type: "lowpass", freq: 2000 } },',
+            '      { wave: "noise", decay: 0.05, volume: 0.3 }',
+            '    ],',
+            '    vary: 0.1,         // 4 versions, each up to 10% higher or lower: repeats don\'t sound the same',
+            '    volume: 0.5        // every newSound option works too (group, pool, loop, rate, pan, livePlayer ...)',
+            '  });',
+            '  zap.play();                          // a random version;  zap.play({ variant: 0 }) = exactly as written',
+            'newSound("synth", {...}) and loadAssets({ sounds: { zap: { src: "synth", layers: [...] } } }) work the same way.',
+            'It is rendered once, when made, into a WAV in memory, then plays like any file: volume, rate, loop, fades, pan and placed sounds (play({ x, y })) all work, and it pans even on file://.',
+            'A layer (each entry of `layers`):',
+            ...SYNTH_LAYER.map((p) => '  ' + p.n + '  (' + p.t + ', default ' + p.d + ')  ' + p.x),
+            'Change it live: edit zap.synth (or pass a new spec) and call zap.setSynth() - playing copies stop, the next play() uses the new sound.',
+            'Lower level: MALEngine.synth.render(spec, i) -> { samples, rate }, .wav(spec, i) -> Uint8Array, .url(spec, i) -> blob: URL, .problems(spec) -> messages, .variants(spec).',
+            'See also: newSound, SoundObject.setSynth, audio.'] },
         livePlayer: { kind: 'guide', sig: 'livePlayer', sum: 'Sounds that play as one live, never-stacking playback.', body: [
             'A normal sound can overlap itself: every play() starts another copy. A livePlayer sound cannot:',
             '  const hum = newSound("engine.wav", { livePlayer: true, loop: true });',
@@ -1437,6 +1937,7 @@
             'Browser limits that apply on file:// (not library bugs):',
             '  - getPixel() and toDataURL() return null (the canvas is "tainted"); a one-time console warning says so.',
             '  - p5 WEBGL cannot use image textures. Canvas 2D (the p5 default) is fine.',
+            '  - audio files cannot be panned, so they play centred (sounds made in the page still pan): help("proximity").',
             'No loose files at all: embedAsset("coin", "data:image/png;base64,...") then newImage("coin").',
             'runningFromDisk() tells you which case you are in.'] },
         libraries: { kind: 'guide', sig: 'libraries', sum: 'The window.libraries registry.', body: [
@@ -1455,8 +1956,8 @@
             params: [par('src', SRC_IMG, undefined, 'The sprite sheet.')].concat(IMAGE_OPTS.map((o) => Object.assign({}, o, { n: 'opts.' + o.n })), SPRITE_OPTS.map((o) => Object.assign({}, o, { n: 'opts.' + o.n }))),
             ret: 'SpriteObject', ex: 'const coin = newSprite("coin.png", { frameWidth: 32, frameHeight: 32,\n  animations: { spin: { from: 0, to: 3, fps: 8 } }, play: "spin" });\ncoin.draw();',
             see: ['SpriteObject', 'sprites'] },
-        newSound: { kind: 'function', group: 'Creating', sig: 'newSound(src, opts = {})', sum: 'Creates a SoundObject from an audio file. Loading starts at once.',
-            params: [par('src', 'string | string[]', undefined, 'Path / URL / data-URI / embedAsset name, or a list of fallbacks such as ["a.ogg", "a.mp3"] (the first playable format is used).')].concat(SOUND_OPTS.map((o) => Object.assign({}, o, { n: 'opts.' + o.n }))),
+        newSound: { kind: 'function', group: 'Creating', sig: 'newSound(src, opts = {})', sum: 'Creates a SoundObject from an audio file (loading starts at once), or makes one from waves and noise with src "synth".',
+            params: [par('src', 'string | string[]', undefined, 'Path / URL / data-URI / embedAsset name, or a list of fallbacks such as ["a.ogg", "a.mp3"] (the first playable format is used). "synth" = no file: the sound is made from opts.layers (see help("synth")).')].concat(SOUND_OPTS.map((o) => Object.assign({}, o, { n: 'opts.' + o.n }))),
             ret: 'SoundObject', ex: 'const boom = newSound("boom.wav", { volume: 0.8 });\nconst theme = newSound(["theme.ogg", "theme.mp3"], { loop: true, group: "music" });\nboom.play();',
             see: ['SoundObject', 'audio'] },
 
@@ -1506,6 +2007,15 @@
         pauseAllSounds: { kind: 'function', group: 'Audio', sig: 'pauseAllSounds()', sum: 'Pauses every playing sound where it is.', params: [], ret: 'MALEngine (chainable)', ex: 'pauseAllSounds();', see: ['resumeAllSounds'] },
         resumeAllSounds: { kind: 'function', group: 'Audio', sig: 'resumeAllSounds()', sum: 'Resumes sounds paused with pauseAllSounds() (or voice.pause()).', params: [], ret: 'MALEngine (chainable)', ex: 'resumeAllSounds();', see: ['pauseAllSounds'] },
         soundsUnlocked: { kind: 'function', group: 'Audio', sig: 'soundsUnlocked()', sum: 'True once the player has clicked, pressed a key or touched the page - browsers refuse to play sound before that.', params: [], ret: 'boolean', ex: 'if (!soundsUnlocked()) text("click to enable sound", 20, 20);', see: ['audio'] },
+        setSoundListener: { kind: 'function', group: 'Audio', sig: 'setSoundListener(x, y)', sum: 'Sets where placed sounds are heard from (the player, the camera...). Placed voices update at once.', params: [par('x', 'number', undefined, 'World position, horizontal.'), par('y', 'number', undefined, 'World position, vertical.')], ret: 'MALEngine (chainable)', ex: 'setSoundListener(player.x, player.y);', see: ['proximity', 'soundProximity'] },
+        getSoundListener: { kind: 'function', group: 'Audio', sig: 'getSoundListener()', sum: 'Where the listener is.', params: [], ret: '{ x, y }', ex: 'const ears = getSoundListener();', see: ['setSoundListener'] },
+        soundProximity: { kind: 'function', group: 'Audio', sig: 'soundProximity(x, y, hearing = {})', sum: 'How a sound at (x, y) is heard from the listener: its distance, volume and direction. Placed voices use it; call it yourself to drive your own volume.',
+            params: [par('x', 'number', undefined, 'Where the sound is, horizontal.'), par('y', 'number', undefined, 'Where the sound is, vertical.'),
+                par('hearing.range', 'number', 'MALEngine.spatial.range (800)', 'Distance from which it cannot be heard; 0 = heard everywhere at full volume.'), par('hearing.near', 'number', '0', 'Full volume up to this distance, then a straight fade to range.'),
+                par('hearing.curve', 'function(distance, range) -> 0..1', 'none', 'Your own fade inside the range (beyond it the volume is still 0).'), par('hearing.width', 'number', 'range / 4', 'How far to the side a sound must be for its full direction; nearer sounds lean less.'),
+                par('hearing.maxPan', 'number 0..1', '0.8', 'How far to one side a sound can go.'), par('hearing.listener', '{ x, y }', 'the listener', 'Measure from here instead.')],
+            ret: '{ distance, volume 0..1, pan -1..1 }', ex: 'const h = soundProximity(wolf.x, wolf.y, { range: 500 });\nvoice.volume = h.volume;  voice.pan = h.pan;', see: ['proximity', 'setSoundListener'] },
+        canPanSound: { kind: 'function', group: 'Audio', sig: 'canPanSound(sound)', sum: 'Whether a sound really pans on this page (if not, it plays centred). False for audio files on a page opened from disk (file://).', params: [par('sound', 'SoundObject | SoundVoice | string', undefined, 'A sound, one playback of it, or a path.')], ret: 'boolean', ex: 'if (!canPanSound(growl)) console.log("growl plays centred here");', see: ['proximity'] },
 
         // ============ help ============
         help: { kind: 'function', group: 'Help', sig: 'help(topic?)', sum: 'Prints documentation to the console. With no argument it prints the overview.', params: [par('topic', 'string | function | class | object', 'none', 'A name ("newImage"), a class member ("ImageObject.draw" or just "draw"), a guide ("audio"), a search word ("volume"), or the thing itself: help(newImage), help(myImage).')], ret: 'undefined (use helpText() to get the text instead)', ex: 'help();\nhelp("newSprite");\nhelp("SpriteObject.play");\nhelp(myImage);   // docs for the class of this object', see: ['helpText', 'libraries'] },
@@ -1516,13 +2026,17 @@
             props: [prp('VERSION', 'string', 'Library version.'), prp('libraryName', 'string', 'The key used in window.libraries: "MALEngine_graphics".'), prp('isFileProtocol', 'boolean', 'Same as runningFromDisk().'),
                 prp('basePath', 'string', 'The asset path prefix (set it with setAssetPath()).'), prp('embedded', 'object', 'name -> data-URI table filled by embedAsset().'), prp('showMissing', 'boolean', 'Missing-image marker on/off (showMissingImages()).'),
                 prp('muted', 'boolean', 'Global mute flag (muteAll()).'), prp('images / sprites / sounds', 'object', 'The registries (imageAssets / spriteAssets / soundAssets).'),
+                prp('listener', '{ x, y }', 'Where placed sounds are heard from (setSoundListener()).'), prp('spatial', 'object', 'Hearing defaults for placed sounds: { range: 800, near: 0, curve: null, width: null (= range / 4), maxPan: 0.8 }. Edit it to change them.'),
+                prp('fileAudioAccess', 'boolean', 'false. Set true only where a page opened from disk may route its audio files (an app with file access), so they pan too. See help("proximity").'),
                 prp('names', 'string[]', 'Names of every global the library offers.'), prp('globals', 'object', 'name -> value of every global, even ones that could not be put on window because the name was taken.'),
-                prp('Image / Sprite / Audio / Voice / Error', 'class', 'ImageObject / SpriteObject / SoundObject / SoundVoice / graphicsError.'), prp('help(topic) / helpText(topic)', 'function', 'The help system.')],
+                prp('Image / Sprite / Audio / Voice / Error', 'class', 'ImageObject / SpriteObject / SoundObject / SoundVoice / graphicsError.'),
+                prp('synth', 'object', 'Synthesized sound helpers: render(spec, i) -> { samples, rate }, wav(spec, i) -> Uint8Array, url(spec, i) -> blob: URL, free(urls), problems(spec) -> messages, variants(spec), WAVES, FILTERS. See help("synth").'), prp('help(topic) / helpText(topic)', 'function', 'The help system.')],
             body: ['Short names on the object, for anyone who prefers a namespace:',
                 '  image=newImage  sprite=newSprite  sound=newSound  load=loadAssets  ready=assetsReady  progress=assetProgress()  get=getAsset  remove=removeAsset',
                 '  setBasePath=setAssetPath  embed=embedAsset  setLogger=setAssetLogger  setContext=setDrawTarget  createCanvas=newCanvas  run=runApp',
                 '  attachP5=useP5  holdP5=holdP5Preload  setVolume(group,v)=setGroupVolume (accepts "master")  getVolume=getSoundVolume',
-                '  mute  unmute  toggleMute  stopAllSounds  pauseAllSounds  resumeAllSounds = the *All versions   audioUnlocked=soundsUnlocked()'],
+                '  mute  unmute  toggleMute  stopAllSounds  pauseAllSounds  resumeAllSounds = the *All versions   audioUnlocked=soundsUnlocked()',
+                '  setListener=setSoundListener  getListener=getSoundListener  proximity=soundProximity  canPan=canPanSound'],
             see: ['libraries'] },
 
         // ============ classes ============
@@ -1580,10 +2094,12 @@
         SoundObject: { kind: 'class', group: 'Classes', sig: 'SoundObject', sum: 'A sound with a pool of copies so it can overlap itself. Made by newSound().',
             params: SOUND_OPTS, ctor: 'new SoundObject(src, opts) - normally made with newSound(src, opts)',
             props: [prp('name', 'string | null', 'Registry name.'), prp('group', 'string', 'Volume group (assign any time - playing voices update instantly).'), prp('volume', 'number 0..1', 'Base volume. Assign any time: playing voices update instantly and keep playing.'), prp('loop', 'boolean', 'Looping. Assign any time: a playing voice follows it live (unless that voice was given its own loop).'), prp('rate', 'number', 'Playback speed. Assign any time: playing voices update instantly, no restart.'),
+                prp('pan', 'number -1..1', 'Stereo direction (-1 left, 0 centre, 1 right). Assign any time: playing voices follow it live (unless given their own pan, or placed in the world). See help("proximity").'),
                 prp('muted', 'boolean', 'This sound is muted (assign, or mute() / unmute()).'), prp('livePlayer', 'boolean', 'true = one never-stacking playback (see help("livePlayer")). Assign any time.'), prp('voice', 'SoundVoice | null', 'The current playback (playing or paused), or null. With livePlayer this is THE playback (read-only).'), prp('poolSize', 'number', 'Max overlapping copies.'), prp('onBusy', '"steal" | "ignore"', 'What to do when the pool is full.'), prp('sources', 'string[]', 'The paths given.'), prp('url', 'string', 'The path actually used (first playable format).'),
                 prp('loaded', 'boolean', 'true once the browser has loaded enough to play.'), prp('failed', 'boolean', 'true if loading failed.'), prp('unverified', 'boolean', 'true if the browser never confirmed loading (some phones wait for a tap) - it will still try to play.'),
                 prp('error', 'graphicsError | null', 'The load error, if any.'), prp('ready', 'Promise', 'Resolves (never rejects) when loading has finished.'), prp('element', 'HTMLAudioElement', 'The first underlying <audio> element.'),
-                prp('duration', 'number', 'Length in seconds (read-only).'), prp('currentTime', 'number', 'Position of the current playback in seconds. ASSIGN it to fast-forward / rewind: sound.currentTime = 30. With nothing playing it sets where the next play() starts.'), prp('progress', 'number 0..1', 'Position as a fraction of the length (assignable): sound.progress = 0.5 jumps to the middle.'), prp('isPlaying', 'boolean', 'Is any copy playing (read-only).'), prp('voices', 'SoundVoice[]', 'Currently playing or paused voices (read-only).')],
+                prp('duration', 'number', 'Length in seconds (read-only).'), prp('currentTime', 'number', 'Position of the current playback in seconds. ASSIGN it to fast-forward / rewind: sound.currentTime = 30. With nothing playing it sets where the next play() starts.'), prp('progress', 'number 0..1', 'Position as a fraction of the length (assignable): sound.progress = 0.5 jumps to the middle.'), prp('isPlaying', 'boolean', 'Is any copy playing (read-only).'), prp('voices', 'SoundVoice[]', 'Currently playing or paused voices (read-only).'),
+                prp('synth', 'object | null', 'A synth sound\'s spec (null for a file). Change it, then call setSynth() to hear the change. See help("synth").'), prp('variants', 'number', 'How many versions it has (a synth\'s `variants`; 1 for a file). Each play() picks one at random (read-only).')],
             methods: {
                 play: mth('play(opts = {})', 'Starts one playback and returns it. If sound is blocked by the browser, looping sounds and queue:true wait for the first click / key / touch. On a livePlayer sound that is already playing (or paused) nothing new starts: the existing playback keeps going, opts.volume / rate / loop / onend are applied to it live, a paused one resumes, and the same SoundVoice is returned (opts.restart:true rewinds it).', PLAY_OPTS, 'SoundVoice | null (null if the sound failed to load, or onBusy is "ignore" and the pool is full)', 'const v = boom.play({ volume: 0.6, rate: 1.2 });'),
                 stop: mth('stop()', 'Stops every playing copy and rewinds.', [], 'this (chainable)', 'theme.stop();'),
@@ -1593,18 +2109,22 @@
                 skip: mth('skip(seconds)', 'Fast-forwards (positive) or rewinds (negative) by an amount from the current position. Playback carries on.', [par('seconds', 'number', undefined, 'How far to move. Negative = rewind.')], 'this (chainable)', 'if (keyIsDown(RIGHT_ARROW)) song.skip(5);   // +5s\nif (keyIsDown(LEFT_ARROW))  song.skip(-5);  // -5s'),
                 setVolume: mth('setVolume(v)', 'Sets the base volume; playing voices update immediately (same as assigning sound.volume).', [par('v', 'number 0..1', undefined, 'New volume.')], 'this (chainable)', 'theme.setVolume(0.3);'),
                 setRate: mth('setRate(r)', 'Sets the playback speed; playing voices update immediately without restarting (same as assigning sound.rate).', [par('r', 'number', undefined, '1 = normal, 2 = double speed.')], 'this (chainable)', 'engine.setRate(1 + speed / 100);'),
+                setPan: mth('setPan(p)', 'Sets the stereo direction; playing voices follow it live (same as assigning sound.pan).', [par('p', 'number -1..1', undefined, '-1 = left, 0 = centre, 1 = right.')], 'this (chainable)', 'engine.setPan(-0.4);'),
                 setLoop: mth('setLoop(b)', 'Turns looping on or off live. A playing voice carries on and repeats (or stops repeating) at its next end.', [par('b', 'boolean', undefined, 'true = repeat.')], 'this (chainable)', 'theme.setLoop(false);'),
-                adjust: mth('adjust(settings)', 'Changes several settings at once, live, without restarting anything.', [par('settings.volume', 'number 0..1', 'unchanged', 'Base volume.'), par('settings.rate', 'number', 'unchanged', 'Playback speed.'), par('settings.loop', 'boolean', 'unchanged', 'Looping.'), par('settings.muted', 'boolean', 'unchanged', 'Mute this sound.'), par('settings.group', 'string', 'unchanged', 'Volume group.'), par('settings.livePlayer', 'boolean', 'unchanged', 'Turn livePlayer mode on or off.')], 'this (chainable)', 'hum.adjust({ volume: 0.3, rate: 1.2 });'),
+                adjust: mth('adjust(settings)', 'Changes several settings at once, live, without restarting anything.', [par('settings.volume', 'number 0..1', 'unchanged', 'Base volume.'), par('settings.rate', 'number', 'unchanged', 'Playback speed.'), par('settings.pan', 'number -1..1', 'unchanged', 'Stereo direction.'), par('settings.loop', 'boolean', 'unchanged', 'Looping.'), par('settings.muted', 'boolean', 'unchanged', 'Mute this sound.'), par('settings.group', 'string', 'unchanged', 'Volume group.'), par('settings.livePlayer', 'boolean', 'unchanged', 'Turn livePlayer mode on or off.')], 'this (chainable)', 'hum.adjust({ volume: 0.3, rate: 1.2 });'),
                 mute: mth('mute()', 'Mutes this sound only.', [], 'this (chainable)', 'boom.mute();'),
                 unmute: mth('unmute()', 'Reverses mute().', [], 'this (chainable)', 'boom.unmute();'),
                 fadeTo: mth('fadeTo(v, seconds, stopAtEnd = false)', 'Gradually changes the base volume (all copies).', [par('v', 'number 0..1', undefined, 'Target volume.'), par('seconds', 'number', undefined, 'How long the fade takes.'), par('stopAtEnd', 'boolean', 'false', 'true = stop the sound when the fade finishes (fade-out).')], 'this (chainable)', 'theme.fadeTo(0, 2, true);   // fade out over 2s, then stop'),
-                clone: mth('clone(overrides = {})', 'Makes a new SoundObject from the same file with the same settings.', [par('overrides', 'object', '{}', 'Any newSound option.')], 'SoundObject', 'const quiet = boom.clone({ volume: 0.2 });'),
+                clone: mth('clone(overrides = {})', 'Makes a new SoundObject from the same file (or synth) with the same settings.', [par('overrides', 'object', '{}', 'Any newSound option.')], 'SoundObject', 'const quiet = boom.clone({ volume: 0.2 });'),
+                setSynth: mth('setSynth(spec?)', 'Synth sounds only: renders the sound again, from a new spec or (with none) from sound.synth after you changed it. Playing copies stop; the next play() uses the new sound. A spec with problems is refused with a warning and the old sound stays.', [par('spec', 'object', 'sound.synth', 'A new synth spec: { layers, vary, variants, length, seed }.')], 'this (chainable)', 'zap.synth.layers[0].freq = [1200, 300];\nzap.setSynth().play();'),
                 dispose: mth('dispose()', 'Stops the sound and releases its audio elements. The object cannot be played afterwards.', [], 'undefined', 'theme.dispose();')
             }, see: ['newSound', 'SoundVoice', 'audio'] },
 
         SoundVoice: { kind: 'class', group: 'Classes', sig: 'SoundVoice', sum: 'One playback of a SoundObject, returned by sound.play(). Lets you stop, pause, seek or fade just that playback.',
             ctor: 'Made by SoundObject.play() - not created directly.',
             props: [prp('owner', 'SoundObject', 'The sound this playback belongs to.'), prp('element', 'HTMLAudioElement', 'The <audio> element playing it.'), prp('volume', 'number 0..1', 'Volume of this playback. Assign any time - updates instantly, playback continues.'), prp('loop', 'boolean', 'Repeats forever. Follows the sound\'s loop until you set it on the voice; assign any time.'), prp('rate', 'number', 'Playback speed. Follows the sound\'s rate until you set it on the voice; assign any time.'),
+                prp('pan', 'number -1..1', 'Stereo direction of this playback. Follows the sound\'s pan until you set it on the voice; assign any time. A placed voice gets it from its direction instead.'),
+                prp('placed', 'boolean', 'Placed in the world (play({ x, y }) or moveTo): its volume and direction follow from the listener (read-only).'), prp('x / y', 'number | null', 'Where a placed voice is (read-only: move it with moveTo).'),
                 prp('onend', 'function | null', 'Called as (voice) at the natural end.'), prp('state', '"playing" | "paused" | "ended"', 'Current state.'), prp('isPlaying', 'boolean', 'state is "playing" (read-only).'), prp('currentTime', 'number', 'Position in seconds. Assign it to fast-forward / rewind: voice.currentTime = 12.5.'), prp('progress', 'number 0..1', 'Position as a fraction of the length (assignable).'), prp('duration', 'number', 'Length in seconds (read-only).')],
             methods: {
                 pause: mth('pause()', 'Pauses this playback.', [], 'this', 'v.pause();'),
@@ -1615,7 +2135,9 @@
                 setVolume: mth('setVolume(v)', 'Sets this playback\'s volume live (no restart).', [par('v', 'number 0..1', undefined, 'New volume.')], 'this', 'v.setVolume(0.5);'),
                 setRate: mth('setRate(r)', 'Sets this playback\'s speed live (no restart).', [par('r', 'number', undefined, '1 = normal.')], 'this', 'v.setRate(0.8);'),
                 setLoop: mth('setLoop(b)', 'Turns looping of this playback on or off live.', [par('b', 'boolean', undefined, 'true = repeat.')], 'this', 'v.setLoop(true);'),
-                adjust: mth('adjust(settings)', 'Changes several settings of this playback at once, live. The playback keeps going from where it is.', [par('settings.volume', 'number 0..1', 'unchanged', 'Volume of this playback.'), par('settings.rate', 'number', 'unchanged', 'Playback speed.'), par('settings.loop', 'boolean', 'unchanged', 'Looping.'), par('settings.onend', 'function(voice)', 'unchanged', 'Replace the natural-end callback (null removes it).')], 'this', 'v.adjust({ volume: 0.4, rate: 1.1 });'),
+                setPan: mth('setPan(p)', 'Sets this playback\'s stereo direction live.', [par('p', 'number -1..1', undefined, '-1 = left, 0 = centre, 1 = right.')], 'this', 'v.setPan(0.5);'),
+                moveTo: mth('moveTo(x, y, hearing)', 'Places this playback in the world at (x, y), or moves it there: its volume and direction then follow from where the listener is (setSoundListener), live. Call it as the thing making the sound moves. moveTo(null) takes it out of the world again.', [par('x', 'number | null', undefined, 'World position, horizontal (null = not placed any more).'), par('y', 'number', undefined, 'World position, vertical.'), par('hearing', 'object', 'unchanged', 'range, near, curve, width, maxPan - see soundProximity().')], 'this', 'v.moveTo(wolf.x, wolf.y);'),
+                adjust: mth('adjust(settings)', 'Changes several settings of this playback at once, live. The playback keeps going from where it is.', [par('settings.volume', 'number 0..1', 'unchanged', 'Volume of this playback.'), par('settings.rate', 'number', 'unchanged', 'Playback speed.'), par('settings.loop', 'boolean', 'unchanged', 'Looping.'), par('settings.pan', 'number -1..1', 'unchanged', 'Stereo direction.'), par('settings.x / settings.y', 'number', 'unchanged', 'Place / move it in the world (with any hearing settings).'), par('settings.onend', 'function(voice)', 'unchanged', 'Replace the natural-end callback (null removes it).')], 'this', 'v.adjust({ volume: 0.4, rate: 1.1 });'),
                 fadeTo: mth('fadeTo(v, seconds, stopAtEnd = false)', 'Gradually changes this playback\'s volume.', [par('v', 'number 0..1', undefined, 'Target volume.'), par('seconds', 'number', undefined, 'Duration.'), par('stopAtEnd', 'boolean', 'false', 'true = stop when the fade finishes.')], 'this', 'v.fadeTo(0, 1, true);')
             }, see: ['SoundObject', 'audio'] },
 
@@ -1625,7 +2147,7 @@
 
     // ---- help lookup ----
     const GROUP_ORDER = ['Classes', 'Creating', 'Loading', 'Drawing', 'p5.js', 'Audio', 'Help'];
-    const GUIDES = ['getting-started', 'loading', 'drawing', 'sprites', 'audio', 'livePlayer', 'p5', 'standalone', 'file', 'libraries'];
+    const GUIDES = ['getting-started', 'loading', 'drawing', 'sprites', 'audio', 'livePlayer', 'proximity', 'p5', 'standalone', 'file', 'libraries'];
     let helpIndex = null;
 
     function buildHelpIndex() {
@@ -1815,6 +2337,12 @@
         pauseAllSounds:  bind(MAL.pauseAllSounds),
         resumeAllSounds: bind(MAL.resumeAllSounds),
         soundsUnlocked:  () => MAL.audioUnlocked,
+
+        // ---- direction and proximity ----
+        setSoundListener: bind(MAL.setListener),    // setSoundListener(x, y): where placed sounds are heard from
+        getSoundListener: bind(MAL.getListener),    // -> { x, y }
+        soundProximity:   bind(MAL.proximity),      // soundProximity(x, y, hearing) -> { distance, volume, pan }
+        canPanSound:      bind(MAL.canPan),         // canPanSound(sound) -> does it really pan on this page?
 
         // ---- help ----
         help                                    // help('newImage'), help('ImageObject.draw'), help() = overview

@@ -64,6 +64,14 @@ Script load order matters: `libs/p5.js` → `libs/MAL_Graphics_Engine.js` → `m
 
 A survival and crafting game in a hex world: gather, build, farm, cook, fight, level up skills. Languages: English, Japanese (日本語) and Dutch (Nederlands).
 
+## 1.1.0 "It comes to Life"
+
+- **Sounds.** Footsteps, fights, creatures, blocks, the weather and the menus can be heard, from where they happen (`THEAYA_SOUNDS`, see `wot_audio_commands.txt`).
+- **Admin console** for accounts with the admin role: press Enter during a game and type commands in the same language as the sound triggers, such as `weather.set[rain]`, `weather[rain].end`, `player.inventory.append[iron_pickaxe, 1]`, `zombie.spawn[3]@mouse` or `time.set[noon]`. Tab completes, ↑ ↓ bring back earlier lines, and `help` lists every command. The full guide is `wot_console_commands.txt`.
+- **Gamerules** (`WOT_GAMERULES`): how fast time flows (`time.speed[2]`), whether weather and lightning come, monster spawning, creature limits for all creatures or one type (`zombie.max[30]`), hunger, thirst and damage, the death penalty, crop growth, xp and drops. Each world keeps its own rules in its save.
+- **Game numbers** (`WOT_GAME_NUMBERS`): each world counts kills (per creature type), deaths, blocks mined and placed, crafting, farming, fishing, cells walked, damage and play time. They are saved with the world, and the console can read and change them.
+- **Old saves keep working.** 1.0.x saves load in 1.1.0 with the default gamerules and their numbers starting at zero, and 0.5.x saves still load too.
+
 ## 1.0.0 "Uploaded To the Clouds"
 
 - **Cloud saves.** Sign in on the home page and the game auto-saves to your account, so you can carry on from any device. Saving and loading `.malengine` files still works as before.
@@ -73,7 +81,7 @@ A survival and crafting game in a hex world: gather, build, farm, cook, fight, l
 
 ## 0.5.x
 
-- **Saved games**: pause menu > Save Game downloads a sealed `.malengine` file; load from the start menu, the pause menu, or by dropping a file on the page. Saves are stamped with the game version and upgraded across patches.
+- **Saved games**: pause menu > Game Data > Download Data downloads a sealed `.malengine` file; load from the start menu, the pause menu, or by dropping a file on the page. Saves are stamped with the game version and upgraded across patches.
 - **Difficulty**: easy / normal / hard / brutal, chosen on New Game or in Settings. It changes drop and loot luck, storms, food poisoning, creature AI and hostile structures.
 - **Controls**: every action can be rebound, with a page each for keyboard and controller. A controller moves an on-screen cursor and navigates menus; **Settings > Input device** picks auto, keyboard or controller.
 - **Mouse cursors** that change with what is under the pointer.

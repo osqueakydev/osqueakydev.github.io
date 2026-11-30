@@ -1,0 +1,304 @@
+World of Theaya: admin console commands
+The admin console, its command language, every command, the gamerules (WOT_GAMERULES) and the game numbers
+(WOT_GAME_NUMBERS). The code is world_of_theaya_console.js.
+
+===================================================================================================================
+ The admin console
+===================================================================================================================
+
+Who gets it    An account with the 'admin' role (MALOnline: sign in on the home page; the game reads the role once
+               the account has loaded, a moment after the page opens). Nobody else can open it, and its key isn't in
+               their Controls panel. For testing without an account: _devSecrets.adminConsole = true
+               (world_of_theaya.js, or typed into the browser's console).
+When           During a game (also the tutorial), not on the start menu or while paused (pausing closes it). It sits
+               at the top of the screen, between the stats and the clock, over the running game: the world doesn't
+               stop while it's open.
+Keys           Enter             open it / run the line. Enter on an empty line closes it.
+               Esc               close it
+               Tab               complete the word at the cursor (several matches: as far as they agree, and the
+                                 list under the line)
+               Up / Down         the lines run before (kept between visits)
+               Page Up / Down    scroll what it said (the mouse wheel over it too)
+               Enter is the `console` action: pause menu > Settings > Controls shows it to admins, under the
+               hotbar keys, and it can be rebound there. While the line has the focus, the game's keys are off.
+               Click the world and you play again with the console still open; Enter takes you back to the line.
+What it shows  The cell under the mouse (top right: handy for cell[x, y] and player.teleport[x, y]), what every
+               line said, and under the line how the command being typed is written and what it does.
+
+===================================================================================================================
+ The command language
+===================================================================================================================
+
+A command line is written in the language of the sound triggers (wot_audio_commands.txt, "Sound triggers"):
+
+  subject.step.step       a chain, read left to right: player.inventory.clear, weather.set[rain]
+  #name                   a group instead of one thing: #hostile, #animal, #creature
+  step[a, b]              the values a step takes: player.give[berries, 10], time.set[noon]
+                          (numbers can be negative and have decimals: player.teleport[-1, 4]; "quoted text")
+  step[!a]   step![a, b]  a value that must NOT match / none of them: zombie[!genius].kill
+  A & B                   A, then B, but only when A worked (or held)
+  A | B                   A; when it didn't work (or didn't hold), B
+  !A                      not A
+  A > 2                   compare with a number: >  <  >=  <=  ==  !=
+  A@B                     A, where B says: zombie.spawn[3]@mouse, #hostile.kill@range[10]
+  ( ... )                 grouping
+Spaces are ignored. Binding, tightest first: '.' and [ ], comparisons, '@', '!', '&', '|'.
+
+What a chain does depends on how it ends:
+  x                 shows it (a value, a list, a summary): player.health, weather, numbers.kills
+  x[v]              sets it (a value or a gamerule): player.health[50], time.speed[2]
+  x.set[v]          the same
+  x.add[n]          adds to a number: player.health.add[10], numbers.kills.total.add[1]
+  x.reset           back to its default (gamerules, creature limits, game numbers)
+  x.verb[args]      does something: player.heal, weather.set[storm, 0.5], zombie.kill
+Every command says what it did, and it either works or not: a value works when it isn't false or 0, a count when
+it isn't 0, a list when something is in it, a verb when it did what it says, a condition when it holds. That's
+what & and | go by:
+  weather[rain] & weather.end                     ends the weather only when it rains (the same as weather[rain].end)
+  !weather[rain] & weather.set[rain]              makes it rain unless it already does
+  player.health < 30 & player.heal                heals only below 30 health
+  player.teleport[home] | player.teleport[spawn]  to your heart stone, or to camp when there's none
+  zombie.count > 5 & zombie.kill@range[12]
+A command that can't do what it was asked says why (in red) and the rest of the line stops (inside A | B it only
+warns, and B is tried).
+
+Places (@)
+  @mouse                the cell under the mouse (for creatures: the one nearest the mouse)
+  @player   @me         where you stand (what most commands use anyway)
+  @spawn                the camp you started at
+  @home                 next to your heart stone (when one is your home)
+  @cell[x, y]           that cell
+  @range[n]             everything within n cells of the place (the player, unless another @ names one):
+                        #hostile.kill@range[10], cell.block[stone]@range[2], block[#wood].remove@mouse@range[3]
+  @zombie   @#hostile   the nearest creature of that kind: player.teleport@goblin
+  @location[camp]       the nearest standing camp: player.teleport@location[goblin_camp]
+
+Mistakes
+  A line that can't be read says at which character, and points at it with a ^ (time.speed = 2 -> "values go in
+  brackets: time.speed[2]"). A step that doesn't exist lists the ones that do.
+
+===================================================================================================================
+ Commands
+===================================================================================================================
+
+In the console, help lists them; help[player], help[zombie], help[player.inventory], help[gamerules],
+help[numbers] or help[time.speed] show one in full.
+
+---- player ------------------------------------------------------------------------------------------------------
+  player                          health, hunger, thirst, level and cell
+  player.health[n]                health (0 .. max health)
+  player.maxHealth[n]             max health (1 .. 100000)
+  player.hunger[n]   player.thirst[n]    0 .. 100
+  player.saturation[n]            0 .. 20 (used up before hunger)
+  player.level[n]                 the level (max health goes along, XP.healthPerLevel a level; no skill picks)
+  player.xp[n]                    the xp into the level;  player.xp.add[n] gives exactly n xp, with every level-up
+                                  it brings and their skill picks
+  player.levelup[n]               n level-ups, with their skill picks
+  player.heal                     full health, hunger, thirst and saturation, and no poison
+  player.kill                     die (and wake up at home or at camp, as usual)
+  player.cure                     the poison goes;  player.poison[dps, seconds]: poisoned
+  player.teleport[x, y]           go to a cell (or the nearest free land cell around it)
+  player.teleport[spawn | home | mouse]   player.teleport@<place>
+  player.give[item, count]        items, stacked as if picked up (a count over a stack size makes more stacks)
+  player.repair                   every tool, weapon and piece of armor back to full durability
+  player.inventory                every stack in the backpack and the hotbar, by slot
+  player.inventory.append[item, count?, slot?, overflow?]
+                                  SurvivalInventory.append(item, slot, overflow) with `count` of the item (default
+                                  1). No slot (or 0): it joins matching stacks, then the first free slot, backpack
+                                  first (a count over a stack size makes several stacks). A slot (1..47; the hotbar
+                                  is 41..47): one stack goes there (joining a matching stack in it first), and
+                                  `overflow` says what happens to a different item already in that slot:
+                                    trash   (the default) it's taken out: the engine keeps it in inv.trashed
+                                    push    it's taken out into inv.push
+                                    pop     it goes back into the backpack
+  player.inventory.remove[item, count?]    takes count away (default: all of them); the item can be a #tag
+  player.inventory.count[item]    how many you carry (an item or a #tag): player.inventory.count[#food] > 10
+  player.inventory.clear          empties the backpack and the hotbar
+  player.hand                     the item in your hand (and its durability)
+  player.hand.count[n]  player.hand.repair  player.hand.remove
+  player.armor                    what you wear;  player.armor.set[cloth] puts on a whole set (cloth, silk, or a
+                                  metal: tin, copper...), player.armor.clear takes it all off
+  player.skill[id]                a skill's or upgrade's level;  .set[n], .max, .reset (what a level gives comes and
+                                  goes with it: vitality's max health)
+  player.skills                   all of them;  player.skills.max, player.skills.reset
+  Gamerules under player: player.immortal, player.speed, player.mining (see Gamerules)
+
+---- creatures ---------------------------------------------------------------------------------------------------
+The subject is one type (zombie, orc, goblin, bear, deer, rabbit, cow, boar, chicken, bird) or a group: #hostile,
+#passive, #neutral, #animal (passive and neutral ones), #creature / #entity (every creature; the player is never
+one of them: use player.*). A filter narrows it down by type, behaviour, AI level (dumb, smart, genius), role
+(chief, archer, warrior) or dark: #creature[bear, boar], zombie[genius], goblin[!archer].
+  zombie   zombie.count           how many there are (and how many creatures in all)
+  zombie.list                     each one: id, cell, health, AI, role, distance
+  zombie.kill                     they die (no drops, no xp, and they don't count as kills)
+  zombie.remove                   they vanish
+  zombie.heal                     back to full health
+  zombie.spawn[n]                 n new ones around you (2+ cells away) or around the @ place; one type only.
+                                  goblin[archer].spawn[2] and zombie[genius].spawn pick their role / AI
+  zombie.max[n]                   its own limit, a gamerule (entity.caps, see Gamerules);  zombie.max.reset
+  #hostile.max[n]                 a limit for the whole group;  #creature.max[n] is entity.max
+Without @ they act on every one in the world; @range[n] keeps to n cells around you (or the @ place), and @mouse to
+the one at the mouse.
+
+---- weather -----------------------------------------------------------------------------------------------------
+  weather                         the weather now, how long it lasts, and what comes next
+  weather[rain]                   does it rain? (true / false; the same names as the sound trigger weather[...]:
+                                  rain, storm, hail, drought, clear, snow, shade, lightning)
+  weather.set[type, days?]        start a weather for `days` (default 0.2 of a day): weather.set[storm, 0.5];
+                                  weather.set[clear] ends it. Hail turns to rain where it's too warm (as always).
+  weather.end   weather.clear     end it;  weather[rain].end: only when it's rain
+  weather.strike                  a lightning strike near you
+  weather.list                    every weather
+  Gamerules: weather.cycle, weather.lightning
+
+---- time --------------------------------------------------------------------------------------------------------
+  time                            the time, the day, the date, the season and how fast time flows
+  time.set[h]   time[h]           that hour, 0..24, today (it can go back)
+  time.set[dawn | noon | dusk | midnight]    the next one (always forward)
+  time.add[hours]                 moves the clock (negative: back)
+  time.day[n]                     day n, at the same hour
+  time.hour[h]                    the hour
+  Gamerules: time.speed, time.cycle
+
+---- cell (the cell under the mouse) -----------------------------------------------------------------------------
+  cell   cell[x, y]               what's there: block, ground, biome, temperature, water, foundation, creature
+  cell.block[id | none]           puts a block there (none: takes it away);  cell.block shows it
+  cell.ground[id]                 changes its ground (grass, water...)
+  cell.clear                      takes its block away
+  @range[n] works on every cell within n of it (10 at most): cell.block[stone_wall]@range[2]. It's never done where
+  you stand or to your boat.
+
+---- block[...] (blocks around you) ------------------------------------------------------------------------------
+  block[oak_tree].count           how many within 12 cells (or @range[n])
+  block[#stone].remove@range[4]   takes them away (6 cells around you when there's no @range)
+  block.count                     every block around you. The filter takes block ids and the # types of the sound
+                                  triggers: #wood #stone #soil #crop #torch #workbench #glass #chest
+
+---- location[...] (camps) ---------------------------------------------------------------------------------------
+  location   location[goblin_camp]          every camp: where, standing or abandoned, its creatures, how far
+  location.count                            how many are standing
+  location[goblin_camp].teleport            to the nearest standing one
+
+---- game --------------------------------------------------------------------------------------------------------
+  game                            version, seed, day, difficulty
+  game.save                       auto save now (this browser, and the game's online slot when it uses one)
+  game.difficulty[easy | normal | hard | brutal]
+  game.version   game.seed
+
+---- the rest ----------------------------------------------------------------------------------------------------
+  gamerules   numbers             see below
+  help   help[name]               the commands
+  clear                           empties the console
+
+===================================================================================================================
+ Gamerules (WOT_GAMERULES)
+===================================================================================================================
+
+The rules the world plays by. Each one is a value at its path, and the path is its command:
+  time.speed                 shows it;  time.speed[2] or time.speed.set[2] sets it;  time.speed.reset: the default
+  gamerules                  every rule (a changed one shows its default too);  gamerules.reset: all of them back
+  survival   world   ...     the rules of one group;  survival.reset puts that group back
+  gamerules.time.speed[2]    the same as time.speed[2] (the long form works for every rule)
+Switches take true / false (on / off, yes / no, 1 / 0 too). Every world starts with the defaults written in
+WOT_GAMERULES, and its save keeps its own: a world goes on with the rules it was given.
+
+  rule               default   range        what it does
+  time.speed         1         0 - 100      how fast game time flows (the day, the weather, crops, machines...):
+                                            2 = twice as fast, 0 = it stands still
+  time.cycle         true                   false: the clock stops (the hour stays, the weather and crops wait)
+  weather.cycle      true                   false: no weather comes on its own (weather.set still works)
+  weather.lightning  true                   false: storms don't strike
+  entity.spawning    true                   monsters come on their own: zombies (at night, in caves), orcs, and
+                                            goblins coming back to their camps
+  entity.animals     true                   animals are topped up as they're hunted
+  entity.max         250       0 - 1000     creatures at once, every kind together: nothing spawns on its own past it
+  entity.caps        (none)                 limits of one type or group, set with <creature>.max[n] (below)
+  survival.hunger    1         0 - 20       how fast hunger drains (0 = never)
+  survival.thirst    1         0 - 20       how fast thirst drains (0 = never)
+  survival.regen     1         0 - 100      natural health regeneration (0 = none)
+  survival.damage    1         0 - 100      damage you take from creatures and lightning (0 = none)
+  player.immortal    false                  true: you can't die (health stops at 1)
+  player.speed       1         0.1 - 5      walking speed
+  player.mining      1         0.1 - 100    how fast timed work goes: mining, chopping, digging, tilling, foundations
+  death.penalty      true                   false: dying costs no xp and no skill levels
+  world.growth       1         0 - 100      how fast crops and wild plants grow
+  world.regrowth     true                   false: nothing natural grows back
+  world.xp           1         0 - 100      experience gained (0 = none)
+  world.drops        1         0 - 20       how many items blocks and creatures drop (1.5 = half as many again, the
+                                            half rounded by chance)
+The multipliers come on top of the difficulty's (DIFFICULTY) and the skills'.
+
+Creature limits (entity.caps)
+  zombie.max[30]       zombies spawn until there are 30, in place of their usual limits (10 at night and 5 in caves,
+                       times the difficulty)
+  deer.max[20]         animals are topped up to 20 instead of their usual number;  deer.max[0]: no more deer come
+  orc.max[n]   goblin.max[n]    (goblins: their camps keep their own numbers; this only stops more coming)
+  #hostile.max[12]     at most 12 hostile creatures at once (#passive, #neutral and #animal work the same way)
+  #creature.max[100]   the same as entity.max[100]
+  zombie.max           shows it ("no limit of its own" when there's none);  zombie.max.reset takes it away
+Only creatures that come on their own keep to the limits: zombie.spawn[n] always spawns them, and loading a save
+keeps every creature it had.
+
+===================================================================================================================
+ Game numbers (WOT_GAME_NUMBERS)
+===================================================================================================================
+
+What has happened in the world, counted. Every save keeps them (an older save starts them at 0).
+  numbers                    all of them
+  numbers.kills              one group
+  numbers.kills.zombie       one count;  numbers.kills.zombie[10] sets it, .add[1] adds to it, .reset clears it
+  numbers.reset              everything back to 0;  numbers.kills.reset: one group
+
+  group     count          goes up when
+  time      played         a game runs (not while paused), in seconds
+            days           a new day comes while you play
+  player    deaths         you die
+            levelups       you level up (one per level)
+            walked         you step into the next cell
+            damageTaken    you get hurt (after armor)
+            damageDealt    you hurt a creature (what the hit took off it, after its armor)
+  kills     total          you kill a creature (kills from the console don't count)
+            <creature>     the same, per type: kills.zombie, kills.bear (there from the first one)
+  blocks    mined          a block you were breaking breaks
+            placed         you place a block
+  items     crafted        you craft something (every item made)
+            eaten          you eat something (not a drink)
+            used           you eat, drink or use something on yourself (bandages)
+            dropped        you throw an item away
+  farming   tilled  planted  watered  harvested
+  fishing   casts          you cast the line
+            caught         a fish comes in;  junk: junk comes in
+  world     weathers       a weather comes (on its own or from weather.set)
+            lightning      lightning strikes
+  console   commands       a line runs in the admin console
+
+===================================================================================================================
+ For developers
+===================================================================================================================
+
+world_of_theaya_console.js loads after world_of_theaya_sounds.js and before world_of_theaya.js. Nothing in it touches
+the game while the page loads.
+
+  A new gamerule   a value in WOT_GAMERULES (its default), a GAMERULE_LIMITS entry for a number, its text
+                   THEAYA_TEXT 'console.rule.<path>' (english, japanese, dutch), and a read where it applies in the
+                   game: GameRules.num('<path>') for a number, GameRules.on('<path>', fallback) for a switch. It's
+                   saved, shown, set and completed by the console without anything more.
+  A new count      a key in WOT_GAME_NUMBERS, and GameNumbers.add('<group>.<key>', n) where it happens, or a case in
+                   GameNumbers.moment for a moment the game already reports (TheayaAudio.emit: the console file
+                   wraps emit, so every moment reaches GameNumbers, sounds on or off). A group in GameNumbers.OPEN
+                   takes new keys as they come (kills.<creature>).
+  A new command    a step in CONSOLE_COMMANDS: _cval(get, set, type) for a value, _cverb([[name, type, default]],
+                   run) for an action, _cgroup(steps, show) for a group, or { kind:'pick', of, show, steps }.
+                   Argument types are CONSOLE_ARGS: each checks a value and gives Tab its options. A command says
+                   what happened with ctx.say(T(key, vars), CC.ok), returns something truthy when it worked, and
+                   stops the line with _cfail(key, vars) when it can't. Its help text is THEAYA_TEXT
+                   'console.cmd.<subject>.<step>' (creature commands: 'console.cmd.creature.<step>'), and every
+                   message is a 'console.*' text in all three languages.
+  Running a line   ConsoleRun.run('weather.set[rain]') -> { lines: [{ text, color }], clear } (works from the
+                   browser's console too; AdminConsole shows the lines).
+  The trees        readConsoleCommand(src) returns the sound triggers' trees (wot_audio_commands.txt); a "quoted
+                   text" filter item is { value, str: true }. A line it can't read throws consoleCommandError
+                   { code, vars, pos } (THEAYA_TEXT 'console.read.<code>' says what's wrong).
+  Saves            GameRules.capture() / load(saved) and GameNumbers.capture() / load(saved), called by
+                   SaveGame.capture() / apply() (data.gamerules, data.numbers; SAVE_PATCHES['1.1.0'] gives older
+                   saves empty ones).
