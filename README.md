@@ -64,6 +64,16 @@ Script load order matters: `libs/p5.js` → `libs/MAL_Graphics_Engine.js` → `m
 
 A survival and crafting game in a hex world: gather, build, farm, cook, fight, level up skills. Languages: English, Japanese (日本語) and Dutch (Nederlands).
 
+## 1.1.5 "It comes to Life"
+
+- **Two online save slots.** Pause menu > Game Data now has Save to Client, Online Save Slots, Download Data and Load Save. Pick Slot 1 or Slot 2 and the game keeps that slot up to date as it auto-saves. It asks before replacing another save, and stops using a slot that was changed on another device. The same two slots are used on the website and on copies run from your computer.
+- **Saves in this browser** are kept apart for the website and for local copies, and an older version of the game no longer writes over a newer save. The game auto-saves at every in-game midnight and when you leave.
+- **Save lists show where each save came from** (website or local copy) and its game version. A save from a newer version can't be loaded, and its Load button says why.
+- **Sounds come from their direction**: left or right of the player, as well as quieter with distance. Some sounds, such as the player being hurt, are now made by the game itself instead of played from a file.
+- **Audio settings**: Settings > Audio has a volume slider for each kind of sound.
+- **Footsteps** follow how far a creature walks, one cell at a time.
+- **Old saves keep working.** 1.1.0, 1.0.x and 0.5.x saves load in 1.1.5.
+
 ## 1.1.0 "It comes to Life"
 
 - **Sounds.** Footsteps, fights, creatures, blocks, the weather and the menus can be heard, from where they happen (`THEAYA_SOUNDS`, see `wot_audio_commands.txt`).
