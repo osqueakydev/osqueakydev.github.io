@@ -3134,6 +3134,60 @@ const UnitTests = (function () {
         });
     }
 
+    // ---- zeawend.js: the Zeawend script (only on pages that load it) ----
+    function testZeawend() {
+        if (typeof Zeawend === 'undefined') return;
+        const W = Zeawend;
+        suite("Zeawend: spelling", () => {
+            test("digraphs are one glyph each", () => W.parse('zeawend').map(t => t.id).join(',') === 'z,ea,w,e,n,d');
+            test("'|' keeps two letters apart and isn't drawn", () => W.parse('t|h').map(t => t.id).join(',') === 't,h');
+            test("aliases: ee = ea, oa / ō = ō, ó = o", () => W.read('zeewend oa ō ó', 'latin') === 'zeawend ō ō o');
+            test("upper case reads as lower case", () => W.read('ZEAWEND', 'latin') === 'zeawend');
+            test("other characters pass through", () => W.read('ka, 12!', 'latin') === 'ka, 12!');
+            test("every letter has a glyph and its spelling parses back to it",
+                () => W.LETTERS.every(L => W.GLYPHS[L.id] && W.parse(L.latin)[0].id === L.id));
+        });
+        suite("Zeawend: reading", () => {
+            test("zeawend in katakana is ジウェンド", () => W.read('zeawend', 'japanese') === 'ジウェンド');
+            test("zeawend in IPA", () => W.read('zeawend', 'ipa') === 'ziːwɛnd');
+            test("english / dutch respellings", () => W.read('zeawend', 'english') === 'zeewend' && W.read('zeawend', 'dutch') === 'ziewend');
+            test("language codes work", () => W.read('ka', 'ja') === 'カ' && W.read('ka', 'nl') === 'ke');
+            test("combinations: jz, ts", () => W.read('jzu tsoo', 'ipa') === 'ʒʌ tsuː' && W.read('tsoo', 'japanese') === 'ツ');
+            test("pause and held sound", () => W.read("ka'ta:", 'japanese') === 'カッター');
+            test("ō is long in katakana", () => W.read('bōt', 'japanese') === 'ボート');
+            test("o (bOt) reads as the ア column", () => W.read('o ko', 'japanese') === 'ア カ');
+        });
+        suite("Zeawend: drawing", () => {
+            test("width grows with the text and the size", () => W.measure('ka', 20) > W.measure('k', 20) && W.measure('ka', 40) > W.measure('ka', 20));
+            test("two pieces side by side are as wide as the whole (colorText)", () => Math.abs(W.measure('zea', 20) + W.measure('wend', 20) - W.measure('zeawend', 20)) < 0.01);
+            test("inline: pieces, plain and unmark", () => {
+                const s = 'Got ' + W.inline('zeawend') + ' x3';
+                const p = W.pieces(s);
+                return p.length === 3 && p[1].zeawend && p[1].text === 'zeawend' && W.unmark(s) === 'Got zeawend x3'
+                    && W.plain(s, 'japanese') === 'Got ジウェンド x3' && W.hasInline(s) && !W.hasInline('Got');
+            });
+            test("inline cut by wrapping still knows its part", () => W.pieces(W.inline('ka la').slice(0, 3)).every(q => q.zeawend)
+                && W.pieces(W.inline('ka la').slice(4))[0].zeawend);
+            test("isFont knows the name in any case or quoted", () => W.isFont('Zeawend') && W.isFont('"zeawend"') && !W.isFont('Arial'));
+            test("draw puts ink on the canvas", () => {
+                const cv = document.createElement('canvas'); cv.width = 120; cv.height = 40;
+                const ctx = cv.getContext('2d');
+                ctx.fillStyle = '#000';
+                W.draw(ctx, 'zeawend', 2, 34, { size: 30 });
+                const d = ctx.getImageData(0, 0, 120, 40).data;
+                for (let i = 3; i < d.length; i += 4) if (d[i] > 0) return true;
+                return false;
+            });
+            test("p5's textWidth uses the glyphs after textFont('zeawend')", () => {
+                if (typeof textWidth !== 'function' || typeof textFont !== 'function') return true;
+                push(); textFont('zeawend'); textSize(20);
+                const w = textWidth('zeawend');
+                pop();
+                return Math.abs(w - W.measure('zeawend', 20)) < 0.01;
+            });
+        });
+    }
+
     function testBackground() {
         suite("World: background settings", () => {
             const sandbox = (fn) => {
@@ -3219,6 +3273,7 @@ const UnitTests = (function () {
         testEncryption();
         testOnline();
         testAvatars();
+        testZeawend();
 
         // Aggregate into a grouped structure.
         const suites = {};

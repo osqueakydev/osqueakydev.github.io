@@ -1,3 +1,44 @@
+/* =====================================================================
+ * =====================================================================
+ *                 WORLD OF THEAYA - overhead survival demo
+ * =====================================================================
+ * Sections, in the order the page runs them (while the file loads, each one only uses what comes before it):
+ *   1. World setup and settings          setup(), the languages, the player's settings and difficulty, dev switches,
+ *                                        and the world: seed, map size, scene id, clock and weather settings, its state
+ *   2. Classes                           item components and items, Recipe, the inventory and slot boxes, MinHeap
+ *   3. Helper functions                  text and names, ids and looks, items and slots, the map's cells, random numbers
+ *   4. Game constants                    survival, farming, stations, stack sizes, caves, ore hearts, regrowth, the
+ *                                        material / nature / food tables, how creatures fight
+ *   5. Item / game element definitions   the spec format (__customDefine), the registries, defineElement, and every
+ *                                        element written by hand: items, food, tools, crops, stations, skills, creatures
+ *   6. Item / game element generation    the element families made from the tables (woods, natural blocks, metals,
+ *                                        meats, fish, armor), the recipes, drops and loot, world generation, regrowth
+ *   7. Game logic                        the player, actions, stations and machines, time and weather, creatures and
+ *                                        combat, and gameTick
+ *   8. Client / auto game saving         the game version and save files, LAUNCH (how the page was opened), SaveGame,
+ *                                        the online account and save slots, the client (this browser's) auto save
+ *   9. Game UI                           input and controls, drawing (the world, the HUD, menus), the start menu and
+ *                                        the tutorial, the profile menu
+ *  10. Scene data and start-up           the scene and its layers, then the start-up: the world is generated, the
+ *                                        player made, the first creatures spawned, the menu / tutorial / a loaded save
+ * ===================================================================== */
+
+
+
+/* ---------------------------------------------------------------------
+ * 1. World setup and settings
+ *   setup() is p5's: it runs once the page has loaded (the World, languages, binds, accounts). Then the languages,
+ *   the player's settings (Settings, saved in localStorage), the difficulty and the dev switches, and the world: its
+ *   seed, map size, scene id, the clock and weather settings, and its state (areaZones, Theaya).
+ *   Gamerules and game numbers live in world_of_theaya_console.js (loaded before this file, see wot_console_commands.txt):
+ *   WOT_GAMERULES holds a world's rules at their command paths and GameRules reads them where a rule applies
+ *   (GameRules.num(path) / GameRules.on(path, fallback): Clock.speed, Weather.tick, tickSurvival, damagePlayer...);
+ *   WOT_GAME_NUMBERS counts what happened, through GameNumbers (it hears every TheayaAudio.emit; damage, cells walked
+ *   and play time are added where they happen). Both are saved with the world (SaveGame).
+ * --------------------------------------------------------------------- */
+
+
+/* ----- The page ----- */
 var world;
 function setup(){
     world = new World(20);
@@ -6,259 +47,27 @@ function setup(){
     // clicking off the game (or switching tabs) opens the pause menu, so it stays paused when you come back
     world.onFocusLost = world.onHidden = pauseOnLeave;
     world.camera.link(player);   // the World of Theaya game is set up further down this file
-    // Languages: every on-screen text is in THEAYA_TEXT (world_of_theaya_text.js), see section 0
+    // Languages: every on-screen text is in THEAYA_TEXT (world_of_theaya_text.js), see "Text and languages" in section 3
     world.setSupportedLanguages(LANGUAGES.map(l => l.id));
     world.addDialog(THEAYA_TEXT);
     if(Settings.data.language) world.setLanguage(Settings.data.language);   // the player's choice (Settings), else the browser's language
     // Controls: every action's default bind goes through the engine (world.defineBinds), then the player's
-    // saved changes go on top. See THEAYA_BINDS / Binds (section 11, "Controls").
+    // saved changes go on top. See THEAYA_BINDS / Binds (section 9, "Controls").
     Binds.install(world);
-    // Accounts (MALOnline, onlineConfig.js): cloud auto saves while signed in on the home page. See TheayaOnline (12c).
+    // Accounts (MALOnline, onlineConfig.js): cloud auto saves while signed in on the home page. See TheayaOnline (section 8).
     TheayaOnline.connect(world);
 }
 
-/* ---------------------------------------------------------------------
- * 0. Text + language
- *   All on-screen text lives in world_of_theaya_text.js:
- *     THEAYA_TEXT   key -> { english, japanese, dutch }   ({name} placeholders get filled in)
- *     THEAYA_NAMES  element / biome / weather id -> { english?, japanese, dutch }
- *     THEAYA_WORDS  word -> japanese, for names built from ids ('iron_pickaxe' -> 鉄のツルハシ)
- *     THEAYA_WORDS_NL  word -> Dutch (adj / noun / thing), for names built from ids ('iron_pickaxe' -> IJzeren houweel)
- *   T(key, vars)  the text in the current language (World language system: world.getText)
- *   nameOf(id)    the display name of an item, block, creature, skill, biome, weather...
- *   The language is chosen in Settings (pause menu > Settings) and saved in localStorage.
- *   To add a language: add it to LANGUAGES and give every THEAYA_TEXT entry that key.
- * --------------------------------------------------------------------- */
+
+/* ----- Languages, settings, difficulty and dev switches ----- */
+
+/** The languages the game has, in the order the language picker lists them. Their texts are in world_of_theaya_text.js
+ *  (see "Text and languages" in section 3). */
 const LANGUAGES = [
     { id:'english',  label:'English' },
     { id:'japanese', label:'日本語' },
     { id:'dutch',    label:'Nederlands' },
 ];
-/** The current language id ('english' | 'japanese'). */
-function currentLanguage(){
-    if(World.active) return World.active.language;
-    const saved = Settings.data.language;
-    return LANGUAGES.some(l => l.id === saved) ? saved : 'english';
-}
-const _missingText = new Set();
-/** On-screen text by key, in the current language: T('inv.full'), T('farm.planted', { crop, n }). */
-function T(key, vars){
-    const w = World.active;
-    if(w && w.dialog && w.dialog[key]) return w.getText(key, vars);
-    const e = THEAYA_TEXT[key];
-    if(e == null){
-        if(!_missingText.has(key)){ _missingText.add(key); console.warn(`T: no text for '${key}' (add it to world_of_theaya_text.js)`); }
-        return World._fillText(String(key), vars);
-    }
-    return World._fillText(String(e[currentLanguage()] ?? e.english ?? ''), vars);
-}
-/** English names that aren't just the prettified id ('hydration' -> 'Well Hydrated'), filled in by the element definitions. */
-const ENGLISH_NAMES = {};
-/** Japanese words for the parts of generated ids; see nameOf. */
-function _jaWord(w){ const v = THEAYA_WORDS[w]; return v == null ? prettify(w) : v; }
-/**
- * Dutch name of an id: THEAYA_NAMES[id].dutch, else built from THEAYA_WORDS_NL like the English one is built
- * from the id: '<material>_<thing>' -> 'IJzeren houweel', 'raw_<metal>' -> 'Ruw ijzer', '<metal>_ore' -> 'IJzererts',
- * 'wild_<crop>' -> 'Wilde tarwe', '<crop>_seeds' -> 'Tarwezaden'. Anything it can't build keeps its English name.
- */
-function _dutchName(id, fixed){
-    const cap = s => s.startsWith('ij') ? 'IJ' + s.slice(2) : s.charAt(0).toUpperCase() + s.slice(1);   // IJzer, not Ijzer
-    if(fixed && fixed.dutch) return fixed.dutch;
-    const W = typeof THEAYA_WORDS_NL === 'undefined' ? null : THEAYA_WORDS_NL;
-    const english = () => (fixed && fixed.english) || ENGLISH_NAMES[id] || prettify(id);
-    if(!W) return english();
-    const noun = k => W.noun[k] ?? W.thing[k] ?? null;
-    if(W.noun[id] || W.thing[id]) return cap(W.noun[id] || W.thing[id]);   // a bare material / crop / thing: 'onion', 'planks'
-    const parts = id.split('_');
-    if(parts[0] === 'raw' && W.noun[parts.slice(1).join('_')] && materialList[parts.slice(1).join('_')]) return `Ruw ${W.noun[parts.slice(1).join('_')]}`;
-    for(let k = parts.length - 1; k >= 1; k--){
-        const head = parts.slice(0, k).join('_'), tail = parts.slice(k).join('_');
-        if(tail === 'seeds' && W.noun[head]) return cap(`${W.noun[head]}zaden`);
-        if(tail === 'ore' && W.noun[head]) return cap(`${W.noun[head]}erts`);
-        if(tail === 'ore_heart' && W.noun[head]) return cap(`${W.noun[head]}-ertskern`);
-        if(W.adj[head] == null) continue;
-        const t = THEAYA_NAMES[tail] && THEAYA_NAMES[tail].dutch ? THEAYA_NAMES[tail].dutch.toLowerCase() : noun(tail);
-        if(t) return cap(`${W.adj[head]} ${t}`);
-    }
-    return english();
-}
-/**
- * Display name of any id (item, block, creature, skill, biome, weather, season, month...).
- * English: its defined name, else the prettified id. Japanese: THEAYA_NAMES, else built from
- * THEAYA_WORDS: '<material>_<thing>' -> '<material>の<thing>', 'raw_<metal>' -> '<metal>の原石',
- * '<metal>_ore' -> '<metal>鉱石', 'wild_<crop>' -> '野生の<crop>', '<crop>_seeds' -> '<crop>の種'.
- */
-function nameOf(id){
-    if(id == null) return '';
-    id = String(id);
-    const fixed = THEAYA_NAMES[id];
-    if(currentLanguage() === 'english') return (fixed && fixed.english) || ENGLISH_NAMES[id] || prettify(id);
-    if(currentLanguage() === 'dutch') return _dutchName(id, fixed);
-    if(fixed && fixed.japanese) return fixed.japanese;
-    if(THEAYA_WORDS[id] != null) return THEAYA_WORDS[id];   // a whole word, even with an underscore ('sugar_cane')
-    const parts = id.split('_');
-    if(parts.length === 1) return _jaWord(id);
-    if(parts[0] === 'raw' && THEAYA_WORDS[parts.slice(1).join('_')] && materialList[parts.slice(1).join('_')]) return `${_jaWord(parts.slice(1).join('_'))}の原石`;
-    // the longest known first part (materials like galvanized_steel are two words)
-    for(let k = parts.length - 1; k >= 1; k--){
-        const head = parts.slice(0, k).join('_'), tail = parts.slice(k).join('_');
-        if(THEAYA_WORDS[head] == null) continue;
-        if(tail === 'ore') return `${_jaWord(head)}鉱石`;
-        if(tail === 'ore_heart') return `${_jaWord(head)}の鉱脈核`;
-        return `${_jaWord(head)}の${THEAYA_NAMES[tail] && THEAYA_NAMES[tail].japanese || (THEAYA_WORDS[tail] != null ? THEAYA_WORDS[tail] : parts.slice(k).map(_jaWord).join(''))}`;
-    }
-    return parts.map(_jaWord).join('');
-}
-/**
- * A station's text (verb, idle, hint, blurb, listTitle): THEAYA_TEXT 'station.<station>.<field>' when the
- * game has one, else `own` (a spec's own text, for added stations), else the generic key.
- */
-function stationText(station, field, own, genericKey, vars){
-    const k = `station.${station}.${field}`;
-    if(THEAYA_TEXT[k]) return T(k, vars);
-    if(own != null) return World._fillText(String(own), vars);
-    return genericKey ? T(genericKey, vars) : '';
-}
-/** Turns a definition's `name` into a getter that follows the language (custom English names are kept in ENGLISH_NAMES). */
-function translatedName(obj, id){
-    const en = obj.name;
-    if(en && en !== prettify(id) && !ENGLISH_NAMES[id]) ENGLISH_NAMES[id] = en;
-    Object.defineProperty(obj, 'name', { get: () => nameOf(id), set(v){ ENGLISH_NAMES[id] = v; }, enumerable: true, configurable: true });
-    return obj;
-}
-
-/**
- * Searching names (the crafting menus' search bar): NameSearch.matcher(query) -> (id) => true/false.
- * The name or the id contains the query as text, in every language. In Japanese the readings are
- * compared too: the name and the query are both turned into romaji (Hepburn), so 斧, おの, オノ and
- * "ono" all find 鉄の斧. Kanji are read with THEAYA_READINGS (world_of_theaya_text.js); typed romaji
- * is turned into kana the way an IME does it first ("nn" = ん, "kk" = っ, "-" = ー), so si / shi,
- * tu / tsu, zi / ji... all work, and kanji typed in the query are read too (鉄のおの). A second,
- * looser comparison ignores long vowels and doubled letters ("butsu" finds ブーツ, "ninniku" ニンニク).
- */
-const NameSearch = (() => {
-    const VOWEL = { a:1, i:1, u:1, e:1, o:1 }, CONSONANT = /[bcdfghjklmpqrstvwxyz]/, MAX_FORMS = 16;
-    // kana -> romaji (Hepburn)
-    const ROMAJI = {};
-    for(const p of ('あa いi うu えe おo かka きki くku けke こko さsa しshi すsu せse そso たta ちchi つtsu てte とto '
-        + 'なna にni ぬnu ねne のno はha ひhi ふfu へhe ほho まma みmi むmu めme もmo やya ゆyu よyo らra りri るru れre ろro '
-        + 'わwa ゐi ゑe をwo んn がga ぎgi ぐgu げge ごgo ざza じji ずzu ぜze ぞzo だda ぢji づzu でde どdo '
-        + 'ばba びbi ぶbu べbe ぼbo ぱpa ぴpi ぷpu ぺpe ぽpo ゔvu ぁa ぃi ぅu ぇe ぉo ゃya ゅyu ょyo ゎwa ゕka ゖke').split(' '))
-        ROMAJI[p[0]] = p.slice(1);
-    // two kana read together that don't follow the き + ゃ = kya rule
-    const PAIRS = { 'ふぁ':'fa', 'ふぃ':'fi', 'ふぇ':'fe', 'ふぉ':'fo', 'うぃ':'wi', 'うぇ':'we', 'しぇ':'she', 'ちぇ':'che', 'じぇ':'je',
-        'てぃ':'thi', 'でぃ':'dhi', 'でゅ':'dhu', 'ゔぁ':'va', 'ゔぃ':'vi', 'ゔぇ':'ve', 'ゔぉ':'vo', 'つぁ':'tsa' };
-
-    /** Katakana -> hiragana; also full-width letters and half-width kana -> normal ones, and lower case. */
-    function hiragana(s){
-        return String(s).normalize('NFKC').toLowerCase().replace(/[ァ-ヶ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60));
-    }
-    /** Hiragana -> romaji. Anything else (letters, kanji) is kept as it is. */
-    function toRomaji(s){
-        let out = '', sokuon = false;
-        const put = r => { if(sokuon && CONSONANT.test(r[0])) out += r[0]; sokuon = false; out += r; };   // っ doubles the next consonant
-        for(let i = 0; i < s.length; i++){
-            const c = s[i], small = s[i + 1] || '';
-            if(c === 'っ'){ sokuon = true; continue; }
-            if(c === 'ー'){ const v = out[out.length - 1]; if(VOWEL[v]) out += v; continue; }   // long vowel: say it twice
-            if(PAIRS[c + small]){ put(PAIRS[c + small]); i++; continue; }
-            const r = ROMAJI[c];
-            if(r == null){ put(c); continue; }
-            if(r.length > 1 && r.endsWith('i') && small && 'ゃゅょ'.includes(small)){   // きゃ kya, しゃ sha, じゃ ja
-                const base = r.slice(0, -1), v = ROMAJI[small][1];
-                put(/(sh|ch|j)$/.test(base) ? base + v : base + 'y' + v); i++; continue;
-            }
-            put(r);
-        }
-        return out;
-    }
-    // romaji -> kana, with the other common spellings an IME accepts
-    const KANA = {};
-    for(const [k, r] of Object.entries(ROMAJI)) if(!'ゐゑぢづんぁぃぅぇぉゃゅょゎゕゖ'.includes(k) && KANA[r] == null) KANA[r] = k;
-    for(const b of 'きしちにひみりぎじびぴぢ') for(const s of 'ゃゅょ') KANA[toRomaji(b + s)] = b + s;
-    for(const [k, r] of Object.entries(PAIRS)) KANA[r] = k;
-    'ぁぃぅぇぉ'.split('').forEach((k, i) => { KANA['x' + 'aiueo'[i]] = KANA['l' + 'aiueo'[i]] = k; });
-    Object.assign(KANA, { si:'し', ti:'ち', tu:'つ', hu:'ふ', zi:'じ', di:'ぢ', du:'づ', ca:'か', cu:'く', co:'こ',
-        sya:'しゃ', syu:'しゅ', syo:'しょ', sye:'しぇ', tya:'ちゃ', tyu:'ちゅ', tyo:'ちょ', tye:'ちぇ', cya:'ちゃ', cyu:'ちゅ', cyo:'ちょ',
-        zya:'じゃ', zyu:'じゅ', zyo:'じょ', zye:'じぇ', jya:'じゃ', jyu:'じゅ', jyo:'じょ', dya:'ぢゃ', dyu:'ぢゅ', dyo:'ぢょ',
-        xtu:'っ', ltu:'っ', xtsu:'っ', ltsu:'っ', xya:'ゃ', lya:'ゃ', xyu:'ゅ', lyu:'ゅ', xyo:'ょ', lyo:'ょ', xwa:'ゎ', lwa:'ゎ', '-':'ー' });
-    /** Typed romaji -> hiragana, like an IME. An unfinished syllable at the end ("on" -> おn) stays as letters. */
-    function romajiToKana(s){
-        let out = '';
-        for(let i = 0; i < s.length;){
-            const c = s[i], n = s[i + 1];
-            if(c === 'n' && n !== undefined && !VOWEL[n] && n !== 'y'){ out += 'ん'; i += (n === 'n' || n === "'") ? 2 : 1; continue; }
-            if(CONSONANT.test(c) && (n === c || (c === 't' && n === 'c' && s[i + 2] === 'h'))){ out += 'っ'; i++; continue; }
-            let len = 4;
-            for(; len >= 1; len--){ const part = s.slice(i, i + len); if(part.length === len && KANA[part] != null) break; }
-            if(len >= 1){ out += KANA[s.slice(i, i + len)]; i += len; }
-            else { out += c; i++; }
-        }
-        return out;
-    }
-    // THEAYA_READINGS with its keys through hiragana(), so メッキ and めっき are the same word
-    let index = null, longest = 1;
-    function readingIndex(){
-        if(index) return index;
-        index = new Map();
-        for(const [word, r] of Object.entries(typeof THEAYA_READINGS === 'undefined' ? {} : THEAYA_READINGS)){
-            const k = hiragana(word);
-            index.set(k, (Array.isArray(r) ? r : [r]).map(hiragana));
-            longest = Math.max(longest, k.length);
-        }
-        return index;
-    }
-    /** The ways to read `text` (already through hiragana()): at each spot the longest THEAYA_READINGS word that fits. */
-    function readings(text){
-        const idx = readingIndex();
-        let forms = [''];
-        for(let i = 0; i < text.length;){
-            let len = Math.min(longest, text.length - i);
-            while(len >= 1 && !idx.has(text.substr(i, len))) len--;
-            const alts = len >= 1 ? idx.get(text.substr(i, len)) : [text[i]], next = [];
-            for(const f of forms) for(const a of alts) if(next.length < MAX_FORMS) next.push(f + a);
-            forms = next; i += Math.max(1, len);
-        }
-        return forms;
-    }
-    /** The looser form: no long vowels (ou, ei, doubled vowels) and no doubled consonants. */
-    function loose(r){
-        const single = s => s.replace(/([a-z])\1+/g, '$1');
-        return single(single(r.replace(/tch/g, 'ch')).replace(/ou/g, 'o').replace(/ei/g, 'e'));
-    }
-    const cache = new Map(), warned = new Set();
-    /** An id's name and its readings in romaji, cached until the name changes (a new language). */
-    function keysOf(id){
-        const name = nameOf(id);
-        let e = cache.get(id);
-        if(e && e.name === name) return e;
-        const forms = readings(hiragana(name));
-        const unread = forms[0].match(/[㐀-鿿豈-﫿々]+/g);
-        if(unread && !warned.has(name)){
-            warned.add(name);
-            console.warn(`NameSearch: no reading for ${unread.join(', ')} in '${name}' (add it to THEAYA_READINGS in world_of_theaya_text.js)`);
-        }
-        const romaji = forms.map(f => toRomaji(f).replace(/\s+/g, ''));
-        e = { name, romaji, loose: romaji.map(loose) };
-        cache.set(id, e);
-        return e;
-    }
-    /** (id) => does it match `query`? An empty query matches everything. */
-    function matcher(query){
-        const raw = String(query == null ? '' : query).trim().toLowerCase();
-        if(!raw) return () => true;
-        const asText = id => nameOf(id).toLowerCase().includes(raw) || String(id).replace(/_/g, ' ').toLowerCase().includes(raw);
-        if(currentLanguage() !== 'japanese') return asText;
-        const forms = readings(romajiToKana(hiragana(raw).replace(/\s+/g, ''))).map(toRomaji);
-        const looseForms = forms.map(loose).filter(Boolean);
-        return id => {
-            if(asText(id)) return true;
-            const k = keysOf(id);
-            return forms.some(q => k.romaji.some(r => r.includes(q))) || looseForms.some(q => k.loose.some(r => r.includes(q)));
-        };
-    }
-    return { matcher, keysOf, hiragana, toRomaji, romajiToKana, readings };
-})();
 
 /** Player settings (pause menu > Settings), kept between visits (the page reloads for a new game). */
 const Settings = {
@@ -352,98 +161,97 @@ const Difficulty = {
     },
 };
 
-
-
-
 /*
-    tempature things:
-    temp measure unit: cc
-    20 = normal
-    >=10 = cold (snow and ice)
-    <=30 = hot (drought weather increase, thirst decay increase, ect...)
-
-    Weather things:
-    rain 
-    storm
-    drought
-
-
-
-
-*/
-// Rates are "per minute of weather" for the whole map (see the Weather
-// section further down). Anything left out falls back to 0 / off.
-const _weatherControl = {
-    rain:{
-        /*
-            can create puddles, mud [hail: very low chance] 
-            can refill water cells 
-        */
-        name:'Rain',
-        temprature:-2,       //added to the temperature while it lasts
-        precipitation:true,  //rain falls (snow instead when it's freezing)
-        puddles:4,           //new puddles per minute
-        maxPuddles:45,
-        mud:6,               //grass cells turned to mud per minute (near water / puddles)
-        refill:8,            //water units given back to water cells per minute (and dried cells come back)
-        farmWater:20,        //water added to every farmland per minute
-        ferns:0.6,           //ferns that sprout per minute
-        clay:0.5,            //dirt next to water that turns into clay per minute
-        snow:10,             //cells that get snow per minute when it's freezing
-        hailChance:0.03,     //chance that a cold rain is a hail rain
-        intensity:0.6,       //how heavy it looks (0..1)
-        shade:true,          //the clouds hide the sun: creatures of the dark (zombies) don't burn and can come out of their caves
-    },
-    storm:{
-        /*
-            can create same things as rain but everything is less rare/more common
-            refills water cells [hail: common]
-            lightning strike (is sand is struck, result is glass) : very rare
-        */
-        name:'Storm',
-        temprature:-4,
-        precipitation:true,
-        puddles:9,
-        maxPuddles:80,
-        mud:12,
-        refill:18,
-        farmWater:40,
-        ferns:1.2,
-        clay:1.2,
-        snow:22,
-        hailChance:0.6,
-        lightning:0.5,       //strikes per minute (near the player)
-        lightningDamage:3,   //health lost when it hits the player's cell
-        intensity:1,
-        darkness:0.25,       //extra darkness while it storms
-        shade:true,
-    },
-    hail:{
-        /*
-            exclusive to winter season / cold biomes 
-        */
-        name:'Hail',
-        temprature:-5,
-        maxTemprature:10,    //hail only happens at or below this temperature (otherwise it's rain)
-        precipitation:true,
-        cropDamage:0.6,      //chance per minute that a growing crop gets knocked back
-        setback:0.25,        //in game days of growth a hit crop loses
-        intensity:0.8,
-    },
-    drought:{
-        /*
-            makes water cell's water count decrease over time, can destroy water cells 
-            makes thirst decrease faster 
-        */
-        name:'Drought',
-        temprature:5,
-        evaporate:10,        //water units taken from water cells per minute
-        dryUp:0.35,          //chance an empty shoreline water cell dries into land
-        thirst:1.5,          //thirst drains this many times faster
-        farmDrain:2,         //farmland loses water this many times faster
-        puddleDrain:4,       //puddles dry this many times faster
-    }
+ * Dev switches for testing, all off for players. Turn one on here, or from the browser console while playing
+ * (_devSecrets.audioTest = true). Keys for them are fixed keyboard keys read by DevTools.tick() every game tick;
+ * they aren't in the Controls panel, and they do nothing while typing in a text field.
+ *   immortal      the player doesn't die at 0 health
+ *   audioTest     Y plays the player's hurt sound (THEAYA_SOUNDS entity/player/hurt.synth) through
+ *                 TheayaAudio.preview, so a change to its synth in the console is heard on the next press
+ *   adminConsole  the admin console (Enter, world_of_theaya_console.js) opens for everyone, signed in or not;
+ *                 otherwise only an account with the 'admin' role (MALOnline) gets it
+ *   zeawend       the Zeawend tester (ZeawendTester, section 9): a panel that opens on the game's first tick, U
+ *                 shows / hides it. Type Latin spelling and see it drawn in the 'zeawend' font (male/zeawend.js)
+ *                 with its readings (Latin, IPA, English, Japanese, Dutch); click a glyph in its table to add it
+ */
+const _devSecrets = {
+    immortal:false,
+    audioTest:true,
+    adminConsole:false,
+    zeawend:false,
 };
+
+
+/* ----- The world: seed, size, clock and weather, and its state ----- */
+
+/** The game's scene id (the scene is made in section 10). */
+const SCENE_ID        = 'theaya';
+/*
+ * =====================================================================
+ *  How WORLD_SEED works
+ * =====================================================================
+ *  WORLD_SEED is the one number the whole map is built from. The same seed
+ *  always gives the same world (terrain, biomes, caves, ores, trees...), and
+ *  a different seed gives a completely different one. generateWorld(seed) in
+ *  section 6 uses it in two ways:
+ *
+ *  1) NOISE MAPS (smooth, "hilly" values over the map)
+ *     hash2(x, y, seed) turns a cell + seed into a fixed pseudo-random value
+ *     0..1. valueNoise() blends those values smoothly between grid points,
+ *     and fbm() stacks a few layers of it (big shapes + finer detail).
+ *     Each map gets its own copy of the seed, offset by a constant so the
+ *     maps don't look alike:
+ *       elevation  seed        land vs ocean (pulled down toward the map
+ *                              edges, pushed up around the spawn: an island)
+ *       moisture   seed + 911  desert (dry) / plains / forest (wet)
+ *       caves      seed + 577  where cave areas form (away from spawn)
+ *       tunnels    seed + 33   open tunnels inside caves, and the sand
+ *                              patches in the desert
+ *       ore        seed + 71   which cave walls hold ore
+ *       dunes      seed + 404  ridges of sand dunes in the desert
+ *       ore type   seed + 5    which ore a vein is (higher tiers further out)
+ *     The cut-off values are percentiles (quantile()), so every seed keeps
+ *     the same proportions: about 24% ocean, 28% of the land desert, 38%
+ *     forest, and so on. The seed changes where things are, not how much.
+ *
+ *  2) A SEEDED RANDOM SEQUENCE
+ *     makeRng(seed) is a small generator that returns the same list of
+ *     "random" numbers every time for the same seed. generateWorld() draws
+ *     from it, cell by cell in order, to decide the details: which resource
+ *     sits in a cell (each biome's `resources` chances), the cave wall mix,
+ *     clay on shorelines, wild crops, the starter trees / bushes / ferns /
+ *     stone near camp, extra ore placement, and ore heart tie-breaks.
+ *
+ *  Things to know:
+ *   - Only the map at load time comes from the seed. Creatures, weather,
+ *     drops, crop yields, regrowth and spawns use Math.random(), so they
+ *     differ every time you play, even on the same seed.
+ *   - The spawn is always the middle of the map; the seed shapes the land
+ *     around it.
+ *   - Because the random sequence is used in order, changing generation
+ *     data (a biome's `resources` chances, the `crops` table, MAP_COLS /
+ *     MAP_ROWS, new blocks...) can change the world even with the same seed.
+ *   - Use a whole number. It is read as a 32-bit integer (`seed | 0`), so
+ *     decimals are dropped and text would become 0.
+ *   - Seeds 33 / 71 / 404 / 577 / 911 apart share one noise map in a
+ *     different role (e.g. seed 100's tunnels = seed 133's elevation).
+ *     Harmless, just not fully independent.
+ *   - The small cosmetic details (grass tufts, pebbles, ripple positions)
+ *     use their own fixed hash values, not the seed.
+ * ===================================================================== */
+const WORLD_SEED      = 5201314;      // the menu's backdrop world, and the tutorial world
+const MAP_COLS        = 84;
+const MAP_ROWS        = 72;
+const HEX_W           = 40;        // pointy-top hex cell width  (px)
+const HEX_H           = 46;        // pointy-top hex cell height (px)
+
+const GlobalMap = {
+    cols:50,
+    rows:45,
+    width:40,
+    height:46,
+};
+
 //time control in game
 const _worldTimeCycle = {
     sunTime:10*60, //seconds
@@ -506,386 +314,155 @@ const _worldTimeCycle = {
     speed:1,
 };
 
+/*
+    temperature things:
+    temp measure unit: cc
+    20 = normal
+    >=10 = cold (snow and ice)
+    <=30 = hot (drought weather increase, thirst decay increase, ect...)
 
+    Weather things:
+    rain
+    storm
+    drought
 
-
-
-//advenced game element definition
-const __customDefine = {
-    name:'',//<display name of element>
-    id:'',//<back end element ID>
-    type:'',//<type of game element> [item, block, food/consumable, terrian, crop, creature, workbench, container]
-    //for elements that can be placed in inventory
-    stack:100,
-    //any item/block or resource that can be in the inventory
-    tags:[], //craft/workbench tags
-    texture:'', //can be an array
-    //for elements that are blocks or terrian (terrian is a block that can spawn naturally)
-        tier:1, //tier tool needed to break, tier of -1 is unbreakable
-        tool:'axe', //type of tool needed
-        //drop:'self', //self -> drops itself as an item
-        //drop: <item id> -> drops that item
-        //list of items to drop given item id and chance to drop
-        drop: [
-            
-            {
-                id:'', //item id
-                chance:0.5, //drop chance
-                linked:true, //links this chance to another with the linked property, cant drop multiple items at once
-                priority:1, //in the chance that both chances are true at the same time, choose the one with higher priority
-                /*
-                    Example:
-                    what the current gravel drop model would look like in this system:
-                    drop:[
-                        {
-                            id:'self',
-                            chance:1,
-                            linked:true,
-                            priority:0,
-                        },
-                        {
-                            id:'flint',
-                            chance:0.5,
-                            amount:[1,2], 
-                            linked:true,
-                            priority:1,
-                        }
-                    ]
-                */
-            },
-            {
-                id:'',
-                chance:0.25,
-                amount:[1,2],
-            }
-        ],
-    //for elements that are terrian (pairs with the block)
-        biome:'all', //what biome this terrian block belongs to
-        textureType:'', //how its rendered: floor (what grass is), tree, block, crop, hill (hill refers to how sand dunes are displayed)
-        emitLight:0, //amount of light that it emits
-        cellBehavior:'', //behaviors are: empty, passable, entityPass, blocked;
+*/
+// Rates are "per minute of weather" for the whole map (see the Weather
+// section further down). Anything left out falls back to 0 / off.
+const _weatherControl = {
+    rain:{
         /*
-            empty = cell is free and there isn't a block
-            passable = cell has block but player can pass through 
-            entityPass = cell has block but player cant pass through
-            blocked = cell has block, nothing can pass
+            can create puddles, mud [hail: very low chance]
+            can refill water cells
         */
-    //include texture color properties to be able to set the color texture of the game element
-    texture:'', //optional image path (or { src, states, canopy, scale, ... }, see "3a. Textures"); leave it out to keep the built-in look
-
-    //food
-        hunger:0,
-        satruation:0,
-        regen:[1,10], //amount, time in seconds
-        instantHealth:0, //health granted on consumtion
-        poison:{
-            chance:0, //percent
-            apply:[1,5], //damage, time in seconds
-        },
-    //crop
-        require:'farmland', //type of block/cell it requires to be planted
-        //other valid require inputs: none, water (for rice)
-        thirst:0, //amount of water units consumed per in game day
-        growth:{
-            stages:[
-                { yeild: 0, time: 1},
-                { yeild: 1, time: 2, done: true },
-                { yeild: 0, time: 3, rot: true },
-                {
-                    yeild:0,
-                    time: 4,
-                    clear:true, //auto clear the rotted crop
-                }
-            ],
-        },
-        crop:'', //item id for when crop is harvested
-
-    //creature (uses already existing object defining properties)
-        health:100,
-        hp:60, 
-        speed:2.0, 
-        size:20, 
-        mover:'animal', 
-        behaviour:'hostile', //behavoirs: passive, hostile, neutral; neutral means that the creature will fight back if provoked
-        sight:4, 
-        damage:14, 
-        cooldown:1.8, 
-        color:'#5a3e2b', 
-        biomes:['forest'], 
-        count:4, 
-        xp:60, 
-        drops:[
-            {
-                id:'raw_bear_meat',
-                chance:1,
-                amount:[1,2]
-            },
-            {
-                id:'raw_leather',
-                chance:0.5,
-                amount:[2,3],
-                //can have 'linked' modifier
-            },
-        ],
-        actions:{
-            // example action to add to the cell action menu for milking a cow
-            // milk:{
-            //     display:"Milk @animal", //@ refers to the source of this action, in this example the cow
-            //     require:'item',
-            //     id:'bucket',
-            //     result:'item',
-            //     id:'milk_bucket',
-            // },
-        },
-    //container (for chests basically, or workbenches with container slots)
-        //slots:20, for normal chest
-        slots:{
-            input:4,
-            output:2,
-            //fuel: 1
-        },
+        name:'Rain',
+        temprature:-2,       //added to the temperature while it lasts
+        precipitation:true,  //rain falls (snow instead when it's freezing)
+        puddles:4,           //new puddles per minute
+        maxPuddles:45,
+        mud:6,               //grass cells turned to mud per minute (near water / puddles)
+        refill:8,            //water units given back to water cells per minute (and dried cells come back)
+        farmWater:20,        //water added to every farmland per minute
+        ferns:0.6,           //ferns that sprout per minute
+        clay:0.5,            //dirt next to water that turns into clay per minute
+        snow:10,             //cells that get snow per minute when it's freezing
+        hailChance:0.03,     //chance that a cold rain is a hail rain
+        intensity:0.6,       //how heavy it looks (0..1)
+        shade:true,          //the clouds hide the sun: creatures of the dark (zombies) don't burn and can come out of their caves
+    },
+    storm:{
+        /*
+            can create same things as rain but everything is less rare/more common
+            refills water cells [hail: common]
+            lightning strike (is sand is struck, result is glass) : very rare
+        */
+        name:'Storm',
+        temprature:-4,
+        precipitation:true,
+        puddles:9,
+        maxPuddles:80,
+        mud:12,
+        refill:18,
+        farmWater:40,
+        ferns:1.2,
+        clay:1.2,
+        snow:22,
+        hailChance:0.6,
+        lightning:0.5,       //strikes per minute (near the player)
+        lightningDamage:3,   //health lost when it hits the player's cell
+        intensity:1,
+        darkness:0.25,       //extra darkness while it storms
+        shade:true,
+    },
+    hail:{
+        /*
+            exclusive to winter season / cold biomes
+        */
+        name:'Hail',
+        temprature:-5,
+        maxTemprature:10,    //hail only happens at or below this temperature (otherwise it's rain)
+        precipitation:true,
+        cropDamage:0.6,      //chance per minute that a growing crop gets knocked back
+        setback:0.25,        //in game days of growth a hit crop loses
+        intensity:0.8,
+    },
+    drought:{
+        /*
+            makes water cell's water count decrease over time, can destroy water cells
+            makes thirst decrease faster
+        */
+        name:'Drought',
+        temprature:5,
+        evaporate:10,        //water units taken from water cells per minute
+        dryUp:0.35,          //chance an empty shoreline water cell dries into land
+        thirst:1.5,          //thirst drains this many times faster
+        farmDrain:2,         //farmland loses water this many times faster
+        puddleDrain:4,       //puddles dry this many times faster
+    },
     
-    //workbench
-        workbenchTag:'', //workbench
-        recipes:[
-            {
-                input:{
-                    //item_id: amount required
-                    cloth:2,
-                },
-                /*
-                fuel:10, //time to cook/smelt (for workbenches with container machanics)
-                */
-                output:{
-                    //item_id: amount given
-                    silk:1,
-                },
-            }
-        ], //recipe objects
-}
-
-
-// The item sets a material can be made into. They match the `SET` of the
-// resource item classes below (sTool, sWeapon, sArmor, sMaterial).
-const metalSet = ['armor','tool','weapon','material'];
-
-//hardness = 1
-//tool = pick
-const materialList = {
-    tin:{
-        origin:'ore',
-        tier:1,
-        sets:metalSet,
-    },
-    coal:{
-        origin:['waste', 'ore'],
-        tier:1,
-        sets:'material'
-    },
-    zinc:{
-        origin:'ore',
-        tier:2,
-        sets:metalSet,
-    },
-    iron:{
-        origin:'ore',
-        tier:4,
-        sets:metalSet,
-    },
-    copper:{
-        origin:'ore',
-        tier:3,
-        sets:metalSet,
-    },
-    bronze:{
-        origin:'forge',
-        tier:4,
-        recipe:{
-            copper:2,
-            tin:1,
-        },
-        sets:metalSet,
-    },
-    aluminum:{
-        origin:'ore',
-        tier:5,
-        sets:'material',
-    },
-    nickel:{
-        origin:'forge',
-        tier:5,
-        recipe:{
-            iron:3,
-            tin:2,
-        },
-        sets:metalSet,
-    },
-    steel:{
-        origin:'forge',
-        tier:6,
-        recipe:{
-            iron:2,
-            coal:1
-        },
-        sets:metalSet,
-    },
-    galvanized_steel:{
-        origin:'forge',
-        tier:6,
-        recipe:{
-            steel:1,
-            zinc:1,
-        },
-        sets:metalSet,
-    },
-    gold:{
-        origin:'ore',
-        tier:6,
-        sets:[...metalSet,'currency'],
-    },
-    sulfer:{
-        origin:'ore',
-        tier:6,
-        sets:'material',
-    },
-    titanium:{
-        origin:'ore',
-        tier:7,
-        sets:metalSet,
-    },
-    cobalt:{
-        origin:'ore',
-        tier:8,
-        sets:metalSet,
-    },
-    lithium:{
-        origin:'forge',
-        tier:8,
-        recipe:{
-            titanium:2,
-            zinc:3,
-            gold:1,
-            cobalt:2,
-        },
-        sets:'material'
-    }
 };
 
-const naturalMaterials = {
-    logs:{
-        oak:{
-            //hardness of 1000% or 10 means that it's unbreakable
-            //percentage of hardness, 1 = stones
-            hardness:0.6, 
-            tier:1,
-            tool:'axe'
-        },
-        ash:{
-            hardness:0.75,
-            tier:2,
-            tool:'axe'
-        },
-        pine:{
-            hardness:0.55,
-            tier:1,
-            tool:'axe'
-        },
-        cedar:{
-            hardness:0.35,
-            tier:0,
-            tool:'axe'
-        },
-    },
-    nature:{
-        grass:{
-            passable:true,
-            hardness:-1, //hardness of less than 0 menas it breaks instantly 
-            tier:0, //tier 0 means anything can mine it
-            tool:'hoe', 
-        },
-        dirt:{
-            hardness:0.05,
-            tier:0,
-            tool:'shovel'
-        },
-        gravel:{
-            hardness:0.15,
-            tier:0,
-            tool:'shovel'
-        },
-        sand:{
-            hardness:0.1,
-            tier:0,
-            tool:'shovel'
-        },
-        stone:{
-            hardness:1,
-            tier:1,
-            tool:'pick'
-        },
-        calcite:{
-            hardness:1,
-            tier:1,
-            tool:'pick'
-        },
-        clay:{
-            //found next to water, or made from dirt + gravel + water
-            hardness:0.5,
-            tier:0,
-            tool:'shovel'
-        },
 
-    },
+
+/** The map the world lives on: a hex tileMatrix of MAP_COLS x MAP_ROWS pointy-top cells (HEX_W x HEX_H px). */
+const areaZones = {
+    home: new tileMatrix(0, 0, MAP_COLS, MAP_ROWS, HEX_W, HEX_H, {
+        shape: 'hex',
+        orientation: 'pointy',
+        logErrors: false,
+        pathing: new PathingAI({ speed: 150 }),
+    }, SCENE_ID),
+    globe: '',
 };
+areaZones.home.debug = { grid:false, states:false, gridColor:'rgba(255,255,255,0.25)',
+    colors:{ empty:null, occupied:'rgba(80,160,255,0.45)', reserved:'rgba(255,220,60,0.35)', blocked:'rgba(255,40,40,0.7)' } };
+
+/** The world's state, cell by cell (index = cellIndex(x, y)): filled by generateWorld, changed by the game, saved by SaveGame. */
+const Theaya = {
+    ready: false,
+    zone: areaZones.home,
+    ground: [],          // groundTypes id per cell
+    biome: [],           // naturalMaterials id per cell
+    parentBiome: [],     // for caves: the biome the cave is in
+    blocks: [],          // null | { id, ...state }
+    water: [],           // units left in water cells
+    growing: new Map(),  // cell index -> scene time it grows
+    refilling: new Map(),// cell index -> scene time the water comes back
+    forges: new Set(),
+    pots: new Set(),     // cooking pot cells (ticked like forges)
+    racks: new Set(),    // drying rack cells (ticked like forges, no fuel)
+    machines: {},        // station kind -> Set of cell indexes (see machineSet; forges / pots / racks are the same sets)
+    plants: new Set(),   // cells with a plant or farmland (ticked by tickPlants)
+    trees: new Set(),
+    lights: new Set(),   // cells with a block that glows (torches, ore hearts)
+    hearts: new Set(),   // ore heart cells
+    heartStones: new Set(), // heart stone cells (ticked by tickHeartStones)
+    home: -1,            // the heart stone cell you respawn next to (-1 = camp, Theaya.spawn)
+    built: new Set(),   // cells with something the player built (Blocks `built`)
+    origin: [],          // natural block id each cell had when the world was made (regrowth)
+    waterCells: [],      // every cell that started as water (dried ones included)
+    dried: new Set(),    // water cells a drought turned into land
+    puddles: new Map(),  // cell index -> water units in a rain puddle
+    floorDug: new Map(), // cell index -> { left, since }: floor cells dug below FLOOR_STOCK.max (see floorStockAt)
+    foundations: new Map(), // cell index -> foundation kind ('marble' | 'stone'): floor cells laid as a Foundation (see FOUNDATION)
+    structures: [],      // placed structures (goblin camps), see Structures
+    mud: new Set(),      // muddy grass cells
+    snow: new Set(),     // snow covered cells
+    dirty: new Set(),    // cells to redraw on the terrain buffer
+    fullRedraw: true,
+    spawn: { x:0, y:0 },
+};
+
+Theaya.machines.forge = Theaya.forges; Theaya.machines.pot = Theaya.pots; Theaya.machines.rack = Theaya.racks;   // the older names stay as aliases
+
+
 
 /* ---------------------------------------------------------------------
- * Material lookups (all read from materialList)
+ * 2. Classes
+ *   The game's own classes, on top of the engine's (male/item.js, male/objects.js): the resource items made of a
+ *   materialList material, the item components and items (blocks, canteens, buckets, seeds, fishing rods, bows, food
+ *   effects, bandages), Recipe, the survival inventory and the slot boxes of containers, and a small heap for path finding.
  * --------------------------------------------------------------------- */
-
-/** The materialList entry for `id`, or null. */
-function getMaterial(id){
-    return Object.prototype.hasOwnProperty.call(materialList, id) ? materialList[id] : null;
-}
-/** The item sets a material can be made into, always as an array. */
-function materialSets(id){
-    const m = getMaterial(id);
-    if(!m || m.sets == null) return [];
-    return Array.isArray(m.sets) ? m.sets : [m.sets];
-}
-/** The material's tier (its resource value), 0 if unknown. */
-function materialTier(id){
-    const m = getMaterial(id);
-    return m ? (m.tier ?? 0) : 0;
-}
-/** True when the material can be made into an item of this set ('tool', 'weapon', 'armor', 'material'). */
-function materialAllows(id, set){
-    return materialSets(id).includes(set);
-}
-/** Every material id that can be made into this set, optionally limited to a tier range. */
-function materialsFor(set, minTier = -Infinity, maxTier = Infinity){
-    return Object.keys(materialList).filter(id => {
-        const t = materialTier(id);
-        return materialAllows(id, set) && t >= minTier && t <= maxTier;
-    });
-}
-/**
- * Throws if `material` isn't in materialList or can't be made into `set`.
- * A null material is allowed (Item.fromJSON builds items with no arguments).
- */
-function checkMaterial(material, set){
-    if(material == null) return null;
-    if(!getMaterial(material)) throw new typeError(`Unknown material '${material}'. Add it to materialList.`);
-    if(!materialAllows(material, set)){
-        throw new typeError(`'${material}' can't be made into a ${set} (its sets: ${materialSets(material).join(', ') || 'none'}).`);
-    }
-    return getMaterial(material);
-}
-/** The given name, or '<material>_<set>' when no name was passed. */
-function resourceItemName(name, material, set){
-    if(name != null) return name;
-    return material != null ? `${material}_${set}` : null;
-}
-
 
 
 /* ---------------------------------------------------------------------
@@ -911,7 +488,6 @@ class Resource extends ItemComponent {
     info(){ return getMaterial(this.material); }
 }
 ItemComponent.register(Resource);   // so Item.fromJSON knows it even before one is built
-
 
 /* ---------------------------------------------------------------------
  * Resource items. Each one checks its material against materialList
@@ -975,10 +551,6 @@ class sMaterial extends Material {
     getRecipe(){ const m = getMaterial(this.getMaterial()); return m && m.recipe ? m.recipe : null; }
 }
 
-
-
-
-
 for(const cls of [sTool, sWeapon, sArmor, sMaterial]){
     Object.defineProperties(cls.prototype, Object.getOwnPropertyDescriptors(ResourceItemMethods));
     Item.registerClass(cls);
@@ -992,963 +564,8 @@ for(const cls of [sTool, sWeapon, sArmor, sMaterial]){
 //   new sTool(null, 'coal')            -> throws: coal's sets are only 'material'
 //   materialsFor('weapon', 5)          -> every weapon material of tier 5 and up
 
-/*
-    * Skills
-    Active Runner
-      increases movement speed+
-      decrease hunger from moving-
-    
-    Steel Stomach
-      decrease poison duration and damage
-      decreases hunger decay
 
-    Hunter
-      can sneak by holding "shift"
-      makes player less detectable and noticable to other entities
-    
-    
-    
-*/
-
-
-
-
-/* =====================================================================
- * =====================================================================
- *                 WORLD OF THEAYA - overhead survival demo
- * =====================================================================
- * Sections:
- *   1. Settings
- *   2. Natural materials (biomes, grounds, log types)
- *   3. Item components / item classes / item registry (Items)
- *   4. Block registry (Blocks)
- *   5. Recipes (Recipe)
- *   6. SurvivalInventory (hotbar = last resort)
- *   7. World state + generation (hex tileMatrix)
- *   8. Player + survival stats
- *   9. Actions (move / mine / place / harvest / fill / till / plant / use)
- *  10. Stations + containers (workbench / forge / chest)
- *  10b. Time, seasons, temperature and weather (WorldClock / Weather)
- *  11. Input + GameUI state
- *  12. Rendering (terrain, world overlay, lighting + weather, HUD)
- *  13. Scene
- * ===================================================================== */
-
-
-/* ---------------------------------------------------------------------
- * 1. Settings
- * --------------------------------------------------------------------- */
-
-
-/*
- * =====================================================================
- *  How WORLD_SEED works
- * =====================================================================
- *  WORLD_SEED is the one number the whole map is built from. The same seed
- *  always gives the same world (terrain, biomes, caves, ores, trees...), and
- *  a different seed gives a completely different one. generateWorld(seed) in
- *  section 7 uses it in two ways:
- *
- *  1) NOISE MAPS (smooth, "hilly" values over the map)
- *     hash2(x, y, seed) turns a cell + seed into a fixed pseudo-random value
- *     0..1. valueNoise() blends those values smoothly between grid points,
- *     and fbm() stacks a few layers of it (big shapes + finer detail).
- *     Each map gets its own copy of the seed, offset by a constant so the
- *     maps don't look alike:
- *       elevation  seed        land vs ocean (pulled down toward the map
- *                              edges, pushed up around the spawn: an island)
- *       moisture   seed + 911  desert (dry) / plains / forest (wet)
- *       caves      seed + 577  where cave areas form (away from spawn)
- *       tunnels    seed + 33   open tunnels inside caves, and the sand
- *                              patches in the desert
- *       ore        seed + 71   which cave walls hold ore
- *       dunes      seed + 404  ridges of sand dunes in the desert
- *       ore type   seed + 5    which ore a vein is (higher tiers further out)
- *     The cut-off values are percentiles (quantile()), so every seed keeps
- *     the same proportions: about 24% ocean, 28% of the land desert, 38%
- *     forest, and so on. The seed changes where things are, not how much.
- *
- *  2) A SEEDED RANDOM SEQUENCE
- *     makeRng(seed) is a small generator that returns the same list of
- *     "random" numbers every time for the same seed. generateWorld() draws
- *     from it, cell by cell in order, to decide the details: which resource
- *     sits in a cell (each biome's `resources` chances), the cave wall mix,
- *     clay on shorelines, wild crops, the starter trees / bushes / ferns /
- *     stone near camp, extra ore placement, and ore heart tie-breaks.
- *
- *  Things to know:
- *   - Only the map at load time comes from the seed. Creatures, weather,
- *     drops, crop yields, regrowth and spawns use Math.random(), so they
- *     differ every time you play, even on the same seed.
- *   - The spawn is always the middle of the map; the seed shapes the land
- *     around it.
- *   - Because the random sequence is used in order, changing generation
- *     data (a biome's `resources` chances, the `crops` table, MAP_COLS /
- *     MAP_ROWS, new blocks...) can change the world even with the same seed.
- *   - Use a whole number. It is read as a 32-bit integer (`seed | 0`), so
- *     decimals are dropped and text would become 0.
- *   - Seeds 33 / 71 / 404 / 577 / 911 apart share one noise map in a
- *     different role (e.g. seed 100's tunnels = seed 133's elevation).
- *     Harmless, just not fully independent.
- *   - The small cosmetic details (grass tufts, pebbles, ripple positions)
- *     use their own fixed hash values, not the seed.
- * ===================================================================== */
-const SCENE_ID        = 'theaya';
-const WORLD_SEED      = 5201314;      // the menu's backdrop world, and the tutorial world
-/**
- * Saved games: .malengine files (male/MALEngine_Encryption.js), see section 12c.
- *   key      seals every save file. A file only opens with the key it was made with, so changing the key
- *            makes all older saves unreadable. (It has to be in the game's code, so it stops edited
- *            files, not someone who reads this code.)
- *   version  the layout of the save data (SaveGame.capture). A save with a newer layout is refused.
- *
- * Game version (GAME_VERSION, 'major.minor.patch'): every save is stamped with it (data.gameVersion).
- *   - A save from any version from SaveVersion.OLDEST up to this one loads. One from an older version is brought
- *     up to date first: SAVE_PATCHES['x.y.z'] runs for every version after the save's, up to this one, oldest
- *     first (SaveVersion.upgrade), so a change to the save's contents (a new field, a renamed one) only needs a
- *     version and its fix. (0.5.x saves load in 1.0.x and 1.1.x; 1.0.x saves in 1.1.x.)
- *   - A save from a newer version is refused ('newer'), and one older than SaveVersion.OLDEST too ('older'):
- *     raise OLDEST when a change can't be patched.
- *   - Saves made before the stamp count as SaveVersion.LEGACY (0.5.0).
- *   To ship a change: bump GAME_VERSION and, when old saves need fixing up, add
- *   SAVE_PATCHES['<new version>'] = data => { ...edit data in place... }.
- */
-const GAME_VERSION = '1.1.5'; //user data patching
-const GAME_VERSION_NAME = 'It comes to Life';   // 1.1.X
-/** Save fix-ups by version: SAVE_PATCHES['1.1.0'] turns an older save into a 1.1.0 one (edits `data` in place). */
-const SAVE_PATCHES = {
-    // 0.5.1: structures are saved as { list, gone } (gone = when each type ran out, so goblin camps can come back)
-    '0.5.1': data => { if(Array.isArray(data.structures) || data.structures == null) data.structures = { list: data.structures ?? [], gone: {} }; },
-    // 0.5.2: saves carry their difficulty (see Difficulty); every older world was played on normal
-    '0.5.2': data => { if(data.difficulty == null) data.difficulty = 'normal'; },
-    // 1.1.0: saves carry the world's gamerules and game numbers (WOT_GAMERULES / WOT_GAME_NUMBERS in
-    // world_of_theaya_console.js); an older world gets the defaults and starts counting from zero
-    '1.1.0': data => { if(data.gamerules == null) data.gamerules = {}; if(data.numbers == null) data.numbers = {}; },
-};
-const SaveVersion = {
-    LEGACY: '0.5.0',
-    OLDEST: '0.5.0',   // the oldest version whose saves still load (the patches after it bring them up to date)
-    /** 'a.b.c' -> [a, b, c], or null when it isn't a version. */
-    parse(v){ const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(typeof v === 'string' ? v.trim() : ''); return m ? m.slice(1).map(Number) : null; },
-    /** -1 / 0 / 1: a is older than / the same as / newer than b (both [a, b, c]). */
-    compare(a, b){ for(let k = 0; k < 3; k++) if(a[k] !== b[k]) return a[k] < b[k] ? -1 : 1; return 0; },
-    /** The version a save was made with (LEGACY when it has no stamp), or null when its stamp is broken. */
-    of(data){ return data.gameVersion == null ? this.parse(this.LEGACY) : this.parse(data.gameVersion); },
-    /** null when this game can load it, else 'newer' | 'older' | 'damaged'. */
-    problem(data){
-        const v = this.of(data);
-        if(!v) return 'damaged';
-        if(this.compare(v, this.parse(GAME_VERSION)) > 0) return 'newer';
-        if(this.compare(v, this.parse(this.OLDEST)) < 0) return 'older';
-        return null;   // an older one is fine: upgrade() brings it up to date
-    },
-    /** Runs the patches the save is missing (oldest first) and stamps it with this version. Returns the version it was made with. */
-    upgrade(data){
-        const from = this.of(data), to = this.parse(GAME_VERSION);
-        const due = Object.keys(SAVE_PATCHES).map(v => [v, this.parse(v)])
-            .filter(([, p]) => p && this.compare(p, from) > 0 && this.compare(p, to) <= 0)
-            .sort((a, b) => this.compare(a[1], b[1]));
-        for(const [v] of due) SAVE_PATCHES[v](data);
-        data.gameVersion = GAME_VERSION;
-        return from.join('.');
-    },
-};
-const SAVE_FILE = {
-    game: 'world_of_theaya',
-    key: 'World of Theaya :: MALE save seal :: 7c1e9a52-f04b-4d3e-a8b6-3e9d21c7f5a0',
-    type: 'world_of_theaya.save',
-    version: 1,
-    maxBytes: 32 * 1024 * 1024,     // anything bigger isn't one of our saves
-    stashKey: 'theaya.load',        // sessionStorage: the file being loaded, while the page reloads into '#load'
-};
-const saveOpts = () => ({ key: SAVE_FILE.key, type: SAVE_FILE.type, maxBytes: SAVE_FILE.maxBytes });
-/** A failed load (MALEncryptionError or any error) -> the code of its 'load.err.<code>' text. */
-function saveErrorCode(e){
-    const codes = { not_malengine:'notSave', wrong_type:'wrongGame', tampered:'tampered', unsupported_version:'newer', too_big:'tooBig' };
-    if(typeof onlineError !== 'undefined' && e instanceof onlineError) return 'cloud';   // a cloud save that couldn't be downloaded (AutoSave)
-    if(e && codes[e.code]) return codes[e.code];
-    return e && e.name === 'MALEncryptionError' ? 'damaged' : 'read';
-}
-/** Why decoded save data can't be loaded ('wrongGame' | 'newer' | 'older' | 'damaged'), or null when it can. */
-function saveProblem(data){
-    if(!data || typeof data !== 'object' || data.game !== SAVE_FILE.game) return 'wrongGame';
-    if(!(Number(data.version) <= SAVE_FILE.version)) return 'newer';
-    const old = SaveVersion.problem(data);
-    if(old) return old;
-    if(!data.world || !Array.isArray(data.world.blocks) || !data.player || !Number.isFinite(Number(data.seed))) return 'damaged';
-    return null;
-}
-/**
- * Keeps the save file being loaded across the page reload: sessionStorage (or window.name when storage is
- * turned off). It holds the sealed file itself, so the file is checked again after the reload.
- */
-const SaveStash = {
-    put(bytes){
-        const key = SAVE_FILE.stashKey, text = MALEngine_Encryption.toBase64(bytes);
-        try { sessionStorage.setItem(key, text); return true; } catch(e){}
-        try { window.name = key + ':' + text; return true; } catch(e){}
-        return false;
-    },
-    /** The stashed file (base64), removed from the stash; null when there's none. */
-    take(){
-        const key = SAVE_FILE.stashKey;
-        let text = null;
-        try { text = sessionStorage.getItem(key); sessionStorage.removeItem(key); } catch(e){}
-        try {
-            if(typeof window.name === 'string' && window.name.startsWith(key + ':')){
-                if(!text) text = window.name.slice(key.length + 1);
-                window.name = '';
-            }
-        } catch(e){}
-        return text;
-    },
-    /** The stashed save, decoded and checked: { data } or { error: 'load.err.<code>' code }. */
-    open(){
-        const text = this.take();
-        if(!text) return { error: 'missing' };
-        if(typeof MALEngine_Encryption === 'undefined') return { error: 'noTool' };
-        try {
-            const data = MALEngine_Encryption.decode(MALEngine_Encryption.fromBase64(text), saveOpts());
-            const why = saveProblem(data);
-            return why ? { error: why } : { data };
-        } catch(e){ return { error: saveErrorCode(e) }; }
-    },
-    /** A save that broke after the reload (SaveGame.start): the start menu says so after the next one. */
-    setError(code){ try { sessionStorage.setItem(SAVE_FILE.stashKey + '.error', code); } catch(e){} },
-    takeError(){
-        try {
-            const key = SAVE_FILE.stashKey + '.error', code = sessionStorage.getItem(key);
-            sessionStorage.removeItem(key);
-            return code || null;
-        } catch(e){ return null; }
-    },
-};
-/**
- * Refreshing the page carries on the game: when the page goes away (pagehide) during a game that can be saved, it
- * is saved into SaveStash with a RESUME marker, and if the next page load is a reload, LAUNCH opens that save just
- * like '#load'. Any other next load (a link, Back) throws it away. Reloads the game means as a fresh start (Restart,
- * Main Menu, a new game, loading a file, Return to Home Page) call skip() first, so they never resume.
- */
-const ReloadResume = {
-    RESUME: SAVE_FILE.stashKey + '.resume',
-    off: false,
-    /** The next page unload is on purpose: don't save it for resuming. */
-    skip(){ this.off = true; },
-    /** pagehide (after AutoSave.onHide): stash the game being played for the reload. */
-    onPageHide(){
-        if(this.off || typeof AutoSave === 'undefined' || !AutoSave.can()) return;
-        let bytes = AutoSave.lastBytes && performance.now() - AutoSave.lastAt < 1000 ? AutoSave.lastBytes : null;   // AutoSave.onHide just made it
-        if(!bytes){
-            try { bytes = MALEngine_Encryption.encode(SaveGame.capture(), saveOpts()); }
-            catch(e){ console.error('Saving for the reload failed:', e); return; }
-        }
-        if(!SaveStash.put(bytes)) return;
-        try { SaveSlots.carry(SaveSlots.current); } catch(e){}   // the online slot the game uses carries on too
-        try { sessionStorage.setItem(this.RESUME, '1'); } catch(e){ try { window.name = ''; } catch(e2){} }   // no marker: don't leave the stash in window.name
-    },
-    /** Back from the browser's page cache (the game kept running): the stash isn't needed. */
-    onPageShow(e){
-        if(!e.persisted) return;
-        this.off = false;
-        try { sessionStorage.removeItem(this.RESUME); } catch(e2){}
-        SaveStash.take();
-    },
-    /** At load (LAUNCH): was the game stashed for this page load? True only for a reload; the marker is always removed. */
-    take(){
-        let marked = false;
-        try { marked = sessionStorage.getItem(this.RESUME) === '1'; sessionStorage.removeItem(this.RESUME); } catch(e){}
-        if(!marked) return false;
-        let type = '';
-        try {
-            const nav = performance.getEntriesByType && performance.getEntriesByType('navigation')[0];
-            type = nav ? nav.type : (performance.navigation && performance.navigation.type === 1 ? 'reload' : '');
-        } catch(e){}
-        if(type === 'reload') return true;
-        SaveStash.take();   // not a reload: throw the stashed game away
-        return false;
-    },
-};
-window.addEventListener('pageshow', e => ReloadResume.onPageShow(e));
-/**
- * How this page was opened (the URL hash), see the start menu in section 12b:
- *   (nothing)      the start menu: Tutorial / New Game / Load Saved Game
- *   #new           the start menu, already on the New Game screen
- *   #tutorial      the tutorial (a calm copy of the WORLD_SEED world)
- *   #seed=<int>    a new game on that seed
- *   #load          the save file in SaveStash: its seed's world, with the save laid over it (section 12c)
- * The world is made once at load, so the menu starts a game by setting the hash and reloading the page
- * (that also keeps Restart on the same seed, and works from file://).
- * A plain reload of a game in progress (ReloadResume) loads the game as it was, whatever the hash says.
- */
-const LAUNCH = (() => {
-    let h = '';
-    try { h = decodeURIComponent((location.hash || '').replace(/^#/, '')); } catch(e){ h = ''; }
-    if(ReloadResume.take()) h = 'load';
-    if(h === 'tutorial') return { mode:'tutorial', seed: WORLD_SEED };
-    if(h === 'load'){
-        const r = SaveStash.open();
-        if(r.data) return { mode:'load', seed: Number(r.data.seed) | 0, save: r.data };
-        return { mode:'menu', view:'main', seed: WORLD_SEED, loadError: r.error };   // the start menu says what went wrong
-    }
-    const loadError = SaveStash.takeError();
-    if(h === 'new') return { mode:'menu', view:'new', seed: WORLD_SEED, loadError };
-    const m = /^seed=(-?\d+)$/.exec(h);
-    if(m) return { mode:'new', seed: Number(m[1]) | 0 };
-    return { mode:'menu', view:'main', seed: WORLD_SEED, loadError };
-})();
-/** Text from the seed box -> a whole number. Blank = random, digits = that number, anything else = a number made from the text. */
-function parseSeed(text){
-    const t = String(text ?? '').trim();
-    if(!t) return Math.floor(Math.random() * 2147483647);
-    if(/^-?\d+$/.test(t)) return Number(t) | 0;
-    let h = 2166136261;
-    for(let k = 0; k < t.length; k++){ h ^= t.charCodeAt(k); h = Math.imul(h, 16777619); }
-    return Math.abs(h | 0);
-}
-const MAP_COLS        = 84;
-const MAP_ROWS        = 72;
-const HEX_W           = 40;        // pointy-top hex cell width  (px)
-const HEX_H           = 46;        // pointy-top hex cell height (px)
-const MINE_TIME_SCALE = 1.5;       // seconds to break hardness 1 (stone) at speed 1, see miningInfo()
-const HAND_SPEED      = 0.6;       // mining speed with no fitting tool
-const WATER_UNITS     = 15;         // canteen fills a water cell holds before it runs dry
-const WATER_REFILL_SECONDS = 120;  // a dry water cell refills after this long (0 = never)
-const SURVIVAL = {
-    hungerRate: 0.05,     // per second (saturation drains first)
-    thirstRate: 0.06,     // per second
-    regenRate:  0.2,      // health per second while well fed and watered
-    regenAbove: 70,       // hunger and thirst must both be at least this to regenerate
-    saturationMax: 20,
-    sip: 15,              // thirst restored per canteen sip
-    hotAbove: 30,         // above this temperature thirst drains faster...
-    hotThirst: 0.05,      // ...by 5% per degree
-    coldBelow: 10,        // below this temperature hunger drains faster...
-    coldHunger: 0.03,     // ...by 3% per degree
-    moveHunger: 0.3,      // walking costs this much extra hunger (Active Runner shrinks it)
-};
-const FARM = {
-    waterMax: 100,        // water a farmland holds (like a planter box)
-    bucketUnit: 25,       // farmland water per bucket unit poured
-    evaporate: 8,         // water an empty farmland loses per in game day
-    cropWater: 40,        // water a crop drinks per in game day (crops can override with `water`)
-    dryDays: 1,           // a crop that stays dry this long withers
-    wildChance: 0.006,    // chance a land cell has a wild crop
-    wildMin: 4,           // every crop appears at least this many times in the world
-    fernSeedChance: 0.125, // chance gathering a fern also gives a crop seed (tier 1 or lower)
-    fernSeedMaxTier: 1,
-    floodMax: 400,        // a bucket can overfill farmland up to this much water...
-    floodAt: 3,           // ...and above this many times waterMax...
-    floodDays: 0.5,       // ...for this long (half a day = 7.5 min) it turns into a water source
-    overflowDrain: 40,    // water above waterMax soaks away this much faster per in game day
-    slots: 5,             // seedling slots of a farmland (one seed each, all the same crop; each grows on its own)
-    stackThirst: 0.5,     // each extra growing seedling makes the cell drink this much more (x1 + 0.5 per extra)
-    intakeSeconds: 1,     // the water slot pours one bucket unit (bucketUnit water) into the soil this often...
-                          // ...while a whole unit still fits under waterMax (it never floods the farmland)
-    irrigationPerUnit: 150, // irrigated farmland growing crops takes 1 unit from the water cell next to it per this much
-                          // soil water it tops up (very slow; a dry water cell stops irrigating until it refills)
-    // Farmland next to a water cell is irrigated: it stays full and never needs the bucket.
-};
-/** Experience: killing hostiles gives far more than anything else. Level n -> n+1 costs levelBase + levelStep*(n-1) + levelCurve*(n-1)^2. */
-const XP = {
-    levelBase: 100, levelStep: 40, levelCurve: 6,
-    healthPerLevel: 1,     // max health gained per level (and a heal of the same size)
-    hostile: 30,           // default xp for a hostile creature (a creature's own `xp` wins)
-    passive: 3,            // default xp for an animal
-    harvest: 2,            // per crop harvested from a ripe plant (a stack of 3 gives 3x)
-    till: 0.5,             // tilling soil
-    plantRatio: 0.5,       // xp per plant when sowing
-    stone: 1, tree: 1,     // mining plain blocks...
-    ore: 3, oreTier: 2,    // ...ore: 3 + 2 per tier of the ore block
-    fish: 3,               // per fish caught
-};
-/**
- * The price of dying (see deathPenalty). The penalty is worth
- *   base + perLevel * (level - 1)   levels' worth of xp (1 = what the current level needs).
- * It is paid from your xp progress first (your level itself never drops). Whatever is left
- * over takes skill levels: one per `perSkillLoss` levels' worth (the fraction is a chance at
- * one more), at most `maxSkillLoss`. Each loss picks a skill at level 2+ at random, weighted
- * by its level, so one skill can drop more than once. Stat upgrades count as skills here
- * (their `onLose` undoes what `onPick` gave).
- */
-const DEATH = {
-    base: 0.5,
-    perLevel: 0.1,
-    perSkillLoss: 1,
-    maxSkillLoss: 5,
-    hunger: [45, 60],      // hunger and thirst you wake up with (random in [min, max])
-    thirst: [40, 55],
-    lossToastMs: 9000,     // the "skills weakened" toast stays this long
-};
-/**
- * Fishing (see "Fishing" in section 9). A fishing rod's stats come from the tier of the metal its hook is made of
- * (tin = tier 1 is the weakest rod):
- *   lure    = chance per second that something bites:  lureBase + lurePerTier * (tier - 1)
- *   success = chance a bite is caught (else it gets away): successBase + successPerTier * (tier - 1), at most successMax
- * Tin: 4% lure (a bite every ~25 s), 50% success.  Cobalt (tier 8): 21.5% lure (~5 s), 92% success.
- */
-const FISHING = {
-    range: 5,                         // the farthest water cell (in cells) you can cast at; needs a clear line, like an arrow
-                                      // (the catch chance also shrinks with the cell's water: see fishSuccess)
-    settle: 2,                        // seconds after a cast before anything can bite
-    biteTime: 0.8,                    // seconds the bobber dips before the rod reels the catch in by itself
-    lureBase: 0.04, lurePerTier: 0.025,
-    successBase: 0.5, successPerTier: 0.06, successMax: 0.95,
-    durabilityBase: 40, durabilityPerTier: 20,   // one use per bite (caught or not)
-    // Conditions, added to the rod's success before the water level scales it (see fishChance):
-    rainBase: 0.05, rainPerIntensity: 0.10,  // raining on the water: +5% + 10% x the weather's intensity (rain 0.6 -> +11%, storm 1 -> +15%); not snow / hail
-    dayBonus: 0.05,                   // daylight: up to +5% (x how bright it is; dusk, storms and caves give less)
-    nightLight: 0.15,                 // at night, torches / lamps / lit machines near the water: up to -15% (x the light there x how dark it is).
-                                      // The player's own light doesn't count.
-    minChance: 0.02, maxChance: 0.98, // the catch chance (before the water level) stays within these
-    // Non-fish catches: this share of successful catches is something else (weight = how often each one comes up)
-    junkChance: 0.12,
-    junk: [
-        { id:'#log',         weight:3 },              // a random log type
-        { id:'#seeds',       weight:3 },              // a random crop's seeds
-        { id:'leather',      weight:1 },
-        { id:'stick',        weight:2, amount:[1, 3] },
-        { id:'plant_fiber',  weight:2, amount:[1, 2] },
-    ],
-    junkXp: 1,
-};
-/** Drying rack: no fuel, input / output slots, one recipe at a time (see MACHINES.rack). */
-const RACK = {
-    input: 4, fuel: 1, output: 2,   // the fuel slot is unused (hidden)
-    fuelSeconds: 0,
-};
-const FORGE = {
-    input: 4, fuel: 1, output: 2,   // container slots
-    fuelSeconds: 12,                // burn time per fuel unit (coal 4, log 2, planks 1)
-};
-/**
- * Cooking pot: works like the forge (limited input / fuel / output slots,
- * one recipe at a time, needs fuel). It only takes food ingredients (and
- * canteens / buckets for recipes that need water) and only makes food.
- * Cooking meat can also give grease (each MEATS entry's `grease` chance).
- */
-const POT = {
-    input: 4, fuel: 1, output: 2,   // container slots
-    fuelSeconds: 12,                // burn time per fuel unit
-};
-const CHEST_SLOTS = 40;
-const TORCH = {
-    light: 150,           // glow radius (px)
-    safe: 5,              // no hostile creature spawns within this many cells of a torch
-    heldLight: 190,       // the player's light radius while holding a torch (120 without)
-    // better lights made with grease (from cooking meat)
-    greaseLight: 210, greaseSafe: 7,    // grease torch: glow radius (px), no spawns within (cells)
-    lampLight: 270,   lampSafe: 10,     // oil lamp
-};
-const CAVE_DARKNESS = 0.7;   // the deepest parts of a cave are this dark even at noon (torches light them up)
-const CAVE_OUTSIDE_DARKNESS = 0.9;   // deep inside a cave, everything outside it gets this dark (the day outside is hard to see from in there)
-/**
- * Cave darkness heat map: how far into a cave a cell is. A cave cell touching the outside is depth 1,
- * the next ring in 2, and so on. CaveDepth.shade(i) turns that into 0..1 of the full cave darkness:
- * `edge` at depth 1 rising smoothly to 1 at depth `full`, so the light fades out as you walk in
- * (and the outside fades from view the deeper you are). Cached; CaveDepth.reset() when biomes change.
- */
-const CaveDepth = {
-    edge: 0.35,    // share of CAVE_DARKNESS on a cave's edge cells
-    full: 5,       // depth (cells) at which a cave is fully dark
-    depth: null,
-    reset(){ this.depth = null; },
-    build(){
-        const N = MAP_COLS * MAP_ROWS, d = new Float32Array(N).fill(Infinity), queue = [];
-        for(let i = 0; i < N; i++) if(Theaya.biome[i] !== 'cave'){ d[i] = 0; queue.push(i); }
-        for(let q = 0; q < queue.length; q++){
-            const i = queue[q];
-            for(const j of neighborIdx(i)) if(d[j] === Infinity){ d[j] = d[i] + 1; queue.push(j); }
-        }
-        for(let i = 0; i < N; i++) if(d[i] === Infinity) d[i] = this.full;   // a map that's all cave
-        this.depth = d;
-    },
-    /** Cells into the cave (0 = not a cave cell). */
-    at(i){ if(!this.depth) this.build(); return this.depth[i]; },
-    /** 0 (outside) .. 1 (deep in): the share of CAVE_DARKNESS this cell gets. */
-    shade(i){
-        const d = this.at(i);
-        if(d <= 0 || Theaya.foundations.has(i)) return 0;   // a foundation slab lifts the cave darkness off its cell
-        const t =Math.max(0, Math.min(1, (d - 1) / Math.max(1, this.full - 1)));
-        return this.edge + (1 - this.edge) * t * t * (3 - 2 * t);
-    },
-};
-const ORE_HEART = {
-    days: 1.05,           // in game days between ores a heart grows (randomized +-30%)
-    radius: 2,            // it grows ore in cave walls / bare cave floor this close to it
-    max: 6,               // stops while this many of its ore are already around it
-    perOre: 12,           // one heart per this many ore blocks of a type at world creation (1..3 per ore)
-};
-/**
- * The world slowly grows back toward how it was generated. Every `every`
- * seconds, `tries` random cells are checked: an emptied cell that started
- * with a natural block gets it back (trees come back as saplings, cave walls
- * as their stone). Never near the player, a torch or anything the player built.
- */
-const REGROW = {
-    every: 20, tries: 14,
-    playerDist: 7,        // cells from the player
-    builtDist: 3,         // cells from walls, doors, stations, farmland, torches...
-    chance: { tree:0.5, fern:1, plant:0.35, soil:0.4, stone:0.3, dune:0.5 },
-    treeSeed: 0.015,      // chance per check that a tree drops a sapling next to it (spreads forests)
-    sandDrift: 0.4,       // chance per check that desert wind piles sand on a bare desert cell
-};
-
-
-/* ---------------------------------------------------------------------
- * 2. Natural materials
- *   The block data (hardness, tier, tool, passable) comes from
- *   `naturalMaterials` (logs + nature) and `materialList` (ores) at the top
- *   of this file. This section only adds how they look and where they grow.
- *   Hardness is relative to stone (1): < 0 breaks instantly, >= 10 can't be
- *   broken. Tier 0 = anything (bare hands too) can break it.
- * --------------------------------------------------------------------- */
-
-/** 'galvanized_steel' -> 'Galvanized Steel' */
-const prettify = id => String(id ?? '').split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
-
-/** Display colors of every materialList entry (ore specks, ingots, tools). */
-const MATERIAL_COLORS = {
-    tin:'#cfd0c4', coal:'#2e2e2e', zinc:'#9fb7bd', iron:'#c98f6d', copper:'#dd7a3c',
-    bronze:'#b8873b', aluminum:'#e4e9ee', nickel:'#b1ad92', steel:'#8b98a6',
-    galvanized_steel:'#bfcad2', gold:'#f2c230', sulfer:'#e8e04c', titanium:'#9a93dc',
-    cobalt:'#3f5fe0', lithium:'#de74b6',
-};
-/** Colors of the naturalMaterials.nature blocks. */
-const NATURE_COLORS = {
-    grass:'#62a046', dirt:'#634529', gravel:'#5e5851', sand:'#dcc581', stone:'#808080', calcite:'#e6e1d3',
-    clay:'#ca9179',
-};
-/**
- * How each crop looks. `produce` = item / fruit color, `plant` = leaves,
- * `form` = how the plant is drawn (bush, leafy, root, grain, stalk, vine, tall),
- * `shape` = the produce icon (round, root, grain, leaf, stalk, pepper, berries).
- */
-const CROP_LOOKS = {
-    berries:    { produce:'#c8324d', plant:'#3c7a34', form:'bush',  shape:'berries' },
-    wheat:      { produce:'#e2c25a', plant:'#9db04a', form:'grain', shape:'grain' },
-    tomato:     { produce:'#e0402e', plant:'#4f8a3a', form:'vine',  shape:'round' },
-    carrot:     { produce:'#ee8a26', plant:'#5fae3f', form:'root',  shape:'root' },
-    potato:     { produce:'#c9a16a', plant:'#4d8f3d', form:'leafy', shape:'round' },
-    rice:       { produce:'#f7eac2', plant:'#8fbf5a', form:'grain', shape:'grain' },
-    corn:       { produce:'#f0cf3a', plant:'#6aa63a', form:'tall',  shape:'grain' },
-    ginger:     { produce:'#d9b57a', plant:'#5e9c48', form:'stalk', shape:'root' },
-    pepper:     { produce:'#d8302a', plant:'#3f7f36', form:'vine',  shape:'pepper' },
-    pumpkin:    { produce:'#e8862a', plant:'#4c8a34', form:'vine',  shape:'round', big:true },
-    lettuce:    { produce:'#8fd05a', plant:'#7cc04e', form:'leafy', shape:'leaf' },
-    onion:      { produce:'#e28ed1', plant:'#6cae4a', form:'root',  shape:'round' },
-    garlic:     { produce:'#f3d9ae', plant:'#7fb35a', form:'root',  shape:'round' },
-    nuts:       { produce:'#9a6a3a', plant:'#3f7a3a', form:'bush',  shape:'round' },
-    sugar_cane: { produce:'#b8d88a', plant:'#7fbf5a', form:'stalk', shape:'stalk' },
-    hemp:       { produce:'#a7b86a', plant:'#5e8f3e', form:'tall',  shape:'leaf' },
-};
-const cropLook = id => CROP_LOOKS[id] ?? { produce:'#c9a16a', plant:'#5fae3f', form:'leafy', shape:'round' };
-/** Colors of each naturalMaterials.logs type (tree, log, planks, sapling). */
-const LOG_LOOKS = {
-    oak:   { bark:'#6b4a2b', leaves:'#35af22', planks:'#b98d55' },
-    ash:   { bark:'#8c8378', leaves:'#b2ee94', planks:'#d8c69c' },
-    pine:  { bark:'#5a3d26', leaves:'#134b28', planks:'#caa36b', conifer:true },
-    cedar: { bark:'#7b3f2a', leaves:'#66ff4b', planks:'#b8673e' },
-};
-const logTypes = Object.keys(naturalMaterials.logs);
-const logLook  = t => LOG_LOOKS[t] ?? { bark:'#6b4a2b', leaves:'#3f8a34', planks:'#b98d55' };
-/** Tool names in naturalMaterials ('pick') -> the engine's mining classes ('pickaxe'). */
-const toolClass = t => t === 'pick' ? 'pickaxe' : (t ?? null);
-
-/**
- * Cell floors. Only `passable` nature entries (grass) are walkable floors;
- * water is a floor you can't walk on. Everything else in naturalMaterials.nature
- * is a solid block that sits on a grass floor.
- */
-const groundTypes = { water: { name:'Water', color:'#2d6db0', passable:false, water:true } };
-for(const [id, n] of Object.entries(naturalMaterials.nature)){
-    if(n.passable) groundTypes[id] = { name: prettify(id), color: NATURE_COLORS[id] ?? '#62a046', passable:true };
-}
-const FLOOR = Object.keys(groundTypes).find(id => groundTypes[id].passable) ?? 'grass';
-for(const id of Object.keys(groundTypes)) translatedName(groundTypes[id], id);   // floor names follow the language
-
-/**
- * Biomes. `resources` = chance per cell of each block (Blocks registry ids:
- * nature ids like 'stone', '<log>_tree', 'berry_bush'). `fill` covers that
- * share of the biome's cells with one block (the desert is mostly sand).
- * `dunes` turns that share of the biome's cells into ridges of another block
- * (sand dunes you can't walk over; the loose sand around them is walkable).
- * `floorColor` tints the grass floor. The cave biome generates INSIDE the
- * biomes in `within`: `wall` blocks with tunnels (`openness` = walkable share),
- * ores in the walls (`oreChance`, higher tiers further from spawn) and
- * `wallMix` (other wall blocks). `shoreClay` = chance a land cell next to
- * water is clay. Wild crops are placed separately (see FARM.wildChance and
- * each crop's `biomes`).
- * `floorResource` = what the biome's ground is made of: an emptied water cell
- * filled in with a shovel says "Fill with <it>" (a walkable soil block like
- * sand is placed on it; anything else just leaves bare floor). `waterBodies`
- * turns a share of the biome's cells into water: `lakes` (round pools) and
- * `rivers` (long winding lines), both kept away from camp.
- */
-const biomes = {
-    plains: {
-        floor: FLOOR,
-        floorResource: 'dirt',
-        temprature:20,
-        shoreClay:0.34,
-        waterBodies: { lakes:0.035, rivers:0.04 },
-        resources: { oak_tree:0.03, cedar_tree:0.02, ash_tree:0.006, berry_bush:0.025, fern:0.05, dirt:0.02, stone:0.012, gravel:0.006 },
-    },
-    forest: {
-        floor: FLOOR, floorColor: '#4d8a39',
-        floorResource: 'dirt',
-        temprature:17,
-        shoreClay:0.15,
-        waterBodies: { lakes:0.045, rivers:0.045 },
-        resources: { oak_tree:0.08, ash_tree:0.06, pine_tree:0.05, cedar_tree:0.025, berry_bush:0.03, fern:0.08, dirt:0.015 },
-    },
-    desert: {
-        floor: FLOOR, floorColor: '#a7a25c',
-        floorResource: 'sand',
-        temprature:28,
-        shoreClay:0.2,
-        fill: { block:'sand', share:0.78 },
-        dunes: { block:'sand_dune', share:0.22 },   // ridges of impassable dunes in the sand
-        resources: { cedar_tree:0.03, fern:0.006, stone:0.02, gravel:0.02 },
-    },
-    ocean: {
-        floor: 'water',
-        floorResource: 'sand',
-        temprature:16,
-        resources: {},
-    },
-    cave: {
-        within: ['plains', 'forest', 'desert'],
-        temprature:15,
-        floor: FLOOR, floorColor: '#dadada',
-        floorResource: 'stone',
-        waterBodies: { lakes:0.03, rivers:0.025 },   // underground pools and streams
-        wall: 'stone',
-        wallMix: { calcite:0.10, gravel:0.07, dirt:0.04 },
-        openness: 0.38,
-        oreChance: 0.30,
-        resources: {},
-    },
-};
-
-/** Ores that drop the material itself instead of a raw ore to smelt. */
-const DIRECT_ORE_DROPS = ['coal', 'sulfer'];
-/** Every materialList entry with 'ore' in its origin gets an ore block. */
-const oreMaterials = Object.keys(materialList).filter(id => [].concat(materialList[id].origin).includes('ore'));
-const oreDropOf  = id => DIRECT_ORE_DROPS.includes(id) ? id : `raw_${id}`;
-const ingotOf    = id => DIRECT_ORE_DROPS.includes(id) ? id : `${id}_ingot`;
-/** Every metal ingot of material tier `tier` or lower (tier 3: tin, zinc, copper). Call it once the items exist. */
-function ingotsUpToTier(tier){
-    return Object.keys(materialList).filter(m => materialTier(m) <= tier && Items.has(`${m}_ingot`)).map(m => `${m}_ingot`);
-}
-
-
-/* ---------------------------------------------------------------------
- * 3. Items
- * --------------------------------------------------------------------- */
-
-/*
-    items to add:
-    ferns: generated block, harvest = plant fibers, chance of: random crop seed
-    (done: the 'fern' block + plant_fiber item, see section 4)
-*/
-
-const crops = {
-    /*
-        template:
-        hunger:0,
-        satruation:0,
-        tier:0,
-        growth:{
-            stages:[]
-        }
-
-        optional (defaults in brackets):
-        edible:     false = not food, it's a material (true)
-        health:     health restored when eaten (0)
-        regrow:     true = the plant stays after a harvest and grows again (false)
-        seeds:      [min,max] seeds given by a ripe ('done') harvest ([1,2])
-        seed:       the item that plants it (`<crop>_seeds`)
-        farm:       false = planted straight on grass, no farmland or water needed (true)
-        water:      farmland water it drinks per in game day (FARM.cropWater)
-        rarity:     how common it is in the wild and from ferns, 0 = never (1)
-        biomes:     biomes its wild plants grow in (['plains','forest'])
-        nearWater:  true = wild plants only grow next to water (false)
-        stage time: in game days since planting when that stage starts
-    */
-    berries:{
-        hunger:7,
-        satruation:2,
-        tier:0,
-        regrow:true,
-        seed:'berry_bush',
-        farm:false,
-        rarity:0, //berry bushes are placed by the biomes instead
-        growth:{
-            stages:[
-                {
-                    yeild:1,
-                    time:0.5, //in game days
-                },
-                {
-                    yeild:2,
-                    time:1.25, //in game days
-                },
-                {
-                    yeild:[3,4], //random amount between the 2 numbers
-                    time:2,
-                    done:true, //ready to harvest
-                },
-                {
-                    //rot stage
-                    yeild:0, //gain no yeild
-                    time:4,
-                    rot:true, //rotted
-                }
-            ],
-        },
-    },
-    wheat:{
-        hunger:0,
-        satruation:0,
-        tier:1, //tool tier needed to harvest
-        edible:false,
-        rarity:0.9,
-        biomes:['plains'],
-        growth:{
-            stages:[
-                {
-                    //waiting stage
-                    yeild:0,
-                    time:1,
-                },
-                {
-                    //waiting stage
-                    yeild:0,
-                    time:2,
-                },
-                {
-                    //harvest stage
-                    yeild:2,
-                    time:3,
-                    done:true,
-                },
-                {
-                    //rot stage
-                    yeild:0,
-                    time:6,
-                    rot:true,
-                }
-            ],
-        },
-    },
-    tomato:{
-        hunger:3,
-        satruation:0,
-        tier:0,
-        regrow:true,
-        rarity:0.8,
-        biomes:['plains'],
-        growth:{
-            stages:[
-                {
-                    yeild:0,
-                    time:0.75,
-                },
-                {
-                    yeild:2,
-                    time:1.5,
-                },
-                {
-                    yeild:[3,5],
-                    time:2.25,
-                    done:true,
-                },
-                {
-                    yield:0,
-                    time:4,
-                    rot:true,
-                }
-            ]
-        }
-    },
-    carrot:{
-        hunger:5, satruation:3, tier:0,
-        rarity:1, biomes:['plains','forest'],
-        growth:{ stages:[
-            { yeild:0,     time:0.6 },
-            { yeild:1,     time:1.4 },
-            { yeild:[2,3], time:2.2, done:true },
-            { yeild:0,     time:5,   rot:true },
-        ]},
-    },
-    potato:{
-        hunger:7, satruation:3, tier:0,
-        rarity:1, biomes:['plains'],
-        growth:{ stages:[
-            { yeild:0,     time:0.8 },
-            { yeild:1,     time:1.8 },
-            { yeild:[2,4], time:2.8, done:true },
-            { yeild:0,     time:6,   rot:true },
-        ]},
-    },
-    rice:{
-        hunger:0, satruation:0, tier:1, edible:false,   //cook it in the forge
-        water:70, rarity:0.6, biomes:['plains','forest'], nearWater:true,
-        growth:{ stages:[
-            { yeild:0,     time:1 },
-            { yeild:0,     time:2 },
-            { yeild:[3,4], time:3,   done:true },
-            { yeild:0,     time:6.5, rot:true },
-        ]},
-    },
-    corn:{
-        hunger:6, satruation:3, tier:1,
-        rarity:0.7, biomes:['plains'],
-        growth:{ stages:[
-            { yeild:0,     time:1 },
-            { yeild:1,     time:2 },
-            { yeild:[2,3], time:3, done:true },
-            { yeild:0,     time:6, rot:true },
-        ]},
-    },
-    ginger:{
-        hunger:2, satruation:1, tier:2, health:2,
-        rarity:0.35, biomes:['forest'],
-        growth:{ stages:[
-            { yeild:0,     time:1 },
-            { yeild:0,     time:2 },
-            { yeild:[1,3], time:3.2, done:true },
-            { yeild:0,     time:7,   rot:true },
-        ]},
-    },
-    pepper:{
-        hunger:3, satruation:1, tier:1, regrow:true,
-        rarity:0.5, biomes:['desert','plains'],
-        growth:{ stages:[
-            { yeild:0,     time:0.7 },
-            { yeild:1,     time:1.5 },
-            { yeild:[2,3], time:2.3, done:true },
-            { yeild:0,     time:4.5, rot:true },
-        ]},
-    },
-    pumpkin:{
-        hunger:11, satruation:5, tier:2,
-        water:55, rarity:0.4, biomes:['plains','forest'],
-        growth:{ stages:[
-            { yeild:0, time:1.2 },
-            { yeild:0, time:2.4 },
-            { yeild:1, time:3.5, done:true },
-            { yeild:0, time:7.5, rot:true },
-        ]},
-    },
-    lettuce:{
-        hunger:4, satruation:1, tier:0,
-        rarity:1, biomes:['plains','forest'],
-        growth:{ stages:[
-            { yeild:0,     time:0.4 },
-            { yeild:1,     time:1 },
-            { yeild:[1,2], time:1.6, done:true },
-            { yeild:0,     time:3,   rot:true },
-        ]},
-    },
-    onion:{
-        hunger:4, satruation:2, tier:0,
-        rarity:3, biomes:['plains','forest'],
-        growth:{ stages:[
-            { yeild:0,     time:0.7 },
-            { yeild:1,     time:1.5 },
-            { yeild:[2,3], time:2.4, done:true },
-            { yeild:0,     time:5.5, rot:true },
-        ]},
-    },
-    garlic:{
-        hunger:2, satruation:2, tier:0, health:1,
-        rarity:0.8, biomes:['forest','plains'],
-        growth:{ stages:[
-            { yeild:0,     time:0.8 },
-            { yeild:1,     time:1.8 },
-            { yeild:[2,3], time:2.6, done:true },
-            { yeild:0,     time:6,   rot:true },
-        ]},
-    },
-    nuts:{
-        hunger:5, satruation:4, tier:1, regrow:true,
-        rarity:0.5, biomes:['forest'],
-        growth:{ stages:[
-            { yeild:0,     time:1 },
-            { yeild:1,     time:2 },
-            { yeild:[3,5], time:3, done:true },
-            { yeild:0,     time:6, rot:true },
-        ]},
-    },
-    sugar_cane:{
-        hunger:2, satruation:0, tier:2, regrow:true,
-        water:60, rarity:0.4, biomes:['desert','plains'], nearWater:true,
-        growth:{ stages:[
-            { yeild:0,     time:0.8 },
-            { yeild:1,     time:1.6 },
-            { yeild:[2,4], time:2.4, done:true },
-            { yeild:0,     time:6,   rot:true },
-        ]},
-    },
-    hemp:{
-        //not food: the loom spins it into cloth (then cloth into silk)
-        hunger:0, satruation:0, tier:1, edible:false,
-        rarity:0.8, biomes:['plains','forest'],
-        growth:{ stages:[
-            { yeild:0,     time:0.7 },
-            { yeild:1,     time:1.6 },
-            { yeild:[2,4], time:2.5, done:true },
-            { yeild:0,     time:6,   rot:true },
-        ]},
-    },
-};
-
-/**
- * Crops: normalized views of the `crops` table.
- *   Crops.get('carrot') -> { id, hunger, saturation, tier, edible, health, regrow,
- *                            seeds:[min,max], seed, farm, water, rarity, biomes,
- *                            nearWater, stages:[{ yield:[min,max], time, done, rot }] }
- *   Crops.stageAt(crop, age) -> index of the stage reached (-1 = still a sprout)
- */
-const Crops = {
-    _cache: new Map(),
-    ids(){ return Object.keys(crops); },
-    get(id){
-        if(this._cache.has(id)) return this._cache.get(id);
-        const c = crops[id];
-        if(!c) return null;
-        const range = v => Array.isArray(v) ? [Number(v[0]) || 0, Number(v[1] ?? v[0]) || 0] : [Number(v) || 0, Number(v) || 0];
-        const stages = ((c.growth && c.growth.stages) || []).map(s => ({
-            yield: range(s.yeild ?? s.yield ?? 0), time: Number(s.time) || 0, done: !!s.done, rot: !!s.rot,
-        })).sort((a, b) => a.time - b.time);
-        const out = {
-            id, hunger: c.hunger ?? 0, saturation: c.satruation ?? c.saturation ?? 0, tier: c.tier ?? 0,
-            edible: c.edible !== false, health: c.health ?? 0, regrow: !!c.regrow,
-            seeds: range(c.seeds ?? [1, 2]), seed: c.seed ?? `${id}_seeds`, farm: c.farm !== false,
-            produce: c.produce ?? id, water: c.water ?? FARM.cropWater, rarity: c.rarity ?? 1,
-            biomes: c.biomes ?? ['plains', 'forest'], nearWater: !!c.nearWater, stages,
-        };
-        out.ripeAge = (stages.find(s => s.done) || stages[stages.length - 1] || { time: 0 }).time;
-        out.rotAge  = (stages.find(s => s.rot) || { time: Infinity }).time;
-        this._cache.set(id, out);
-        return out;
-    },
-    stageAt(crop, age){
-        let k = -1;
-        for(let i = 0; i < crop.stages.length; i++) if(age >= crop.stages[i].time) k = i;
-        return k;
-    },
-    stage(crop, age){ const k = this.stageAt(crop, age); return k < 0 ? null : crop.stages[k]; },
-    /** Weighted random crop id (by rarity) from those passing `filter`. */
-    random(filter = () => true, r = Math.random()){
-        const ids = this.ids().filter(id => { const c = this.get(id); return c.rarity > 0 && filter(c); });
-        const total = ids.reduce((a, id) => a + this.get(id).rarity, 0);
-        let roll = r * total;
-        for(const id of ids){ roll -= this.get(id).rarity; if(roll <= 0) return id; }
-        return ids[ids.length - 1] ?? null;
-    },
-};
+/* ----- Item components and items ----- */
 
 /** Which block a BlockItem places.   new BlockPlacement(blockId) */
 class BlockPlacement extends ItemComponent {
@@ -2039,9 +656,6 @@ class CropSeedItem extends Item {
     get crop(){ const s = this.get('cropSeed'); return s ? s.crop : null; }
 }
 
-/** The water component of a canteen / bucket, or null. */
-const waterOf = item => item && typeof item.get === 'function' ? item.get('water') : null;
-
 /**
  * A metal pickaxe. Its mining tier is the material's tier + 1, so a pick made
  * from tier N metal can mine the tier N+1 ore (otherwise no higher ore could
@@ -2090,701 +704,6 @@ class FishingRod extends Item {
 }
 for(const cls of [BlockItem, Canteen, Bucket, CropSeedItem, sPickaxe, FishingRod]) Item.registerClass(cls);
 
-/**
- * Stack sizes. One rule decides every item's stack (instead of a number per definition); Items.define
- * applies it to every item, so new items need no stack number (unless they're an exception: STACK_OF).
- *   resources (materials, ores, ingots, logs, planks, seeds, ammo, natural blocks...) and wall blocks: STACK.resource
- *   food (anything you can eat, raw or cooked):                                                        STACK.food
- *   building blocks (stations, doors, torches, lamps, boats, chests...):                               STACK.building
- * Tools, weapons, armor, canteens and buckets don't stack (they stay 1).
- */
-const STACK = { resource: 100, food: 24, building: 16 };
-const BUILDING_KINDS = ['station', 'door', 'torch', 'lamp', 'boat'];   // everything else placeable (walls, glass, planks, saplings, soil...) is a resource
-const STACK_OF = { glass: 16, torch: 50, grease_torch: 50 };   // single items that differ from their category
-function stackFor(item){
-    if(item.getMaxStack() <= 1) return null;
-    if(STACK_OF[item.id] != null) return STACK_OF[item.id];
-    if(item.has('consume')) return STACK.food;
-    if(item instanceof BlockItem){
-        const def = Blocks.get(item.block);
-        if(def && (BUILDING_KINDS.includes(def.kind) || item.id === 'berry_bush')) return STACK.building;
-    }
-    return STACK.resource;
-}
-/** Wraps an item factory so what it makes gets its stack size from stackFor(). */
-function withStack(make){
-    return i => { const item = make(i), s = stackFor(item), m = item.get('maxStack'); if(s != null && m) m.size = s; return item; };
-}
-
-/**
- * Item registry: every item the game can create, by id.
- *   Items.define(id, id => new SomeItem(id, ...), { color, icon, accent })
- *   Items.create(id, count)
- * `look` is how the HUD draws it (icon = block, log, stick, raw, chunk, ingot,
- * pickaxe, axe, shovel, hoe, berries, bush, sapling, canteen, bucket, workbench,
- * furnace, produce, seeds, fiber, wall, door, chest, glass, food, torch, lamp, grease).
- * An `art` (or the item's id) that has an ICON_ART drawing takes priority over the icon family.
- */
-const Items = {
-    defs: new Map(),
-    _max: new Map(),
-    define(id, factory, look = {}){
-        this.defs.set(id, { factory: withStack(factory), look: Object.assign({ color:'#cccccc', icon:'raw' }, look) });
-        return this;
-    },
-    has(id){ return this.defs.has(id); },
-    create(id, count = 1){
-        const d = this.defs.get(id);
-        if(!d) throw new Error(`Items.create: unknown item '${id}'.`);
-        const item = d.factory(id);
-        item.count = Math.max(1, Math.min(item.getMaxStack(), Math.floor(Number(count) || 1)));
-        return item;
-    },
-    maxStack(id){
-        if(!this._max.has(id)) this._max.set(id, this.create(id).getMaxStack());
-        return this._max.get(id);
-    },
-    look(itemOrId){
-        const id = typeof itemOrId === 'string' ? itemOrId : itemOrId && itemOrId.id;
-        const d = this.defs.get(id);
-        return d ? d.look : { color:'#cccccc', icon:'raw' };
-    },
-};
-
-/* ---------------------------------------------------------------------
- * 3a. Textures: optional images for game elements
- *   Any game element in the WORLD can be drawn from an image instead of its built-in look:
- *   blocks, terrain, ground floors, trees (trunk + canopy), saplings, crops, stations,
- *   creatures, the player and arrows in flight. The HUD (inventory, item icons, station
- *   menus, panels, buttons) is never textured.
- *   Nothing here is required. An element with no texture, or whose image hasn't loaded
- *   yet or failed to load, is drawn the original way, so missing files can't break the game.
- *
- *   Where to give a texture (the key is the element's id):
- *     - in a spec:        defineElement({ id:'stone_wall', ..., texture:'textures/stone_wall.png' })
- *     - in TEXTURES:      for anything, including generated elements (ores, trees, tools, crops,
- *                         ground floors 'grass' / 'water', creatures, the 'player')
- *     - from code:        Textures.set('iron_ore', 'textures/iron_ore.png')
- *   A spec's texture replaces a TEXTURES entry with the same id.
- *
- *   A texture is a path, or an object:
- *     texture: 'textures/door.png'
- *     texture: {
- *         src:'textures/door.png',                  the main image
- *         states:{ open:'textures/door_open.png' }, images for a state (list below); a missing state uses src
- *         canopy:'textures/oak_leaves.png',         trees: the leaves drawn over the player
- *         scale:1,                                  1 = fits the cell (blocks) or the body (creatures / player)
- *         offset:[0, 0],                            nudge in px
- *         fit:'contain',                            'contain' (keep aspect) | 'cover' (fill, crop) | 'stretch'
- *         clip:false,                               cut the image to the hex cell (floors default to true)
- *         over:false,                               true = draw the built-in look first, the image on top
- *         alpha:1,                                  opacity
- *         smooth:true,                              false = crisp pixel art
- *         rotate:true, angle:0,                     creatures / player / arrows: turn to face where they go.
- *                                                   angle = the way the image faces, in degrees (0 = right, 90 = down)
- *         frames:1, fps:8,                          a horizontal strip of animation frames. Creatures, the player and
- *                                                   canopies animate; cells (cached terrain) use frame 0
- *         eyes:false,                               zombie: true = keep the red eyes glowing at night over the image
- *     }
- *   src, every state and canopy can also be an object ({ src, scale, ... }) that overrides the
- *   options above for that image only.
- *
- *   States (the first one that has an image is used):
- *     ground floors   'dried', 'mud', 'low' (water under half full), then the biome id ('desert', 'cave'...)
- *     door            'open'          machines (forge, pot...)  'lit'          boat  'aboard'
- *     farmland        'flooded', 'wet' (over half watered)
- *     crops / plants  'rotten', 'ripe', 'stage<n>' (n = growth stage from 0), 'sprout' (not grown yet), 'growing'
- *                     (looked up on the plant block id first, e.g. 'wild_wheat' / 'berry_bush', then the crop id)
- *     creatures       'moving'       player  'moving'
- *   Farmland keeps its water gauge, plant and badges over its texture. Crack marks, weather (puddles,
- *   snow), torch flames and lighting are effects and stay drawn as they are.
- * --------------------------------------------------------------------- */
-const TEXTURES = {
-    // Examples (the paths are relative to the page):
-    // grass:       { src:'textures/grass.png', states:{ desert:'textures/dry_grass.png', cave:'textures/cave_floor.png' } },
-    // stone:       'textures/stone.png',
-    // oak_tree:    { src:'textures/oak_trunk.png', canopy:{ src:'textures/oak_leaves.png', scale:1.4 } },
-    // wheat:       { states:{ sprout:'textures/wheat_0.png', growing:'textures/wheat_1.png', ripe:'textures/wheat_2.png' } },
-    // cow:         { src:'textures/cow.png', angle:-90 },          // an image of a cow facing up
-    // player:      { src:'textures/player_walk.png', frames:4, fps:8, smooth:false },
-};
-const Textures = {
-    byId: TEXTURES,
-    _entries: new Map(),   // id -> normalized entry
-    _images: new Map(),    // src -> HTMLImageElement
-    failed: new Set(),     // srcs that didn't load
-    /** Give an element a texture (null removes it). */
-    set(id, tex){
-        if(tex == null) delete this.byId[id]; else this.byId[id] = tex;
-        this._entries.delete(id);
-        this._redraw();
-        return this;
-    },
-    has(id){ return this.byId[id] != null; },
-    /** { main, canopy, states:{} }: each slot = { src, ...options } or null. */
-    entry(id){
-        if(id == null || this.byId[id] == null) return null;
-        let e = this._entries.get(id);
-        if(!e){
-            const raw = this.byId[id], t = typeof raw === 'string' ? { src: raw } : raw;
-            const { src, states, canopy, ...opts } = t;
-            const slot = s => s == null ? null : Object.assign({}, opts, typeof s === 'string' ? { src: s } : s);
-            e = { main: slot(src), canopy: slot(canopy), states: {} };
-            for(const [k, v] of Object.entries(states ?? {})) e.states[k] = slot(v);
-            this._entries.set(id, e);
-        }
-        return e;
-    },
-    /** The loaded image for a path, or null (starts loading it the first time). */
-    image(src){
-        let img = this._images.get(src);
-        if(!img){
-            img = new Image();
-            img.onload = () => this._redraw();
-            img.onerror = () => { this.failed.add(src); console.warn(`Texture '${src}' didn't load; using the built-in look.`); };
-            img.src = src;
-            this._images.set(src, img);
-        }
-        return img.complete && img.naturalWidth > 0 ? img : null;
-    },
-    /**
-     * The image to draw for an element right now: { s (slot options), img } or null (draw the built-in look).
-     * which = 'main' | 'canopy'; states = state names to try first (main only), falsy ones are skipped.
-     */
-    pick(id, which = 'main', states = null){
-        const e = this.entry(id);
-        if(!e) return null;
-        let s = null;
-        if(which === 'main' && states) for(const st of states) if(st && e.states[st]){ s = e.states[st]; break; }
-        if(!s) s = e[which];
-        if(!s || !s.src) return null;
-        const img = this.image(s.src);
-        return img ? { s, img } : null;
-    },
-    /** True when the element has an image that replaces its look (not `over`). */
-    replaces(id, which = 'main', states = null){ const t = this.pick(id, which, states); return !!(t && !t.s.over); },
-    /**
-     * Draw a picked texture centered at (cx, cy) in a w x h box. g = a p5.Graphics, or null for the main canvas.
-     * o = { angle (radians, the way it should face), animate, clip (polygon points), alpha }
-     */
-    draw(g, t, cx, cy, w, h, o = {}){
-        const { s, img } = t, ctx = g ? g.drawingContext : drawingContext;
-        const frames = Math.max(1, Math.floor(s.frames || 1));
-        const fw = img.naturalWidth / frames, fh = img.naturalHeight;
-        const f = o.animate && frames > 1 ? Math.floor(performance.now() / 1000 * (s.fps ?? 8)) % frames : 0;
-        const k = s.scale ?? 1, off = s.offset ?? [0, 0];
-        let dw = w * k, dh = h * k;
-        const fit = s.fit ?? (o.clip ? 'cover' : 'contain');
-        if(fit !== 'stretch'){
-            const r = fit === 'cover' ? Math.max(dw / fw, dh / fh) : Math.min(dw / fw, dh / fh);
-            dw = fw * r; dh = fh * r;
-        }
-        ctx.save();
-        if(o.clip && o.clip.length){
-            ctx.beginPath();
-            o.clip.forEach((p, j) => j ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
-            ctx.closePath(); ctx.clip();
-        }
-        ctx.globalAlpha *= (s.alpha ?? 1) * (o.alpha ?? 1);
-        if(s.smooth === false) ctx.imageSmoothingEnabled = false;
-        ctx.translate(cx + off[0], cy + off[1]);
-        if(o.angle != null && s.rotate !== false) ctx.rotate(o.angle - (s.angle ?? 0) * Math.PI / 180);
-        ctx.drawImage(img, f * fw, 0, fw, fh, -dw / 2, -dh / 2, dw, dh);
-        ctx.restore();
-    },
-    /** Which way something drawn at (x, y) is going, from where it was last frame: { moving, angle }. */
-    motion(obj, x, y){
-        const m = obj._texMotion || (obj._texMotion = { x, y, angle: 0, at: 0 });
-        const dx = x - m.x, dy = y - m.y, now = performance.now();
-        if(dx * dx + dy * dy > 0.04){ m.angle = Math.atan2(dy, dx); m.at = now; }
-        m.x = x; m.y = y;
-        return { moving: now - m.at < 150, angle: m.angle };
-    },
-    /** A newly loaded / changed texture: redraw the cached terrain. */
-    _redraw(){ if(typeof Theaya !== 'undefined' && Theaya) Theaya.fullRedraw = true; },
-};
-/** Scale a polygon about its center c by k. */
-const scalePoly = (pts, k, c) => pts.map(p => ({ x: c.x + (p.x - c.x) * k, y: c.y + (p.y - c.y) * k }));
-/** Draw a picked texture over one hex cell (blocks, plants, floors). */
-function drawCellTexture(g, t, c, poly, clip = false){
-    Textures.draw(g, t, c.x, c.y, HEX_W, HEX_H, { clip: (clip || t.s.clip) && poly ? scalePoly(poly, 1.04, c) : null });
-}
-
-/* ----- Mouse cursors -----
- * The game's own cursor images (Assets/world_of_theaya/cursors, see its README): 32 px PNGs, plus 64 px ones
- * for high-DPI screens through CSS image-set. Cursor.set(kind) swaps the page's cursor (only when it changes);
- * the HUD picks the kind every frame (Cursor.update in hudLayer.render, from what is under the mouse).
- * `fallback` is the browser's own cursor, used while an image loads or if it can't.
- */
-const Cursor = {
-    dir: 'Assets/world_of_theaya/cursors/',
-    /** On-screen size in CSS pixels: 24 or 32 (the folders that exist; each also needs its double for high-DPI screens). */
-    size: 24,
-    /** Hotspots are in 32 px coordinates (as in cursors.json `hotspot32`) and scale with `size`. */
-    kinds: {
-        default: { hotspot:[3, 3],   fallback:'default' },
-        pointer: { hotspot:[12, 2],  fallback:'pointer' },      // buttons, item slots, recipes
-        grab:    { hotspot:[16, 14], fallback:'grabbing' },     // dragging an item stack
-        mine:    { hotspot:[4, 5],   fallback:'pointer' },      // pickaxe / shovel on a block or floor
-        attack:  { hotspot:[3, 3],   fallback:'pointer' },      // melee attack on a creature
-        chop:    { hotspot:[3, 8],   fallback:'pointer' },      // axe on a tree / wood
-        farm:    { hotspot:[3, 13],  fallback:'pointer' },      // hoe / seeds
-        build:   { hotspot:[5, 15],  fallback:'pointer' },      // placing a block
-        aim:     { hotspot:[16, 16], fallback:'crosshair' },    // ranged attack, casting a fishing line
-        wait:    { hotspot:[16, 16], fallback:'wait' },         // loading / reading a save
-        blocked: { hotspot:[16, 16], fallback:'not-allowed' },  // the click can't do that right now
-        text:    { hotspot:[16, 16], fallback:'text' },         // text boxes
-    },
-    current: null,
-    _css: {},
-    /** The CSS cursor value for a kind (image-set when the browser takes it, else the 32 px image). */
-    css(kind){
-        if(this._css[kind]) return this._css[kind];
-        const k = this.kinds[kind] || this.kinds.default, s = this.size;
-        const [hx, hy] = k.hotspot.map(v => Math.round(v * s / 32));
-        const file = size => `url("${this.dir}${size}/cursor_${kind}.png")`;
-        const tail = ` ${hx} ${hy}, ${k.fallback}`;
-        const tryOn = document.createElement('div').style;   // keeps the first form this browser accepts
-        for(const v of [`image-set(${file(s)} 1x, ${file(s * 2)} 2x)${tail}`, `-webkit-image-set(${file(s)} 1x, ${file(s * 2)} 2x)${tail}`, file(s) + tail]){
-            tryOn.cursor = v;
-            if(tryOn.cursor) return this._css[kind] = tryOn.cursor;   // as the browser writes it back (set compares with it)
-        }
-        return this._css[kind] = k.fallback;
-    },
-    set(kind){
-        if(!this.kinds[kind]) kind = 'default';
-        const pad = !!this.pad;   // (set by Pad.wake / Pad.sleep: Pad is declared further down)
-        const v = pad ? 'none' : this.css(kind);   // with a controller the real cursor hides: padImage draws this one
-        if(kind !== this.current || pad !== this._pad){ this.current = kind; this._pad = pad; document.documentElement.style.cursor = v; }
-        // p5's cursor() writes on the canvas itself (the engine's uiTextBox does on hover): put ours back
-        const cv = document.querySelector('canvas');
-        if(cv && cv.style.cursor !== v) cv.style.cursor = v;
-        this.padImage(pad && !PadSnap.on() ? kind : null);   // (snap mode: no cursor, the selection is drawn instead)
-    },
-    /** The controller's cursor: the same image, as an <img> that follows Pad.x / Pad.y (null hides it). */
-    padImage(kind){
-        let el = this._padEl;
-        if(!kind){ if(el) el.style.display = 'none'; return; }
-        if(!el){
-            el = this._padEl = document.createElement('img');
-            Object.assign(el.style, { position: 'fixed', pointerEvents: 'none', zIndex: 999, width: this.size + 'px', height: this.size + 'px', left: '0', top: '0', willChange: 'transform' });
-            document.body.appendChild(el);
-        }
-        const k = this.kinds[kind] || this.kinds.default, [hx, hy] = k.hotspot.map(v => Math.round(v * this.size / 32));
-        const src = `${this.dir}${this.size * 2}/cursor_${kind}.png`;
-        if(el.dataset.kind !== kind){ el.dataset.kind = kind; el.src = src; }
-        el.style.display = '';
-        // on the screen's own pixels, not whole CSS pixels: finer steps on a high-DPI screen, and still sharp
-        // (an image at a position between real pixels is drawn blurred)
-        const dpr = window.devicePixelRatio || 1, px = v => Math.round(v * dpr) / dpr;
-        el.style.transform = `translate(${px(this.padX - hx)}px, ${px(this.padY - hy)}px)`;
-    },
-    /** Give an element (the start menu's seed <input>) a cursor of its own. */
-    style(el, kind){ el.style.cursor = this.css(kind); },
-    /** Load every image up front, so the first switch to a cursor doesn't flash the browser's one. */
-    preload(){ for(const kind in this.kinds) for(const size of [this.size, this.size * 2]) new Image().src = `${this.dir}${size}/cursor_${kind}.png`; },
-
-    /** What the mouse is over this frame. Called by the HUD after it laid out its regions. */
-    update(){ this.set(this.pick()); },
-    pick(){
-        if(Menu.launching || !Loading.hidden || SaveGame.busy) return 'wait';
-        if(GameUI.press && GameUI.press.dragging) return 'grab';
-        const hit = uiHit(mouse.rawX, mouse.rawY);
-        if(hit) return this.forRegion(hit);
-        if(Menu.active || GameUI.paused || GameUI.wheel) return 'default';
-        return GameUI.quick ? this.forAction(GameUI.quick.q, GameUI.quick.x, GameUI.quick.y) : 'default';
-    },
-    forRegion(r){
-        if(r.text) return 'text';
-        switch(r.kind){
-            case 'button': case 'wheelOption': return (r.kind === 'button' ? r.enabled : r.option.enabled) === false ? 'blocked' : 'pointer';
-            case 'slot': return refItem(r.ref) ? 'pointer' : 'default';
-            case 'recipe': case 'clock': case 'scrollbar':
-            case 'dumpSlider': case 'itemSlider': case 'slider': return 'pointer';
-            default: return 'default';
-        }
-    },
-    /** A left-click quick action (quickActionFor) on cell (x, y): which tool it uses. */
-    forAction(q, x, y){
-        if(q.reason) return 'blocked';
-        if(q.cursor) return q.cursor;
-        const held = heldItem();
-        if(q.mob) return weaponInfo(held).kind === 'ranged' ? 'aim' : 'attack';
-        if(rodStats(held)) return 'aim';
-        if(held instanceof BlockItem) return 'build';
-        if(held instanceof CropSeedItem || isHoe(held)) return 'farm';
-        if(waterOf(held)) return 'pointer';
-        const b = blockAt(x, y), def = b && Blocks.get(b.id);
-        if(def && def.tool === 'axe') return 'chop';
-        return held && typeof held.get === 'function' && held.get('mining') ? 'mine' : 'pointer';
-    },
-};
-Cursor.preload();
-Cursor.set('wait');   // the world is generated while the page loads
-
-/* ---------------------------------------------------------------------
- * 3b. Game elements: defineElement(spec)
- *   ONE function creates every kind of game element from a plain spec object. The items, blocks,
- *   foods, stations, creatures and skills of the game are all written this way (search for
- *   defineElement(s) below). A spec (fields not listed for a type are ignored):
- *
- *   every element
- *     id          back-end id (required)          name   display name (default: prettified id)
- *     type        'item' | 'block' | 'terrain' | 'food' | 'crop' | 'creature' | 'workbench' | 'container' | 'skill' | 'upgrade' | 'structure'
- *     stack       stack size, only to override the category rule (STACK: resources 100, food 24, building blocks 16)
- *     tags        item tags ('#tag' in recipes)    color, accent, icon, shape   how it is drawn (item icons / blocks / creatures)
- *     art         an item icon drawing from ICON_ART (item icons; defaults to ICON_ART[id] when there is one), cooked:true = its cooked version
- *     texture     optional image(s) for how it looks in the world (see 3a. Textures); without one it uses color / accent...
- *     recipe      { at:'workbench', input:{ item_id: amount }, count:1, time }  (or a list of them) how the item is crafted (not for creatures / crops / skills)
- *
- *   item        tier (material tier), fuel (burn units: 1 plank, 2 log, 4 coal), build: id => Item (your own class)
- *   food        hunger, satruation, instantHealth, regen:[health/s, seconds], poison:{ chance, apply:[damage/s, seconds] },
- *               thirst (a drink: thirst restored), returns (item id given back after it's consumed: 'bucket')
- *               (tag 'drink' = it's drunk, not eaten: smoothies, teas, milk; a food with `thirst` but no 'drink' tag, like soup, quenches a little too)
- *   block       tool ('pickaxe'|'axe'|'shovel'|'hoe'), tier (tool tier needed, 0 = hands, -1 = unbreakable), hardness (1 = stone, <0 instant),
- *   terrain     drop ('self' | item id | [{ id, chance, amount:[min, max], linked, priority }]; `linked` entries can't drop together,
- *               the hit with the highest priority wins), cellBehavior ('empty'|'passable'|'entityPass'|'blocked'), emitLight (glow px),
- *               kind ('wall'|'door'|'glass'|'torch'|'lamp'|'campfire'|...), textureType ('block'|'hill'), siege, safe, passableFor, solid, grow, init...
- *               draw(g, def, block, c, poly, i) = its own look on the terrain (g = the terrain buffer, c = the cell's center)
- *               terrain also takes biome + spawn (fraction of that biome's free land cells it appears on). `item:false` = no item.
- *   crop        require ('farmland'|'none'|'water'), thirst (water per day), growth:{ stages:[{ yeild, time, done, rot }] },
- *               crop (the harvested item id, default: the id), seed, seeds:[min, max], tier (hoe tier), regrow, rarity, biomes + the food fields
- *   creature    hp, speed, size, mover, behaviour ('passive'|'hostile'|'neutral'), sight, damage, cooldown, biomes, count, xp, skittish, dark,
- *               ai ('dumb'|'smart'|'genius', or odds per level like { dumb:3, smart:1 }: rolled for each creature; see MOB_AI),
- *               teamwork ('selfish' = fights on its own, the default | 'group' = fights alongside others, see GROUP),
- *               roles:{ role:{ count | share, weapon:{ itemId: weight }, armor:{ set: weight }, pieces } } (the gear it carries, see ARMED),
- *               gearDrop (chance per piece of its gear that it drops), breaks, drops:[{ id, chance, amount, linked, priority }],
- *               lays:{ block, every:[min, max] s, radius, max } (lays that block where it stands, chickens -> 'egg'; see Mobs.layTick),
- *               actions:{ key:{ display:'Milk @', require:{ item:'bucket', empty:true }, result:{ item:'milk_bucket', count:1 }, cooldown:30 } }
- *               (@ = the creature; require.empty = only an empty bucket / canteen counts; require.consume:false = keep it)
- *   workbench   workbenchTag (recipe station key, default: id), recipes:[{ input:{}, output:{ id: n, ... }, time }],
- *   container   slots: n (a chest)  or  { input, output, fuel } (a machine: slots, one recipe at a time; no `fuel` = needs no fuel; no slots = craft menu),
- *               verb, also:['hand'], search:false (no recipe search bar; every station has one by default), draw(g, def, block, c, poly, i), machine:{ fuelSeconds, verb, idle, hint, accepts, light, fancyFirst, blurb, listTitle }
- *               panel:{ draw(s, block, L), w, h } = its own menu instead of recipes / slots (the heart stone), init(b), onPlace(x, y, b)
- *   skill       max, desc: level => text, onPick(level), onLose(level)  (onLose undoes onPick when dying costs a level; upgrade = a stat pick; both appear in the level-up choices)
- *   structure   something built into the world when it's generated (a goblin camp), see Structures:
- *               biomes (every cell it covers must be one of these), count:[min, max] per world, radius (cells it covers),
- *               minDist (cells from the player's camp), spacing (cells between two structures),
- *               parts:[{ at:[q, r] | ring:n | scatter:n | [min, max], block, ring:n | [min, max] (scatter: which rings), gaps, gapWidth,
- *               chance, apart, loot:[drop rows] }] (q / r = hex offsets from the center, r = rows down),
- *               heart (block id: while it stands its creatures come back; break it and the structure is abandoned),
- *               notice / abandonedNotice (text keys: said the first time you come within noticeDist cells / when its heart breaks),
- *               creatures:[{ id, count:[min, max], respawn (s), respawnDist (cells) }] (they live there: see Structures.tick),
- *               respawn:{ days, count, dist } (when none of this type is left standing for `days` game days, `count` new
- *               ones are built, at least `dist` cells from you; respawnNotice = a text key said when that happens),
- *               hostile:true (an enemy base: the difficulty scales its `count` and how fast it and its creatures come back, see DIFFICULTY)
- *
- *   A drop row can also be { choose:[ids], amount:[min, max], chance }: every unit is a random one of the ids.
- *
- *   defineElement(spec) / defineElements([spec, ...]) / defineRecipes(station, [[output, input, opts], ...])
- * --------------------------------------------------------------------- */
-const BUILT_KINDS = ['station', 'wall', 'door', 'glass', 'planks', 'torch', 'lamp', 'farmland', 'boat'];   // kinds that count as "built by the player" (see `built`)
-const Blocks = {
-    defs: {},
-    define(id, def){
-        const d = this.defs[id] = Object.assign({
-            id, name: prettify(id), kind:'block', tag:'stone', solid:true,
-            hardness:1, tier:0, tool:null, drops:[[id, 1]], color:'#888888',
-        }, def);
-        if(d.built === undefined) d.built = BUILT_KINDS.includes(d.kind);
-        return translatedName(d, id);   // d.name follows the language (see nameOf)
-    },
-    get(id){ return this.defs[id] ?? null; },
-};
-const Content = {
-    ready: false, queue: [],
-    /** Run fn once the Recipe class exists (now, when it already does). */
-    later(fn){ if(this.ready) fn(); else this.queue.push(fn); },
-    flush(){ this.ready = true; for(const fn of this.queue.splice(0)) fn(); },
-};
-const STATION_TITLES = {};   // station -> panel title
-const CRAFT_STATIONS = [];   // stations that are plain recipe menus
-const STATION_VERBS  = {};   // craft station -> button text ('Craft', 'Weave'...)
-const STATION_ALSO   = {};   // craft station -> other recipe stations shown in its menu (workbench also lists 'hand')
-const NO_RECIPE_SEARCH = new Set();   // recipe-menu stations without a search bar (the loom: `search:false` in its spec). Every other station has one.
-const STATION_DRAW   = {};   // station -> (g, def, block, c, poly, cellIndex) custom drawing on the terrain buffer
-const MACHINES       = {};   // machine station -> { cfg, cells(), verb, idle, fancyFirst, noFuel, light, hint, blurb, listTitle }
-const PANEL_STATIONS = {};   // station -> { draw(s, block, L), w, h }: a station with its own menu (no slots, no recipes; see the heart stone)
-const TERRAIN_SPAWNS = [];   // { id, biome, chance } custom terrain scattered by generateWorld
-/** The cells (indexes) holding a placed machine of this kind. */
-function machineSet(kind){ return Theaya.machines[kind] || (Theaya.machines[kind] = new Set()); }
-/** Default input filter of a machine: anything that is an ingredient of one of its recipes. */
-const acceptsFor = station => item => !!item && Recipe.for(station).some(r => Object.keys(r.inputs).some(k => Recipe.matches(item, k)));
-/** Input / fuel / output slots of a machine (cfg = { input, fuel, output }). */
-const machineState = (cfg, accepts) => ({
-    input:  new Box(cfg.input,  accepts),
-    fuel:   new Box(cfg.fuel,   item => fuelValue(item) > 0),
-    output: new Box(cfg.output, () => false),
-    selected: null,   // id of the recipe the player picked (see selectMachineRecipe): the machine only works on this one
-    burn: 0, burnMax: 0, progress: 0, active: null, lit: false, status: '',   // set every tick (M.idle / working / needs fuel)
-});
-
-/** `look` for Items.define from a spec: only the keys that were given (so the defaults stay). */
-function lookOf(o){
-    const look = {};
-    for(const k of ['color', 'icon', 'accent', 'shape', 'piece', 'art', 'cooked']) if(o[k] !== undefined) look[k] = o[k];
-    return look;
-}
-/** A spec's `drop` as a drop list ('self' -> the element's own id). Legacy [id, min, max, chance, instead] rows pass through. */
-function normDrops(drop, selfId){
-    if(drop === undefined || drop === 'self') return [[selfId, 1]];
-    if(drop === null || drop === 'none') return [];
-    if(typeof drop === 'string') return [[drop, 1]];
-    return drop.map(e => Array.isArray(e) ? e : Object.assign({}, e, { id: e.id === 'self' ? selfId : e.id }));
-}
-/** Recipe station + output from a spec's `recipe`: { at, input, count, time }. */
-function addSpecRecipe(r, output){
-    Content.later(() => Recipe.add(r.at ?? 'workbench', r.count > 1 ? `${output}:${r.count}` : output, r.input ?? r.inputs ?? {}, { time: r.time, id: r.recipeId }));
-}
-/** A station's `recipes`: [{ input, output:{ id: n, ... }, time }]. The first output is the result, a second one a chance byproduct. */
-function addSpecRecipes(station, list){
-    Content.later(() => {
-        for(const r of list){
-            const outs = Object.entries(r.output ?? {});
-            if(!outs.length) continue;
-            const [oid, n] = outs[0], opts = { time: r.time ?? r.fuel, id: r.recipeId };
-            if(outs[1]) opts.byproduct = { id: outs[1][0], count: outs[1][1], chance: r.chance ?? 1 };
-            Recipe.add(station, n > 1 ? `${oid}:${n}` : oid, r.input ?? r.inputs ?? {}, opts);
-        }
-    });
-}
-/** defineRecipes('workbench', [[output, inputs, opts], ...]): several Recipe.add at once. */
-function defineRecipes(station, list){
-    Content.later(() => { for(const [out, inputs, opts] of list) Recipe.add(station, out, inputs, opts); });
-}
-
-const ELEMENT_TYPES = {};
-const ELEMENT_ALIASES = { terrian:'terrain', consumable:'food', crafting:'workbench' };
-function defineElement(spec){
-    if(!spec || !spec.id) throw new Error('defineElement: every element needs an id.');
-    const type = ELEMENT_ALIASES[spec.type] ?? spec.type ?? 'item', handler = ELEMENT_TYPES[type];
-    if(!handler) throw new Error(`defineElement('${spec.id}'): unknown type '${spec.type}' (use ${Object.keys(ELEMENT_TYPES).join(', ')}).`);
-    if(spec.stack != null) STACK_OF[spec.id] = spec.stack;
-    if(spec.texture != null) Textures.set(spec.id, spec.texture);
-    if(spec.name && spec.name !== prettify(spec.id) && !ENGLISH_NAMES[spec.id]) ENGLISH_NAMES[spec.id] = spec.name;   // custom English name (see nameOf)
-    handler(spec, type);
-    if(spec.recipe && !['creature', 'crop', 'skill', 'upgrade'].includes(type)) for(const r of [].concat(spec.recipe)) addSpecRecipe(r, spec.id);
-    return spec;
-}
-function defineElements(list){ for(const spec of list) defineElement(spec); return list; }
-
-ELEMENT_TYPES.item = o => {
-    Items.define(o.id, i => {
-        const it = o.build ? o.build(i) : new Material(i, 64, o.tier ?? 0);
-        if(o.fuel) it.package(new Fuel(o.fuel));
-        if(o.tags && o.tags.length) it.addTag(...o.tags);
-        return it;
-    }, lookOf(o));
-};
-const POISON_DEFAULT = [1.5, 12];   // damage per second, seconds
-ELEMENT_TYPES.food = o => {
-    Items.define(o.id, i => {
-        const it = new Consumable(i, o.hunger ?? 0, o.satruation ?? o.saturation ?? 0, o.instantHealth ?? 0).addTag('food', ...(o.tags ?? []));
-        if(o.poison){
-            const p = typeof o.poison === 'number' ? { chance: o.poison } : o.poison, [dps, secs] = p.apply ?? POISON_DEFAULT;
-            it.package(new Poisonous(p.chance ?? 1, secs, dps));
-        }
-        if(o.regen) it.package(new Regeneration(o.regen[0], o.regen[1]));
-        if(o.thirst) it.package(new Quench(o.thirst));          // a drink (milk)
-        if(o.returns) it.package(new ReturnsItem(o.returns));    // what's left after (an empty bucket)
-        return it;
-    }, Object.assign({ icon:'food' }, lookOf(o)));
-};
-
-const TEXTURE_KIND = { block:'block', hill:'soil' };   // textureType -> how the block is drawn (a block `kind`)
-const TOOL_TAG = { pickaxe:'stone', axe:'wood', shovel:'dirt', hoe:'plant' };
-const BEHAVIOR = {   // cellBehavior -> Blocks fields
-    empty:      { solid:false, replaceable:true },     // nothing in the way, placing a block just replaces it
-    passable:   { solid:false },                       // a block you can walk through
-    entityPass: { solid:true, passableFor:['animal', 'zombie'] },   // blocks you, creatures walk through
-    blocked:    { solid:true, passableFor:[] },        // blocks everything
-};
-ELEMENT_TYPES.block = (o, type) => {
-    const tool = o.tool ?? null;
-    const def = {
-        name: o.name ?? prettify(o.id), kind: o.kind ?? TEXTURE_KIND[o.textureType] ?? 'block', tool,
-        tag: o.tag ?? TOOL_TAG[tool] ?? 'stone', color: o.color ?? '#888888',
-        hardness: o.tier === -1 ? 10 : (o.hardness ?? 1), tier: Math.max(0, o.tier ?? 0),
-        drops: normDrops(o.drop, o.id),
-    };
-    if(o.textureType && !TEXTURE_KIND[o.textureType] && !o.kind) console.warn(`defineElement('${o.id}'): textureType '${o.textureType}' can't be drawn for a custom block yet; using a plain block (set kind).`);
-    Object.assign(def, BEHAVIOR[o.cellBehavior]);
-    if(type === 'terrain') def.natural = true;   // creatures can dig through it (see siegeSeconds)
-    if(o.emitLight) def.light = o.emitLight;
-    for(const k of ['accent', 'siege', 'solid', 'passableFor', 'replaceable', 'grow', 'init', 'placeState', 'safe', 'built', 'dropsFor', 'biome', 'draw']) if(o[k] !== undefined) def[k] = o[k];
-    Blocks.define(o.id, def);
-    if(type === 'terrain' && o.biome && o.spawn) TERRAIN_SPAWNS.push({ id: o.id, biome: o.biome, chance: o.spawn });
-    if(o.item !== false){
-        Items.define(o.id, i => { const b = new BlockItem(i, o.id, 64); if(o.tags && o.tags.length) b.addTag(...o.tags); return b; },
-            lookOf({ color: o.color ?? def.color, icon: o.icon ?? 'block', accent: o.accent, shape: o.shape }));
-    }
-};
-ELEMENT_TYPES.terrain = ELEMENT_TYPES.block;
-
-/** Registers a crop that is already in the `crops` table: its produce + seed items, then its wild plant block. */
-function registerCropItems(id){
-    const c = Crops.get(id), L = cropLook(id);
-    Items.define(c.produce, i => c.edible
-        ? new Consumable(i, c.hunger, c.saturation, c.health).addTag('crop', 'food')
-        : new Material(i, 64, 1).addTag('crop'), { color:L.produce, icon: L.shape === 'berries' ? 'berries' : 'produce', shape:L.shape, accent:L.plant, art:id });
-    if(c.seed === `${id}_seeds`) Items.define(c.seed, i => new CropSeedItem(i, id), { color:L.produce, icon:'seeds', accent:L.plant });
-}
-function registerCropBlock(id){
-    if(id === 'berries') return;
-    const c = Crops.get(id);
-    Blocks.define(`wild_${id}`, {
-        name:`Wild ${prettify(id)}`, kind:'plant', crop:id, tag:'plant', color:cropLook(id).plant, hardness:0.2, tool:'hoe', passableFor:['zombie'],
-        drops: Items.has(c.seed) ? [[c.seed, 1]] : [],
-        init(b){ if(!b.plant) b.plant = newPlant(id, c.ripeAge + Math.random() * 0.3 * (Math.min(c.rotAge, c.ripeAge * 2) - c.ripeAge)); },
-    });
-}
-ELEMENT_TYPES.crop = o => {
-    const entry = {
-        hunger: o.hunger, satruation: o.satruation ?? o.saturation, health: o.instantHealth, edible: o.edible, tier: o.tier, regrow: o.regrow,
-        seeds: o.seeds, seed: o.seed, farm: o.require === 'none' ? false : undefined, nearWater: o.require === 'water' ? true : o.nearWater,
-        water: o.thirst, rarity: o.rarity, biomes: o.biomes, growth: o.growth, produce: o.crop,
-    };
-    for(const k of Object.keys(entry)) if(entry[k] === undefined) delete entry[k];
-    crops[o.id] = entry;
-    Crops._cache.delete(o.id);
-    if(o.color) CROP_LOOKS[o.id] = { produce:o.color, plant:o.accent ?? '#5fae3f', form:o.form ?? 'leafy', shape:o.shape ?? 'round' };
-    registerCropItems(o.id);
-    registerCropBlock(o.id);
-};
-
-ELEMENT_TYPES.creature = o => {
-    const { type, health, hp, drops, recipe, tags, ...rest } = o;
-    if(rest.behavior && !rest.behaviour) rest.behaviour = rest.behavior;   // American spelling accepted too
-    CREATURES[o.id] = translatedName(Object.assign({ name: prettify(o.id), teamwork: 'selfish' }, rest, { hp: hp ?? health ?? 10, drops: (drops ?? []).map(d => Array.isArray(d) ? d : Object.assign({}, d)) }), o.id);
-};
-
-/** Structure types (defineElement type:'structure'), built into the world by Structures.generate. */
-const STRUCTURES = {};
-ELEMENT_TYPES.structure = o => {
-    const { type, recipe, ...rest } = o;
-    STRUCTURES[o.id] = translatedName(Object.assign({ name: prettify(o.id), biomes: [], count: [1, 1], radius: 2, minDist: 10, spacing: 10, parts: [], creatures: [] }, rest), o.id);
-};
-
-ELEMENT_TYPES.workbench = (o, type) => {
-    const station = o.workbenchTag || o.id, name = o.name ?? prettify(o.id), slots = o.slots, m = o.machine ?? {};
-    Items.define(o.id, i => { const it = new BlockItem(i, o.id, 16); if(o.tags && o.tags.length) it.addTag(...o.tags); return it; }, lookOf({ color: o.color, icon: o.icon ?? o.id, accent: o.accent }));
-    const def = Object.assign({
-        name, kind:'station', station, tag: o.tag ?? 'wood', color: o.color ?? '#9b6b3d',
-        hardness: o.hardness ?? 0.6, tool: o.tool ?? 'axe', passableFor: o.passableFor ?? ['zombie'],
-    }, o.block);
-    // the title follows the language: a custom `title` is used as is, otherwise the station's name (nameOf)
-    Object.defineProperty(STATION_TITLES, station, { get: () => o.title ?? nameOf(o.id), enumerable: true, configurable: true });
-    if(o.draw) STATION_DRAW[station] = o.draw;
-    if(slots && typeof slots === 'object'){   // a machine
-        const cfg = { input: slots.input ?? 4, fuel: slots.fuel ?? 1, output: slots.output ?? 2, fuelSeconds: m.fuelSeconds ?? 12 };
-        const noFuel = m.noFuel ?? slots.fuel == null;
-        // verb / idle / hint / blurb / listTitle: THEAYA_TEXT 'station.<station>.<field>' when it has one (see stationText),
-        // else the spec's own text, else a generic one
-        const txt = (field, own, generic, vars) => () => stationText(station, field, own, generic, vars);
-        MACHINES[station] = { cfg, cells: () => machineSet(station), fancyFirst: !!m.fancyFirst, noFuel, light: m.light ?? 0 };
-        for(const [field, fn] of Object.entries({
-            verb:      txt('verb', m.verb, 'station.generic.verb'),
-            idle:      txt('idle', m.idle, 'station.generic.idle'),
-            hint:      txt('hint', m.hint, 'station.generic.hint'),
-            blurb:     txt('blurb', m.blurb, noFuel ? 'station.generic.blurbNoFuel' : 'station.generic.blurb', { secs: cfg.fuelSeconds }),
-            listTitle: () => stationText(station, 'listTitle', m.listTitle, 'station.generic.listTitle', { name: STATION_TITLES[station] }),
-        })) Object.defineProperty(MACHINES[station], field, { get: fn, enumerable: true });
-        const accepts = m.accepts ?? acceptsFor(station);
-        def.init = b => { if(!b.input) Object.assign(b, machineState(cfg, accepts)); };
-    } else if(typeof slots === 'number'){   // a chest
-        def.init = b => { if(!b.box) b.box = new Box(slots); };
-    } else if(o.panel){                     // its own menu: panel:{ draw(s, block, L), w, h }
-        PANEL_STATIONS[station] = o.panel;
-    } else {                                // a recipe menu
-        CRAFT_STATIONS.push(station);
-        Object.defineProperty(STATION_VERBS, station, { get: () => stationText(station, 'verb', o.verb, 'station.generic.craft'), enumerable: true, configurable: true });
-        if(o.also) STATION_ALSO[station] = o.also;
-        if(o.search === false) NO_RECIPE_SEARCH.add(station);
-    }
-    if(o.init && !def.init) def.init = o.init;
-    if(o.onPlace) def.onPlace = o.onPlace;   // (x, y, block) after the player places it
-    Blocks.define(o.id, def);
-    if(o.recipes) addSpecRecipes(station, o.recipes);
-};
-ELEMENT_TYPES.container = ELEMENT_TYPES.workbench;
-
-ELEMENT_TYPES.skill = (o, type) => {
-    Skills.defs[o.id] = translatedName(Object.assign({ name: prettify(o.id), max: 5, color: '#cccccc' }, o, { kind: type === 'upgrade' ? 'upgrade' : 'skill' }), o.id);
-};
-ELEMENT_TYPES.upgrade = ELEMENT_TYPES.skill;
-
-// Wood (one set per naturalMaterials.logs entry)
-for(const t of logTypes){
-    const L = logLook(t);
-    Items.define(`${t}_log`,     id => new Material(id, 100, 1).package(new Fuel(2)).addTag('log', 'fuel', 'wood'), { color:L.bark, icon:'log', accent:L.planks });
-    Items.define(`${t}_planks`,  id => new BlockItem(id, id, 100).package(new Fuel(1)).addTag('planks', 'fuel', 'wood'), { color:L.planks, icon:'block' });
-    Items.define(`${t}_sapling`, id => new BlockItem(id, id, 100).addTag('sapling'), { color:L.leaves, icon:'sapling' });
-}
-Items.define('stick', id => new Material(id, 100, 0).addTag('stick'), { color:'#9a7146', icon:'stick' });
-
-// Nature blocks (every naturalMaterials.nature entry that isn't a floor)
-for(const [id, n] of Object.entries(naturalMaterials.nature)){
-    if(n.passable) continue;
-    Items.define(id, i => new BlockItem(i, i).addTag(toolClass(n.tool) === 'pickaxe' ? 'stone' : 'soil'), { color:NATURE_COLORS[id] ?? '#8a8a8a', icon:'block' });
-}
-
-// Ores and ingots (from materialList)
-for(const m of oreMaterials){
-    if(DIRECT_ORE_DROPS.includes(m)) continue;
-    Items.define(`raw_${m}`, id => new sMaterial(id, m, 100).addTag('raw_ore'), { color:MATERIAL_COLORS[m], icon:'raw' });
-}
-Items.define('coal',   id => new sMaterial(id, 'coal', 100).package(new Fuel(4)).addTag('fuel'), { color:MATERIAL_COLORS.coal, icon:'chunk' });
-Items.define('sulfer', id => new sMaterial(id, 'sulfer', 100), { color:MATERIAL_COLORS.sulfer, icon:'chunk' });
-for(const m of Object.keys(materialList)){
-    if(DIRECT_ORE_DROPS.includes(m)) continue;
-    Items.define(`${m}_ingot`, id => new sMaterial(id, m, 100).addTag('ingot'), { color:MATERIAL_COLORS[m], icon:'ingot' });
-}
-
-// Tools (Pickaxe / Axe / Shovel / Hoe are the engine's item.js classes).
-// Wooden tools are tier 1, stone tools tier 2. A hoe tills grass into
-// farmland, and its tier is the crop tier it can harvest.
-const SOIL_TAGS = ['dirt', 'sand', 'gravel', 'clay', 'farmland'];
-const HOE_TAGS  = ['grass', 'farmland', 'plant'];
-Items.define('wooden_hoe',     id => new Hoe(id, 1, 1.4, 60,  HOE_TAGS), { color:'#b98d55', icon:'hoe' });
-Items.define('stone_hoe',      id => new Hoe(id, 2, 1.9, 120, HOE_TAGS), { color:'#8a8a8a', icon:'hoe' });
-Items.define('wooden_pickaxe', id => new Pickaxe(id, 1, 1.2, 50,  ['stone', 'ore']), { color:'#b98d55', icon:'pickaxe' });
-Items.define('stone_pickaxe',  id => new Pickaxe(id, 2, 1.6, 110, ['stone', 'ore']), { color:'#8a8a8a', icon:'pickaxe' });
-Items.define('wooden_axe',     id => new Axe(id, 1, 1.6, 60,  ['wood', 'plant']), { color:'#b98d55', icon:'axe' });
-Items.define('stone_axe',      id => new Axe(id, 2, 2.2, 120, ['wood', 'plant']), { color:'#8a8a8a', icon:'axe' });
-Items.define('wooden_shovel',  id => new Shovel(id, 1, 1.6, 60,  SOIL_TAGS), { color:'#b98d55', icon:'shovel' });
-Items.define('stone_shovel',   id => new Shovel(id, 2, 2.2, 120, SOIL_TAGS), { color:'#8a8a8a', icon:'shovel' });
-for(const m of materialsFor('tool')){
-    Items.define(`${m}_pickaxe`, id => new sPickaxe(id, m), { color:MATERIAL_COLORS[m], icon:'pickaxe' });
-}
-// Fishing rods: one per tool metal (the hook). The metal's tier sets the lure and catch chance (see FISHING).
-for(const m of materialsFor('tool')){
-    Items.define(`${m}_fishing_rod`, id => new FishingRod(id, m), { color:MATERIAL_COLORS[m], icon:'rod', accent:'#e8e2d0' });
-}
-
-
-
-// Crops: produce (food, or a material when edible:false) + seeds, from the `crops` table
-for(const id of Crops.ids()) registerCropItems(id);
-Items.define('berry_bush',  id => new BlockItem(id, 'berry_bush', 24), { color:'#3c7a34', icon:'bush' });
-defineElements([
-    { id:'plant_fiber', type:'item', tier:0, tags:['fiber'],  color:'#8fb35a', icon:'fiber' },
-    // Fibers and fabric (the loom refines them): plant fiber -> thread, hemp -> cloth -> silk
-    { id:'flint',  type:'item', tier:1, tags:['flint'],  color:'#4a4a55', icon:'chunk' },
-    { id:'thread', type:'item', tier:1, tags:['thread'], color:'#e8dfc4', icon:'thread' },
-    { id:'cloth',  type:'item', tier:2, tags:['fabric'], color:'#cdb88e', icon:'cloth' },
-    { id:'silk',   type:'item', tier:4, tags:['fabric'], color:'#f1eafc', icon:'cloth', accent:'#c9b8ff' },
-]);
-
-/**
- * Gear tiers. Like metal pickaxes, gear made from a material is that
- * material's tier + 1 (wood = 1). Its binding:
- *   tier 1 -> plant fiber, tier 2-3 -> thread, tier 4+ -> silk.
- */
-const gearTier   = m => m === 'wood' ? 1 : m === 'stone' ? 2 : materialTier(m) + 1;
-const bindingFor = tier => tier <= 1 ? 'plant_fiber' : tier <= 3 ? 'thread' : 'silk';
-const WEAPON_METALS = materialsFor('weapon');
-const ARMOR_METALS  = materialsFor('armor');
-
 /** A bow / crossbow: range in cells, seconds between shots, damage multiplier. Shoots arrows. */
 class Launcher extends ItemComponent {
     static id = 'launcher';
@@ -2809,606 +728,28 @@ ItemComponent.register(Regeneration);
  * A bandage: using it heals `heal` health at once, then every bandage waits `cooldown` seconds
  * (player.bandageCd, one shared timer, see useItem / tickSurvival).   new Bandage(heal, cooldown)
  */
-const BANDAGE = { heal: 15, cooldown: 8 };   // health restored, seconds before the next bandage can be used
 class Bandage extends ItemComponent {
     static id = 'bandage';
     constructor(heal = 15, cooldown = 8){ super(); Object.assign(this, { heal, cooldown }); }
 }
 ItemComponent.register(Bandage);
 
-/**
- * Meat from animals. raw / cooked = [hunger, saturation]; `poison` = chance
- * that eating it RAW poisons you (cook it in the cooking pot). `grease` =
- * chance that cooking one also leaves a grease in the pot's output.
- */
-const MEATS = {
-    venison:      { raw:[4, 1], cooked:[15, 7],  poison:0.15, grease:0.5,  color:'#a8423a', art:'haunch' },
-    bear_meat:    { raw:[5, 1], cooked:[20, 9], poison:0.6,  grease:1,    color:'#8a3430', art:'slab' },
-    rabbit:       { raw:[3, 1], cooked:[10, 4],  poison:0.3,  grease:0.3,  color:'#d07a70', art:'small_leg' },
-    beef:         { raw:[4, 1], cooked:[17, 8],  poison:0.2,  grease:0.8,  color:'#b8403c', art:'steak' },
-    pork:         { raw:[4, 1], cooked:[17, 7],  poison:0.5,  grease:1,    color:'#e39a9a', art:'chop' },
-    chicken:      { raw:[3, 1], cooked:[12, 5],  poison:0.7,  grease:0.5,  color:'#f0c0b0', art:'drumstick' },
-    bird_meat:    { raw:[2, 0], cooked:[8, 3],   poison:0.4,  grease:0.3,  color:'#c86a5a', art:'wing' },
-    bacon:        { raw:[3, 1], cooked:[14, 7],  poison:0.3,  grease:1,    color:'#d9786e', art:'bacon' },   // dried from pork on the drying rack
-    rotten_flesh: { raw:[4, 0], cooked:null,     poison:1,                 color:'#6f7f4a', art:'rotten' },
-};
-const rawMeatId    = k => k === 'rotten_flesh' ? k : `raw_${k}`;
-const cookedMeatId = k => `cooked_${k}`;
-// Raw and cooked meat for every MEATS entry. Raw meat can poison you (the default poison: 1.5 damage/s for 12 s).
-for(const [k, m] of Object.entries(MEATS)){
-    defineElement({ id: rawMeatId(k), type:'food', hunger: m.raw[0], satruation: m.raw[1], poison:{ chance: m.poison }, tags:['meat', 'raw_meat'], color: m.color, icon:'meat', art: m.art ?? 'steak' });
-    if(m.cooked) defineElement({ id: cookedMeatId(k), type:'food', hunger: m.cooked[0], satruation: m.cooked[1], tags:['meat', 'cooked_meat'], color:'#8a5232', icon:'meat', accent: m.color, art: m.art ?? 'steak', cooked:true });
-}
 
-/**
- * Fish, caught with a fishing rod (see FISHING). raw / cooked = [hunger, saturation], `poison` = chance that eating it
- * raw poisons you, `heal` = health a cooked one restores, `grease` = chance cooking one leaves grease in the pot.
- * Which fish bites: weighted by `weight + perTier * (rod tier - 1)`, so better rods pull in the rarer fish more often.
- *   tin rod: cod 60%, salmon 30%, trout 10%      cobalt rod: cod 40%, salmon 39%, trout 21%
- */
-const FISH = {
-    cod:    { raw:[3, 1], cooked:[11, 5], poison:0.15, weight:60, perTier:0, color:'#b9ad8f', accent:'#e8e2d0' },
-    salmon: { raw:[4, 1], cooked:[15, 7], poison:0.2,  weight:30, perTier:4, grease:0.4, color:'#e98a6c', accent:'#7d8a96' },
-    trout:  { raw:[4, 2], cooked:[16, 7], poison:0.15, weight:10, perTier:3, heal:4, color:'#8fa36a', accent:'#d98aa0' },
-};
-const rawFishId    = k => `raw_${k}`;
-const cookedFishId = k => `cooked_${k}`;
-for(const [k, f] of Object.entries(FISH)){
-    defineElement({ id: rawFishId(k), type:'food', hunger: f.raw[0], satruation: f.raw[1], poison:{ chance: f.poison }, tags:['fish', 'raw_fish'], color: f.color, accent: f.accent, icon:'fish', art:`fish_${k}` });
-    defineElement({ id: cookedFishId(k), type:'food', hunger: f.cooked[0], satruation: f.cooked[1], instantHealth: f.heal ?? 0, tags:['fish', 'cooked_fish'], color:'#b07a45', accent: f.color, icon:'fish', art:`fish_${k}`, cooked:true });
-}
-/** A random fish id (raw) for a rod of this tier. */
-function rollFish(tier = 1){
-    const w = Object.entries(FISH).map(([k, f]) => [k, Math.max(0, f.weight + (f.perTier ?? 0) * (tier - 1))]);
-    let roll = Math.random() * w.reduce((a, [, n]) => a + n, 0);
-    for(const [k, n] of w){ roll -= n; if(roll <= 0) return rawFishId(k); }
-    return rawFishId(w[0][0]);
-}
-
-defineElements([
-    // Grease: left over from cooking meat. Makes better torches / lamps and better food.
-    { id:'grease', type:'item', tier:1, tags:['grease'], color:'#e8d38a', icon:'grease' },
-
-    // Leather and rubber. Animals drop raw (wet) leather, the drying rack dries it into leather,
-    // and the loom works leather + grease into rubber (boats need it).
-    { id:'raw_leather', type:'item', tier:0, tags:['hide'],    color:'#8a6a4a', icon:'hide', accent:'#5a4a8a' },
-    { id:'leather',     type:'item', tier:1, tags:['leather'], color:'#b07a45', icon:'hide' },
-    { id:'rubber',      type:'item', tier:1, tags:['rubber'],  color:'#3f3f46', icon:'rubber' },
-
-    // Dried meat (drying rack): each is food, no poison risk.
-    //   jerky = pork + beef dried together,  venison / bear / beef alone give their own kind
-    { id:'jerky',         type:'food', hunger:22, satruation:9, tags:['meat', 'dried_meat'], color:'#7a4632', icon:'meat', accent:'#a8604a' },
-    { id:'dried_beef',    type:'food', hunger:18, satruation:7,  tags:['meat', 'dried_meat'], color:'#8a4a3a', icon:'meat', accent:'#e8d8c0' },
-    { id:'venison_jerky', type:'food', hunger:18, satruation:7,  tags:['meat', 'dried_meat'], color:'#7a3a32', icon:'meat', accent:'#e8d8c0' },
-    { id:'bear_jerky',    type:'food', hunger:23, satruation:9, tags:['meat', 'dried_meat'], color:'#6a3028', icon:'meat', accent:'#e8d8c0' },
-
-    // Food made in the cooking pot
-    { id:'bread',          type:'food', hunger:18, satruation:7,  color:'#c98a45', icon:'food' },
-    { id:'cooked_rice',    type:'food', hunger:15, satruation:7,  color:'#f3efe2', icon:'food', accent:'#8a5a3a' },
-    { id:'baked_potato',   type:'food', hunger:13, satruation:6,  color:'#b8844a', icon:'produce', shape:'round', accent:'#6b4a2a' },
-    { id:'vegetable_stew', type:'food', hunger:34, satruation:14, thirst:12, instantHealth:4, color:'#c9742e', icon:'food', accent:'#6b4a2a' },
-
-    // Better food (cooked with grease): heals right away and / or regenerates health for a while.
-    { id:'fried_potatoes', type:'food', hunger:24, satruation:10, instantHealth:8,  tags:['fine_food'],                  color:'#e0b050', accent:'#8a5a2a', icon:'produce', shape:'round' },
-    { id:'garlic_bread',   type:'food', hunger:30, satruation:12, instantHealth:6,  tags:['fine_food'], regen:[0.5, 20], color:'#d9a050', accent:'#f3efe2', icon:'food' },
-    { id:'fried_rice',     type:'food', hunger:28, satruation:14, instantHealth:4,  tags:['fine_food'], regen:[0.6, 25], color:'#f0d890', accent:'#c07a3a', icon:'food' },
-    { id:'meat_pie',       type:'food', hunger:36, satruation:16, instantHealth:10, tags:['fine_food'], regen:[0.8, 20], color:'#b87838', accent:'#8a3a2a', icon:'food' },
-    { id:'hearty_stew',    type:'food', hunger:44, satruation:20, thirst:10, instantHealth:6,  tags:['fine_food'], regen:[1.2, 30], color:'#a84a2a', accent:'#6b4a2a', icon:'food' },
-
-    // Milk a cow with an empty bucket. Drinking it quenches thirst and gives the bucket back.
-    { id:'milk_bucket', type:'food', hunger:8, satruation:4, thirst:30, returns:'bucket', stack:1, tags:['milk', 'drink'],
-      color:'#9b6b3d', accent:'#f4f1e8', icon:'bucket' },
-]);
-
-/**
- * Kitchen food (no heat needed, made at the kitchen table) and more cooking pot dishes. The base foods
- * above are deliberately plain; the more ingredients a dish takes, the more it gives: `fine_food` dishes
- * heal at once (instantHealth) and / or regenerate health for a while (regen:[health/s, seconds]).
- * Recipes are in section 5 (search "Kitchen table").
- */
-defineElements([
-    // ingredients (made at the kitchen table)
-    { id:'flour', type:'item', tier:1, tags:['flour'], color:'#efe6d0', icon:'chunk' },
-    { id:'sugar', type:'item', tier:1, tags:['sugar'], color:'#f6f3ea', icon:'chunk', accent:'#d8d2c0' },
-
-    // simple cold food
-    { id:'trail_mix',    type:'food', hunger:16, satruation:6,  color:'#a8743a', accent:'#c0405a', icon:'food' },
-    { id:'nut_bar',      type:'food', hunger:18, satruation:8,  color:'#b8843c', accent:'#6b4a2a', icon:'food' },
-    { id:'berry_jam',    type:'food', hunger:10, satruation:5,  instantHealth:1, color:'#8a2a4a', accent:'#d8d2c0', icon:'food' },
-    { id:'jam_sandwich', type:'food', hunger:24, satruation:10, instantHealth:2, color:'#c98a45', accent:'#8a2a4a', icon:'food' },
-    { id:'onigiri',      type:'food', hunger:26, satruation:11, instantHealth:3, color:'#f3efe2', accent:'#2f3a30', icon:'food' },
-
-    // salads and sandwiches
-    { id:'garden_salad',    type:'food', hunger:22, satruation:9,  thirst:8,  instantHealth:5, tags:['fine_food'], regen:[0.4, 15], color:'#6fae4a', accent:'#d84a3a', icon:'food' },
-    { id:'fruit_salad',     type:'food', hunger:20, satruation:8,  thirst:10,  instantHealth:4, tags:['fine_food'], regen:[0.5, 15], color:'#b8405a', accent:'#e8c860', icon:'food' },
-    { id:'corn_salad',      type:'food', hunger:24, satruation:10, instantHealth:4, tags:['fine_food'], regen:[0.4, 20], color:'#e8c850', accent:'#d84a3a', icon:'food' },
-    { id:'meat_sandwich',   type:'food', hunger:36, satruation:15, instantHealth:6, tags:['fine_food'],                  color:'#c98a45', accent:'#6fae4a', icon:'food' },
-    { id:'fish_sandwich',   type:'food', hunger:32, satruation:13, instantHealth:6, tags:['fine_food'], regen:[0.5, 15], color:'#c98a45', accent:'#e98a6c', icon:'food' },
-    { id:'no_bake_cake',    type:'food', name:'No-Bake Cake', hunger:42, satruation:18, instantHealth:10, tags:['fine_food'], regen:[1.3, 35], color:'#e8c8a0', accent:'#8a2a4a', icon:'food' },
-
-    // sushi: rice + raw fish
-    { id:'cod_sushi',       type:'food', hunger:18, satruation:8,  instantHealth:2, tags:['fine_food', 'sushi'],                  color:'#f3efe2', accent:'#b9ad8f', icon:'fish' },
-    { id:'salmon_sushi',    type:'food', hunger:24, satruation:10, instantHealth:4, tags:['fine_food', 'sushi'], regen:[0.5, 15], color:'#f3efe2', accent:'#e98a6c', icon:'fish' },
-    { id:'trout_sushi',     type:'food', hunger:26, satruation:11, instantHealth:6, tags:['fine_food', 'sushi'], regen:[0.6, 20], color:'#f3efe2', accent:'#8fa36a', icon:'fish' },
-    { id:'sushi_platter',   type:'food', hunger:48, satruation:22, instantHealth:12, tags:['fine_food'], regen:[1.6, 40], color:'#f3efe2', accent:'#e98a6c', icon:'food' },
-
-    // cooking pot: baking (flour and sugar from the kitchen table; grease stands in for butter)
-    { id:'cookie',       type:'food', hunger:11, satruation:5,  instantHealth:1, color:'#b8843c', accent:'#4a3220', icon:'food' },
-    { id:'pancakes',     type:'food', hunger:26, satruation:11, instantHealth:4, tags:['fine_food'], regen:[0.4, 15], color:'#d9a860', accent:'#8a5a2a', icon:'food' },
-    { id:'pizza',        type:'food', hunger:46, satruation:20, instantHealth:8, tags:['fine_food'], regen:[1.0, 30], color:'#d9a050', accent:'#c0402a', icon:'food' },
-    { id:'cake',         type:'food', hunger:44, satruation:20, instantHealth:8, tags:['fine_food'], regen:[1.2, 40], color:'#f0d8a8', accent:'#b8405a', icon:'food' },
-    { id:'pumpkin_pie',  type:'food', hunger:40, satruation:18, instantHealth:8, tags:['fine_food'], regen:[1.0, 30], color:'#e8862a', accent:'#b87838', icon:'food' },
-    { id:'berry_pie',    type:'food', hunger:38, satruation:16, instantHealth:8, tags:['fine_food'], regen:[1.0, 30], color:'#8a2a4a', accent:'#b87838', icon:'food' },
-    { id:'dumplings',    type:'food', hunger:28, satruation:12, instantHealth:5, tags:['fine_food'], regen:[0.6, 20], color:'#efe6d0', accent:'#b87838', icon:'food' },
-
-    // cooking pot: soups and stews
-    { id:'tomato_soup',  type:'food', hunger:24, satruation:10, thirst:18, instantHealth:5, tags:['fine_food'],                  color:'#d03a2a', accent:'#f3efe2', icon:'food' },
-    { id:'pumpkin_soup', type:'food', hunger:30, satruation:13, thirst:15, instantHealth:6, tags:['fine_food'], regen:[0.5, 20], color:'#e8862a', accent:'#f3efe2', icon:'food' },
-    { id:'fish_stew',    type:'food', hunger:36, satruation:15, thirst:12, instantHealth:6, tags:['fine_food'], regen:[0.8, 25], color:'#c98a5a', accent:'#e98a6c', icon:'food' },
-    { id:'corn_chowder', type:'food', hunger:40, satruation:17, thirst:10, instantHealth:6, tags:['fine_food'], regen:[0.9, 28], color:'#e8c850', accent:'#f3efe2', icon:'food' },
-    { id:'curry_rice',   type:'food', hunger:56, satruation:26, instantHealth:10, tags:['fine_food'], regen:[1.6, 45], color:'#c98a2a', accent:'#f3efe2', icon:'food' },
-]);
-
-/**
- * Eggs. Chickens lay them where they stand (a creature's `lays`, see Mobs.layTick): an 'egg' block you walk
- * over (like a fern) holding up to EGGS.perCell eggs, picked up by hand (left click, or the wheel's "Pick up").
- * A raw egg is edible but can make you sick; cooked, they go into breakfasts, baking and egg dishes.
- */
-const EGGS = { perCell: 3 };
-defineElements([
-    { id:'egg',         type:'food', hunger:3,  satruation:1, poison:{ chance:0.25 }, tags:['egg'], color:'#f1e6cf', accent:'#d8c8a8', icon:'food' },
-    { id:'boiled_egg',  type:'food', hunger:9,  satruation:4, tags:['egg_dish'], color:'#f6f3ea', accent:'#f0c040', icon:'food', cooked:true },
-    { id:'fried_egg',   type:'food', hunger:12, satruation:5, instantHealth:1, tags:['egg_dish'], color:'#f6f3ea', accent:'#f0b030', icon:'food', cooked:true },
-    { id:'omelette',    type:'food', hunger:26, satruation:11, instantHealth:4, tags:['fine_food', 'egg_dish'], regen:[0.4, 15], color:'#f0d060', accent:'#d84a3a', icon:'food' },
-    { id:'egg_fried_rice', type:'food', hunger:32, satruation:15, instantHealth:5, tags:['fine_food'], regen:[0.7, 25], color:'#f0d890', accent:'#f0c040', icon:'food' },
-    { id:'egg_drop_soup',  type:'food', hunger:16, satruation:7, thirst:18, instantHealth:3, color:'#f0d890', accent:'#6fae4a', icon:'food' },
-    { id:'quiche',      type:'food', hunger:34, satruation:15, instantHealth:6, tags:['fine_food'], regen:[0.8, 20], color:'#e8c060', accent:'#b87838', icon:'food' },
-    { id:'muffin',      type:'food', hunger:16, satruation:7, instantHealth:2, color:'#c98a45', accent:'#8a2a4a', icon:'food' },
-    // kitchen table
-    { id:'egg_sandwich',  type:'food', hunger:24, satruation:10, instantHealth:3, color:'#c98a45', accent:'#f0c040', icon:'food' },
-    { id:'deviled_eggs',  type:'food', hunger:18, satruation:8, instantHealth:3, tags:['fine_food'], regen:[0.3, 15], color:'#f6f3ea', accent:'#e8a040', icon:'food' },
-    { id:'potato_salad',  type:'food', hunger:26, satruation:11, instantHealth:4, tags:['fine_food'], regen:[0.4, 15], color:'#efe6b8', accent:'#6fae4a', icon:'food' },
-    // more pot food without eggs
-    { id:'roasted_corn',  type:'food', hunger:10, satruation:4, color:'#e8b040', accent:'#7a9a40', icon:'food', cooked:true },
-    { id:'popcorn',       type:'food', hunger:8,  satruation:3, color:'#fbf3d8', accent:'#c0402a', icon:'food' },
-    { id:'stuffed_pepper',type:'food', hunger:30, satruation:13, instantHealth:5, tags:['fine_food'], regen:[0.5, 20], color:'#c0402a', accent:'#f3efe2', icon:'food' },
-]);
-// The egg a chicken lays: walk-over, like a fern, picked up by hand. b.count = eggs in the cell (1..EGGS.perCell).
-Blocks.define('egg', {
-    kind:'pickup', tag:'plant', solid:false, replaceable:false, color:'#f1e6cf', accent:'#d8c8a8', hardness:-1, tool:null,
-    drops: [['egg', 1]],
-    dropsFor: b => [['egg', Math.max(1, b.count || 1)]],
-    init(b){ if(!b.count) b.count = 1; },
-    draw(g, def, b, c){   // a little clutch on a tuft of straw
-        g.noStroke(); g.fill(0, 0, 0, 40); g.ellipse(c.x + 1, c.y + 7, 24, 9);
-        g.stroke('#b89a58'); g.strokeWeight(1.2);
-        for(let k = -3; k <= 3; k++) g.line(c.x + k * 3, c.y + 8, c.x + k * 3.6 + (k % 2 ? 2 : -2), c.y + 3);
-        const spots = [[0, 0], [-6, 2], [6, 1]];
-        for(let k = 0; k < Math.min(EGGS.perCell, b.count || 1); k++){
-            const [dx, dy] = spots[k];
-            g.stroke(shade(def.color, -0.35)); g.strokeWeight(1); g.fill(def.color);
-            g.ellipse(c.x + dx, c.y + dy, 8, 10);
-            g.noStroke(); g.fill(255, 255, 255, 140); g.ellipse(c.x + dx - 1.5, c.y + dy - 2, 2.5, 3.5);
-        }
-    },
-});
-
-/**
- * Drinks (tag 'drink'): mostly thirst, a little food. Smoothies and juices are made cold at the kitchen
- * table, teas are brewed in the cooking pot. Both need water from a canteen / bucket ('@water').
- * Foods with a `thirst` field but no 'drink' tag (soups, stews, fruit salad) are eaten, and quench a bit too.
- */
-defineElements([
-    { id:'berry_smoothie', type:'food', hunger:6, satruation:3, thirst:30, instantHealth:2, tags:['drink', 'smoothie'], color:'#b8405a', accent:'#f3efe2', icon:'food', art:'smoothie' },
-    { id:'green_smoothie', type:'food', hunger:7, satruation:3, thirst:30, instantHealth:3, tags:['drink', 'smoothie', 'fine_food'], regen:[0.3, 15], color:'#7fae4a', accent:'#f3efe2', icon:'food', art:'smoothie' },
-    { id:'pumpkin_smoothie', type:'food', hunger:9, satruation:4, thirst:26, instantHealth:3, tags:['drink', 'smoothie'], color:'#e8862a', accent:'#f3efe2', icon:'food', art:'smoothie' },
-    { id:'tomato_juice',   type:'food', hunger:4, satruation:2, thirst:28, instantHealth:1, tags:['drink', 'juice'], color:'#d03a2a', accent:'#6fae4a', icon:'food', art:'juice' },
-    { id:'carrot_juice',   type:'food', hunger:4, satruation:2, thirst:28, instantHealth:1, tags:['drink', 'juice'], color:'#e87a2a', accent:'#6fae4a', icon:'food', art:'juice' },
-    { id:'sugar_cane_juice', type:'food', hunger:3, satruation:1, thirst:32, tags:['drink', 'juice'], color:'#c8e0a0', accent:'#7fbf5a', icon:'food', art:'juice' },
-    { id:'ginger_tea',     type:'food', hunger:2, satruation:1, thirst:34, instantHealth:3, tags:['drink', 'tea'], color:'#c8a050', accent:'#f3efe2', icon:'food', art:'tea' },
-    { id:'berry_tea',      type:'food', hunger:2, satruation:1, thirst:34, instantHealth:2, tags:['drink', 'tea'], color:'#8a2a4a', accent:'#f3efe2', icon:'food', art:'tea' },
-    { id:'corn_tea',       type:'food', hunger:3, satruation:1, thirst:34, tags:['drink', 'tea'], color:'#c89a40', accent:'#f3efe2', icon:'food', art:'tea' },
-    { id:'spiced_tea',     type:'food', hunger:4, satruation:2, thirst:40, instantHealth:4, tags:['drink', 'tea', 'fine_food'], regen:[0.5, 20], color:'#a8602a', accent:'#f3efe2', icon:'food', art:'tea' },
-]);
-/** A drink (smoothie, tea, milk): drunk, not eaten (tag 'drink'). */
-const isDrink = item => !!(item && item.hasTag && item.hasTag('drink'));
-
-defineElements([
-    // Biotics: hemp + rotten flesh brewed in the cooking pot. Not food, it's what bandages are made with.
-    { id:'biotics', type:'item', tier:2, tags:['biotic'], color:'#7fae5a', icon:'grease', accent:'#3f6a3a' },
-    // Bandage (loom): heals 15 at once. One cooldown is shared by every bandage, so you can't chain them.
-    { id:'bandage', type:'item', stack:16, tags:['bandage'], color:'#efe6d0', accent:'#c0402a', icon:'bandage',
-      build: id => new Material(id, 16, 2).package(new Bandage(BANDAGE.heal, BANDAGE.cooldown)) },
-]);
-
-// Melee weapons: one cell of reach (you must stand next to the target, like mining).
-Items.define('wooden_sword', id => new Sword(id, 7, 4, 1, 0, 80).addTag('melee'), { color:'#b98d55', icon:'sword' });
-for(const m of WEAPON_METALS){
-    const t = gearTier(m);
-    Items.define(`${m}_sword`, id => new sWeapon(id, m, 4 + 3 * t, 4, 1, 0, 90 + 45 * t).addTag('sword', 'melee'), { color:MATERIAL_COLORS[m], icon:'sword' });
-}
-// Ranged weapons: shoot arrows from a distance (range in cells).
-Items.define('bow',      id => new Bow(id, 1, 25, 'arrow', 0, 800, 'arrow', 150, 20).package(new Launcher(5, 1.0, 1.0)), { color:'#9a6b3a', icon:'bow' });
-Items.define('crossbow', id => new Bow(id, 1, 25, 'arrow', 0, 800, 'arrow', 260, 30).package(new Launcher(7, 1.6, 1.6)).addTag('crossbow'), { color:'#7a5a3a', icon:'crossbow' });
-Items.define('flint_arrow', id => new Ammo(id, 'arrow', 5, 0, 100).addTag('arrow'), { color:'#4a4a55', icon:'arrow' });
-for(const m of WEAPON_METALS){
-    Items.define(`${m}_arrow`, id => new Ammo(id, 'arrow', 5 + 2 * gearTier(m), 0, 64).addTag('arrow'), { color:MATERIAL_COLORS[m], icon:'arrow' });
-}
-
-/**
- * Armor: 4 pieces per set. Fabric sets (cloth, silk) are made on the loom,
- * metal sets (every materialList entry with 'armor' in its sets) on the
- * workbench. Defense = piece share * set multiplier. See damagePlayer().
- */
-const ARMOR_PIECES = [
-    { key:'helmet',     fabric:'hood',     slot:'head',  share:2, cost:3, cls: Helmet },
-    { key:'chestplate', fabric:'tunic',    slot:'chest', share:5, cost:5, cls: Chestplate },
-    { key:'leggings',   fabric:'trousers', slot:'legs',  share:4, cost:4, cls: Leggings },
-    { key:'boots',      fabric:'boots',    slot:'feet',  share:2, cost:2, cls: Boots },
-];
-const ARMOR_SETS = {};   // set id -> { pieces: [itemId per ARMOR_PIECES], tier, ... }
-const defenseOf = (share, mult) => Math.max(1, Math.round(share * mult));
-for(const [fab, mult, dur, tier] of [['cloth', 0.5, 60, 1], ['silk', 1, 120, 4]]){
-    ARMOR_SETS[fab] = { tier, pieces: ARMOR_PIECES.map(p => {
-        const id = `${fab}_${p.fabric}`;
-        Items.define(id, i => new p.cls(i, defenseOf(p.share, mult), 0, dur, p.slot), { color: fab === 'silk' ? '#e9e0fb' : '#cdb88e', icon:'armor', piece:p.slot });
-        return id;
-    }) };
-}
-for(const m of ARMOR_METALS){
-    const t = gearTier(m), mult = 0.6 + 0.35 * t;
-    ARMOR_SETS[m] = { tier: t, pieces: ARMOR_PIECES.map(p => {
-        const id = `${m}_${p.key}`;
-        Items.define(id, i => new sArmor(i, m, defenseOf(p.share, mult), 0, 100 + 40 * t, p.slot), { color:MATERIAL_COLORS[m], icon:'armor', piece:p.slot });
-        return id;
-    }) };
-}
-
-// Water
-Items.define('canteen', id => new Canteen(id, 3), { color:'#7a8f9a', icon:'canteen' });
-Items.define('bucket',  id => new Bucket(id, 10),  { color:'#9b6b3d', icon:'bucket' });
-
-
-
-/* ---------------------------------------------------------------------
- * 4. Blocks: what can sit in a cell
- *   Blocks.define(id, {
- *     name, kind ('stone'|'soil'|'ore'|'tree'|'sapling'|'plant'|'fern'|'farmland'|
- *                 'planks'|'station'|'wall'|'door'|'glass'|'torch'|'ore_heart'),
- *     tag        what tools' `effective` lists match ('stone','ore','wood','plant','dirt','sand','gravel','clay','farmland')
- *     solid      true = the cell can't be walked through (default true). Sand and torches
- *                are walk-over blocks (solid:false) that can still be dug up / picked up.
- *     passableFor  movers that CAN go through a solid block: ['player'] (doors),
- *                  ['animal', 'zombie'] (farmland: blocks only the player, so crops aren't trampled)
- *                  Movers: 'player', 'animal', 'zombie' ('bird' flies over everything).
- *     replaceable  true = placing a block / tilling just removes it (ferns)
- *     hardness   relative to stone (1); < 0 instant, >= 10 unbreakable. See miningInfo()
- *     tier       0 = anything (hands too) breaks it; > 0 needs a `tool` of that tier or higher
- *     tool       'pickaxe' | 'axe' | 'shovel' | 'hoe' (the tool class it needs / that mines it faster)
- *     drops      [[itemId, min, max = min, chance = 1, insteadId], ...]   or dropsFor(blockState) -> same
- *                (insteadId: what drops when the chance misses, e.g. gravel: flint OR gravel)
- *     grow       { into: blockId, seconds }  turns into another block over time
- *     siege      'wood' | 'stone' | 'glass': hostile creatures can break it (see CREATURES `breaks`)
- *     light      glow radius in px (torches); `safe` = no hostile spawns within that many cells
- *     built      true = something the player builds (natural regrowth keeps away from it)
- *     init(b)    fills in a new block's state (containers, plants...)
- *     placeState()  state given to a block placed by the player
- *     station    'workbench' | 'forge' | 'chest'
- *     color, accent, ...  for drawing
- *   })
- * --------------------------------------------------------------------- */
-
-// naturalMaterials.nature: every entry that isn't a floor is a block (solid, except WALKABLE_SOIL)
-const WALKABLE_SOIL = ['sand'];   // you walk over these but can still dig them up
-for(const [id, n] of Object.entries(naturalMaterials.nature)){
-    if(n.passable) continue;
-    const tool = toolClass(n.tool);
-    Blocks.define(id, {
-        kind: tool === 'pickaxe' ? 'stone' : 'soil',
-        tag:  tool === 'pickaxe' ? 'stone' : id,
-        color: NATURE_COLORS[id] ?? '#888888',
-        hardness: n.hardness ?? 1, tier: n.tier ?? 0, tool,
-        solid: !WALKABLE_SOIL.includes(id),
-        drops: id === 'gravel' ? [{ id:'gravel', linked:true, priority:0 }, { id:'flint', chance:0.5, linked:true, priority:1 }] : [[id, 1]],   // gravel: 50% flint, otherwise the gravel itself
-    });
-}
-// Sand dunes: piled-up sand ridges in the desert. Unlike loose sand you can't walk over them.
-Blocks.define('sand_dune', {
-    name:'Sand Dune', kind:'soil', tag:'sand', color:'#d2b46a', hardness:0.35, tool:'shovel',
-    drops: [['sand', 2, 3]],
-});
-
-// materialList ores (hardness: materialList[m].hardness, default 1 = stone)
-for(const m of oreMaterials){
-    const tier = materialTier(m);
-    Blocks.define(`${m}_ore`, {
-        kind:'ore', tag:'ore', material:m, color:'#6c6c6c', accent:MATERIAL_COLORS[m],
-        hardness: materialList[m].hardness ?? 1, tier, tool:'pickaxe',
-        drops: [[oreDropOf(m), 1, tier <= 2 ? 2 : 1]],
-    });
-    // Ore heart: can't be mined, slowly grows its ore back around it (see tickOreHearts)
-    Blocks.define(`${m}_ore_heart`, {
-        name:`${prettify(m)} Ore Heart`, kind:'ore_heart', tag:'ore', material:m, color:'#4e4e56', accent:MATERIAL_COLORS[m],
-        hardness:10, tier, tool:'pickaxe', drops: [], light: 45,
-    });
-}
-
-// naturalMaterials.logs: a tree, sapling and planks block per log type
-for(const t of logTypes){
-    const L = logLook(t), log = naturalMaterials.logs[t];
-    Blocks.define(`${t}_tree`, {
-        kind:'tree', tag:'wood', tree:t, color:L.bark, accent:L.leaves, conifer:!!L.conifer, passableFor:['zombie'],
-        hardness: log.hardness ?? 0.6, tier: log.tier ?? 0, tool: toolClass(log.tool ?? 'axe'),
-        drops: [[`${t}_log`, 3, 5], [`${t}_sapling`, 1, 1, 0.6]],
-    });
-    Blocks.define(`${t}_sapling`, {
-        kind:'sapling', tag:'plant', tree:t, color:L.leaves, hardness:-1, tool:'axe',
-        grow: { into:`${t}_tree`, seconds:90 },
-    });
-    Blocks.define(`${t}_planks`, {
-        kind:'planks', tag:'wood', siege:'wood', color:L.planks, hardness: log.hardness ?? 0.6, tool:'axe',
-    });
-}
-
-/*
- * Plants. Every plant block keeps `b.plant = { crop, age (in game days), dry (days) }`
- * (see section 9 for growing / harvesting). Wild plants and berry bushes
- * grow without water; crops on farmland need the farmland's water.
- */
-const newPlant = (crop, age = 0) => ({ crop, age, dry: 0 });
-Blocks.define('berry_bush', {
-    name:'Berry Bush', kind:'plant', crop:'berries', tag:'plant', color:'#3c7a34', hardness:0.2, tool:'axe', passableFor:['zombie'],
-    drops: [['berry_bush', 1]],
-    init(b){ if(!b.plant) b.plant = newPlant('berries', Crops.get('berries').ripeAge); },
-    placeState: () => ({ plant: newPlant('berries', 0) }),
-});
-// A wild plant for every other crop (rare, see FARM.wildChance)
-for(const id of Crops.ids()) registerCropBlock(id);
-
-// Ferns: walk-through ground cover. Gather them for plant fibers (and sometimes a seed).
-Blocks.define('fern', {
-    kind:'fern', tag:'plant', solid:false, replaceable:true, color:'#4f9a46', hardness:-1, tool:'hoe',
-    drops: [['plant_fiber', 1]],
-});
-
-// Farmland: tilled grass that holds water (FARM.waterMax) and works like a container (open it with E or the wheel):
-// FARM.slots seedling slots (one seed each, all the same crop, each grows on its own) and a water slot that pours
-// a bucket / canteen into the soil. Solid for the player only, so the crops don't get trampled.
-// State: b.water, b.seeds (Box), b.intake (Box, 1 slot), b.plants[k] = { crop, age, dry, item } for seed slot k.
-Blocks.define('farmland', {
-    kind:'farmland', tag:'farmland', station:'farmland', passableFor:['animal', 'zombie'], color:'#6b4a2e', hardness:0.3, tool:'hoe',
-    drops: [],
-    dropsFor: b => {   // the seeds in its slots come back
-        const n = {};
-        for(const it of (b.seeds ? b.seeds.items : [])) if(it) n[it.id] = (n[it.id] || 0) + it.count;
-        return Object.entries(n);
-    },
-    init(b){ initFarmland(b); },
-});
-Object.defineProperty(STATION_TITLES, 'farmland', { get: () => nameOf('farmland'), enumerable: true, configurable: true });
-
-// Stations, containers, base building and the boat. Each spec makes the item, the block and the recipe that crafts it
-// (see defineElement). Zombies shamble through workbenches / looms / cooking pots / drying racks / chests (but not doors or the forge).
-/*
- * Heart Stone: a station with its own menu. Placing it moves your spawn point next to it, and it slowly
- * repairs blocks monsters have damaged (their `cracks`) within its radius, continuously through the day.
- * Each upgrade has HEART_STONE.maxLevel levels; costs[k] is the price of going from level k+1 to k+2.
- */
-const HEART_STONE = {
-    maxLevel: 5,
-    radius: [3, 4, 5, 6, 7],                   // repair radius in cells, per level
-    rate:   [0.02, 0.05, 0.09, 0.14, 0.20],    // share of a block's health repaired per in game day, per level
-    costs: {
-        radius: [
-            { oak_log:10, tin_ingot:4 },
-            { pine_log:12, copper_ingot:5 },
-            { ash_log:14, iron_ingot:6 },
-            { cedar_log:16, steel_ingot:6, gold_ingot:2 },
-        ],
-        rate: [
-            { cedar_log:10, zinc_ingot:4 },
-            { oak_log:12, bronze_ingot:5 },
-            { pine_log:14, nickel_ingot:6 },
-            { ash_log:16, galvanized_steel_ingot:6, gold_ingot:2 },
-        ],
-    },
-};
-
-defineElements([
-    // ----- stations -----
-    // the stations' texts (verbs, idle text, blurbs...) are in THEAYA_TEXT: 'station.<station>.<field>'
-    { id:'workbench', type:'workbench', icon:'workbench', color:'#9b6b3d', also:['hand'], recipe:{ at:'hand', input:{ '#planks':4 } } },
-    { id:'loom',      type:'workbench', icon:'loom',      color:'#a8834f', search:false, recipe:{ input:{ plant_fiber:5, oak_log:4, stone:2 } } },
-    {   // a recipe menu for food that needs no heat (see "Kitchen table" in section 5)
-        id:'kitchen_table', type:'workbench', workbenchTag:'kitchen', icon:'kitchen', color:'#c9a878', accent:'#e8e2d0',
-        draw(g, def, b, c){   // a counter with a cutting board, a knife and a bowl
-            g.noStroke(); g.fill(shade(def.color, -0.35)); g.rect(c.x - 13, c.y + 5, 4, 8); g.rect(c.x + 9, c.y + 5, 4, 8);
-            g.fill(def.color); g.stroke(shade(def.color, -0.4)); g.strokeWeight(1.2); g.rect(c.x - 16, c.y - 9, 32, 15, 2);
-            g.noStroke(); g.fill('#8a6a3a'); g.rect(c.x - 12, c.y - 7, 14, 9, 2);                     // cutting board
-            g.fill('#d8dde2'); g.rect(c.x - 9, c.y - 3, 8, 2); g.fill('#6b4a2a'); g.rect(c.x - 1, c.y - 3, 4, 2);   // knife
-            g.fill('#e8e2d0'); g.ellipse(c.x + 8, c.y - 2, 10, 6);                                     // bowl
-            g.fill('#6fae4a'); g.ellipse(c.x + 8, c.y - 3, 6, 3);
-        },
-        recipe:{ input:{ ash_planks:6, stick:2, stone:1 } },
-    },
-    {   // a cooking pot is a machine: slots + one recipe at a time + fuel
-        id:'cooking_pot', type:'workbench', workbenchTag:'pot', icon:'pot', color:'#5a5f66', tag:'stone', hardness:0.8, tool:'pickaxe',
-        slots:{ input:4, fuel:1, output:2 },
-        machine:{ fuelSeconds:12, fancyFirst:true, light:70, accepts: isCookable },
-        recipe:{ input:{ clay:3, stone:2, stick:2 } },
-    },
-    {
-        id:'forge', type:'workbench', icon:'furnace', color:'#8a6656', tag:'stone', hardness:1, tool:'pickaxe', passableFor:[],
-        slots:{ input:4, fuel:1, output:2 },
-        machine:{ fuelSeconds:12, light:95, accepts: isSmeltable },
-        recipe:{ input:{ stone:6, clay:4 } },
-    },
-    {   // no fuel slot = needs no fuel
-        id:'drying_rack', type:'workbench', workbenchTag:'rack', icon:'rack', color:'#a8834f',
-        slots:{ input:4, output:2 },
-        machine:{ fancyFirst:true, accepts: isDryable },
-        draw(g, def, b, c){   // a wooden frame with strips of meat and hide hanging on it
-            g.stroke(shade(def.color, -0.5)); g.strokeWeight(3);
-            g.line(c.x - 14, c.y + 13, c.x - 14, c.y - 12); g.line(c.x + 14, c.y + 13, c.x + 14, c.y - 12); g.line(c.x - 16, c.y - 10, c.x + 16, c.y - 10);
-            g.line(c.x - 14, c.y + 13, c.x - 18, c.y + 14); g.line(c.x + 14, c.y + 13, c.x + 18, c.y + 14);
-            g.noStroke();
-            const full = !!b._full;
-            g.fill('#9a4a3a'); g.rect(c.x - 10, c.y - 8, 5, full ? 14 : 10, 2);
-            g.fill('#b07a45'); g.rect(c.x - 2, c.y - 8, 7, full ? 17 : 12, 2);
-            g.fill('#7a3a32'); g.rect(c.x + 8, c.y - 8, 4, full ? 12 : 9, 2);
-        },
-        recipe:{ input:{ pine_planks:4, stick:4, plant_fiber:2 } },
-    },
-    { id:'chest', type:'container', icon:'chest', color:'#a0703a', slots: CHEST_SLOTS, recipe:{ input:{ '#planks':8 } } },
-    {   // spawn point + slow repairs around it (see HEART_STONE, tickHeartStones, drawHeartStonePanel)
-        id:'heart_stone', type:'workbench', icon:'heart_stone', color:'#7d7a86', accent:'#e0506e', tag:'stone', hardness:1.2, tool:'pickaxe',
-        block:{ passableFor:[], light:40 },
-        panel:{ w:470, h:300, draw: (s, b, L) => drawHeartStonePanel(s, b, L) },
-        init(b){ if(b.radiusLvl == null) b.radiusLvl = 1; if(b.rateLvl == null) b.rateLvl = 1; },
-        onPlace(x, y){ setHeartSpawn(cellIndex(x, y)); },
-        draw(g, def, b, c){   // a stone plinth with a glowing heart-shaped crystal on top
-            g.fill(shade(def.color, -0.15)); g.stroke(shade(def.color, -0.5)); g.strokeWeight(1.5);
-            g.rect(c.x - 14, c.y + 2, 28, 11, 3);
-            g.fill(def.color); g.rect(c.x - 10, c.y - 2, 20, 6, 2);
-            g.noStroke(); g.fill(224, 80, 110, 70); g.ellipse(c.x, c.y - 9, 26, 24);   // glow
-            g.fill(def.accent); g.stroke(shade(def.accent, -0.45)); g.strokeWeight(1.2);
-            g.beginShape();
-            g.vertex(c.x, c.y - 1);
-            g.bezierVertex(c.x - 13, c.y - 9, c.x - 8, c.y - 20, c.x, c.y - 14);
-            g.bezierVertex(c.x + 8, c.y - 20, c.x + 13, c.y - 9, c.x, c.y - 1);
-            g.endShape(CLOSE);
-            g.noStroke(); g.fill(255, 255, 255, 150); g.ellipse(c.x - 4, c.y - 12, 4, 3);
-        },
-        recipe:{ input:{ stone:12, clay:4, tin_ingot:2 } },
-    },
-
-    // ----- the boat: sits on a water cell. Step onto it from the shore and you're aboard: every water cell is walkable for you
-    //       and the boat sails along with you. Step onto land and you leave it where it is. Break it (axe, by hand) to get it back.
-    {
-        id:'boat', type:'block', kind:'boat', tool:'axe', hardness:0.5, cellBehavior:'passable', color:'#a77b4a', icon:'boat', accent:'#3f3f46', tags:['boat'],
-        recipe:{ input:{ '#planks':8, rubber:4 } },
-    },
-
-    // ----- base building -----
-    { id:'wooden_wall', type:'block', kind:'wall', tool:'axe', tag:'wood', siege:'wood', hardness:0.8, color:'#a77b4a', icon:'wall', tags:['wall'],
-      recipe:{ input:{ '#planks':3 }, count:2 } },
-    { id:'stone_wall', type:'block', kind:'wall', tool:'pickaxe', tier:1, tag:'stone', siege:'stone', hardness:1.4, color:'#8d8d8d', icon:'wall', tags:['wall'],
-      recipe:{ input:{ stone:3 }, count:2 } },
-    { id:'wooden_door', type:'block', kind:'door', tool:'axe', tag:'wood', siege:'wood', hardness:0.6, passableFor:['player'], color:'#93683c', icon:'door', tags:['door'],
-      recipe:{ input:{ '#planks':4, stick:2 } } },
-    // stone door: monsters break it like a stone wall (siege 'stone'); only the player walks through
-    { id:'stone_door', type:'block', kind:'door', tool:'pickaxe', tier:1, tag:'stone', siege:'stone', hardness:1.2, passableFor:['player'], color:'#8d8d8d', icon:'door', tags:['door'],
-      recipe:{ input:{ stone:5, stick:2 } } },
-    { id:'glass', type:'block', kind:'glass', tag:'stone', siege:'glass', hardness:0.3, color:'#bfe3ea', icon:'glass', stack:16,
-      recipe:{ at:'forge', input:{ sand:1 }, time:8 } },
-
-    // ----- lights -----
-    // Torch: lights the area around it and stops hostile creatures spawning nearby. You walk over it.
-    { id:'torch', type:'block', kind:'torch', tag:'wood', hardness:-1, cellBehavior:'passable', emitLight: TORCH.light, safe: TORCH.safe,
-      color:'#ffb347', icon:'torch', tags:['torch', 'light'], stack:50,
-      recipe:[ { at:'hand', input:{ stick:1, coal:1 }, count:4 },
-               { at:'hand', input:{ stick:2, plant_fiber:2 }, count:2, recipeId:'hand:torch_fiber' } ] },   // before you have coal
-    // Better lights made with grease: a brighter torch, and an oil lamp (brightest, keeps monsters furthest away)
-    { id:'grease_torch', type:'block', kind:'torch', tag:'wood', hardness:-1, cellBehavior:'passable', emitLight: TORCH.greaseLight, safe: TORCH.greaseSafe,
-      color:'#ffd27a', icon:'torch', accent:'#e8d38a', tags:['torch', 'light'], stack:50,
-      recipe:{ at:'hand', input:{ stick:2, grease:1, plant_fiber:1 }, count:4 } },   // brighter, keeps monsters further away
-    { id:'oil_lamp', type:'block', kind:'lamp', tag:'stone', hardness:-1, cellBehavior:'passable', emitLight: TORCH.lampLight, safe: TORCH.lampSafe,
-      color:'#b0745a', icon:'lamp', tags:['lamp', 'light'],
-      recipe:{ input:{ clay:2, grease:2, thread:1 } } },   // the brightest light
-]);
-
-/* ----- Goblin camp (a structure, see Structures and the 'goblin' creature) -----
- * Only found in forests: a clearing with a campfire, the camp's banner, hide tents and a stash, inside a
- * broken ring of palisade stakes. Its goblins live there and come back over time while the banner stands;
- * cut the banner down and the camp is abandoned. None of these blocks can be crafted or placed (item:false),
- * except the stash: break it once it's empty and you keep it as a chest.
- */
-defineElements([
-    { id:'goblin_tent', type:'block', kind:'tent', tool:'axe', tag:'wood', hardness:0.6, cellBehavior:'blocked', built:false, item:false,
-      color:'#9a7a50', drop:[ { id:'leather', amount:[1, 2] }, { id:'stick', amount:[1, 2] } ],
-      draw(g, def, b, c){   // a hide tent on crossed poles, a dark flap in front
-          g.noStroke(); g.fill(0, 0, 0, 50); g.ellipse(c.x + 3, c.y + 11, 36, 10);
-          g.fill(shade(def.color, -0.2)); g.stroke(shade(def.color, -0.5)); g.strokeWeight(1.4);
-          g.triangle(c.x - 17, c.y + 11, c.x + 17, c.y + 11, c.x, c.y - 15);
-          g.noStroke(); g.fill(def.color); g.triangle(c.x - 16, c.y + 10, c.x - 2, c.y + 10, c.x, c.y - 13);   // the sunlit side
-          g.fill('#2a1d12'); g.triangle(c.x - 5, c.y + 11, c.x + 6, c.y + 11, c.x + 1, c.y - 3);                 // the way in
-          g.stroke('#5a3d26'); g.strokeWeight(2); g.line(c.x - 2, c.y - 12, c.x - 6, c.y - 19); g.line(c.x + 2, c.y - 12, c.x + 6, c.y - 19);
-      } },
-    { id:'goblin_banner', type:'block', kind:'banner', tool:'axe', tag:'wood', hardness:0.7, cellBehavior:'blocked', built:false, item:false,
-      color:'#4f7a2a', accent:'#c0392b', drop:[ { id:'stick', amount:[2, 3] }, { id:'leather', amount:1 } ],
-      draw(g, def, b, c){   // a pole with a ragged war banner, a bone on top
-          g.noStroke(); g.fill(0, 0, 0, 45); g.ellipse(c.x + 2, c.y + 11, 16, 6);
-          g.stroke('#4a3220'); g.strokeWeight(3); g.line(c.x - 6, c.y + 11, c.x - 6, c.y - 18);
-          g.noStroke(); g.fill(def.color);
-          g.beginShape(); g.vertex(c.x - 5, c.y - 17); g.vertex(c.x + 13, c.y - 15); g.vertex(c.x + 9, c.y - 10); g.vertex(c.x + 14, c.y - 4); g.vertex(c.x - 5, c.y - 3); g.endShape(CLOSE);
-          g.fill(def.accent); g.circle(c.x + 4, c.y - 10, 6);
-          g.fill('#e8dcc0'); g.ellipse(c.x - 6, c.y - 20, 9, 4);
-      } },
-    { id:'goblin_campfire', type:'block', kind:'campfire', tool:'shovel', tag:'dirt', hardness:0.4, cellBehavior:'blocked', built:false, item:false,
-      emitLight: 170, color:'#8d8a85', drop:[ { id:'coal', amount:[1, 2] }, { id:'stick', amount:1, chance:0.5 } ],
-      draw(g, def, b, c){   // a ring of stones around crossed logs (the flames are drawn live, see worldOverlay)
-          g.noStroke(); g.fill(0, 0, 0, 50); g.ellipse(c.x + 2, c.y + 6, 32, 14);
-          g.fill('#2b2420'); g.ellipse(c.x, c.y + 2, 22, 13);
-          g.stroke('#4a3220'); g.strokeWeight(4); g.line(c.x - 9, c.y + 6, c.x + 8, c.y - 2); g.line(c.x - 8, c.y - 2, c.x + 9, c.y + 6);
-          g.stroke(shade(def.color, -0.4)); g.strokeWeight(1.2); g.fill(def.color);
-          for(let k = 0; k < 8; k++){ const a = k * Math.PI / 4; g.circle(c.x + Math.cos(a) * 14, c.y + 2 + Math.sin(a) * 8, 6); }
-      } },
-    // a fence of stakes: it stops you, creatures and arrows, but not eyes (kind 'fence', not 'wall': see blocksSight).
-    // Monsters hack through it like wood (siege 'wood'); it's the camp's, so it doesn't count as built by you
-    { id:'goblin_palisade', type:'block', kind:'fence', tool:'axe', tag:'wood', siege:'wood', hardness:0.9, built:false, item:false,
-      color:'#8a6238', drop:[ { id:'stick', amount:[1, 2] } ],
-      draw(g, def, b, c){   // sharpened stakes lashed together
-          g.noStroke(); g.fill(0, 0, 0, 45); g.ellipse(c.x + 2, c.y + 12, 34, 9);
-          g.stroke(shade(def.color, -0.45)); g.strokeWeight(1.2);
-          for(let k = -2; k <= 2; k++){
-              const x0 = c.x + k * 6.5, top = c.y - 15 + Math.abs(k) * 1.5 - (k & 1 ? 2 : 0);
-              g.fill(k & 1 ? shade(def.color, -0.12) : def.color);
-              g.beginShape(); g.vertex(x0 - 3, c.y + 12); g.vertex(x0 - 3, top + 5); g.vertex(x0, top); g.vertex(x0 + 3, top + 5); g.vertex(x0 + 3, c.y + 12); g.endShape(CLOSE);
-          }
-          g.stroke('#5a4a2a'); g.strokeWeight(2); g.line(c.x - 15, c.y - 1, c.x + 15, c.y - 1);
-      } },
-    // the camp's loot (filled when the world is made, see the structure's `loot`)
-    { id:'goblin_stash', type:'container', icon:'chest', color:'#6b5032', slots: 6 },
-]);
-defineElements([
-    {   // goblins live here (see the 'goblin' creature): only in forests, a few per world, away from your camp
-        id:'goblin_camp', type:'structure', biomes:['forest'], count:[2, 3], radius:4, minDist:14, spacing:14,
-        hostile:true,                          // the difficulty sets how many there are and how fast they come back
-        heart:'goblin_banner',
-        notice:'camp.near', noticeDist:10,     // said once, the first time you come this close
-        abandonedNotice:'camp.abandoned',      // said when its banner is cut down
-        respawn:{ days:7, count:1, dist:24 },  // every camp's banner down for 7 game days: goblins build a new one, out of sight
-        respawnNotice:'camp.returned',
-        parts:[
-            { at:[0, 0], block:'goblin_campfire' },
-            { ring:4, block:'goblin_palisade', gaps:3, gapWidth:2, chance:0.85 },   // three ways in, and a few stakes down
-            { scatter:1, block:'goblin_banner', ring:1 },
-            { scatter:[2, 3], block:'goblin_tent', ring:[2, 3], apart:2 },
-            { scatter:1, block:'goblin_stash', ring:[1, 2], loot:[
-                { choose: ingotsUpToTier(3), amount:[2, 5] }, { id:'leather', amount:[1, 3] },
-                { id:'flint_arrow', amount:[4, 10], chance:0.7 }, { id:'bandage', chance:0.35 },
-            ] },
-        ],
-        creatures:[ { id:'goblin', count:[3, 5], respawn:240, respawnDist:14 } ],
-    },
-]);
-
-
-
-
-/* ---------------------------------------------------------------------
- * 5. Recipes
+/* ----- Recipes -----
+ *   Every recipe of the game is written in a spec (sections 5 and 6): an element's `recipe` is how that element is
+ *   crafted, a station's `recipes` are what the station makes. They wait in Content until every element exists; then
+ *   Content.flush() (section 6) adds them. By code:
  *   Recipe.add(station, output, inputs, opts)
  *     station  'hand' (inventory screen) | 'workbench' | 'forge' | any new station
  *     output   'itemId' | 'itemId:count' | { id, count }
  *     inputs   { itemId: count, '#tag': count, '@water': units }
  *              '#planks' = any item tagged planks,
  *              '@water'  = water units from a canteen / bucket you carry
- *     opts     { time (s, forge), id }
+ *     opts     { time (s, forge), id, byproduct: { id, count, chance } }
  *   Recipe.for('hand', 'workbench') lists recipes; recipe.canCraft(inv), .consume(inv)
  *   `inv` is anything with countOf(key) / take(key, n): the player's inventory
  *   or a container Box (the forge's input slots).
- * --------------------------------------------------------------------- */
+ */
 class Recipe {
     static list = [];
     static _byId = new Map();
@@ -3466,210 +807,14 @@ class Recipe {
         return true;
     }
 }
-Content.flush();   // recipes queued by defineStation / defineBlock / defineRecipes (made before this class existed)
-
-// Hand (inventory screen)
-for(const t of logTypes) Recipe.add('hand', `${t}_planks:4`, { [`${t}_log`]:1 });
-Recipe.add('hand', 'stick:4',   { '#planks':2 });
-Recipe.add('hand', 'clay:2',    { dirt:1, gravel:1, '@water':1 });   // wet dirt + gravel = clay
-
-// Workbench. Tools and weapons need a binding for their tier (see bindingFor):
-// tier 1 (wood) = plant fiber, tier 2-3 = thread, tier 4+ = silk.
-const bind = (tier, n = 2) => ({ [bindingFor(tier)]: n });
-Recipe.add('workbench', 'wooden_pickaxe', { '#planks':3, stick:2, ...bind(1) });
-Recipe.add('workbench', 'wooden_axe',     { '#planks':3, stick:2, ...bind(1) });
-Recipe.add('workbench', 'wooden_shovel',  { '#planks':2, stick:2, ...bind(1) });
-Recipe.add('workbench', 'wooden_hoe',     { '#planks':2, stick:2, ...bind(1) });
-Recipe.add('workbench', 'wooden_sword',   { '#planks':2, stick:1, flint:1, ...bind(1) });
-Recipe.add('workbench', 'bow',            { stick:3, ...bind(1, 3) });
-Recipe.add('workbench', 'flint_arrow:4',  { flint:1, stick:1, ...bind(1, 1) });
-Recipe.add('workbench', 'stone_pickaxe',  { stone:3, stick:2, ...bind(2, 1) });
-Recipe.add('workbench', 'stone_axe',      { stone:3, stick:2, ...bind(2, 1) });
-Recipe.add('workbench', 'stone_shovel',   { stone:1, stick:2, ...bind(2, 1) });
-Recipe.add('workbench', 'stone_hoe',      { stone:2, stick:2, ...bind(2, 1) });
-Recipe.add('workbench', 'crossbow',       { '#planks':3, tin_ingot:2, ...bind(3, 3) });
-for(const m of materialsFor('tool')) Recipe.add('workbench', `${m}_pickaxe`, { [ingotOf(m)]:3, stick:2, ...bind(gearTier(m)) });
-// Fishing rods: one ingot for the hook, sticks for the rod, the tier's binding for the line.
-for(const m of materialsFor('tool')) Recipe.add('workbench', `${m}_fishing_rod`, { [ingotOf(m)]:1, stick:3, ...bind(gearTier(m), 2) });
-for(const m of WEAPON_METALS){
-    Recipe.add('workbench', `${m}_sword`,   { [ingotOf(m)]:2, stick:1, ...bind(gearTier(m)) });
-    Recipe.add('workbench', `${m}_arrow:6`, { [ingotOf(m)]:1, stick:2, ...bind(gearTier(m), 1) });
-}
-// Metal armor: ingots + a fabric lining (cloth up to tier 3, silk above).
-for(const m of ARMOR_METALS){
-    const t = gearTier(m), lining = t <= 3 ? 'cloth' : 'silk';
-    ARMOR_PIECES.forEach((p, k) => Recipe.add('workbench', ARMOR_SETS[m].pieces[k], { [ingotOf(m)]: p.cost, [lining]: Math.ceil(p.cost / 2) }));
-}
-Recipe.add('workbench', 'canteen',        { '#planks':3 });
-Recipe.add('workbench', 'bucket',         { '#planks':5, plant_fiber:3 });
-
-// Loom: refine fibers and fabric, and sew fabric armor.
-Recipe.add('loom', 'thread',  { plant_fiber:3 });
-Recipe.add('loom', 'cloth',   { hemp:3 });
-Recipe.add('loom', 'silk',    { cloth:2, thread:2 });
-Recipe.add('loom', 'rubber:2', { leather:2, grease:1 });   // boats are sealed with it
-Recipe.add('loom', 'bandage',  { cloth:3, biotics:1 });    // heals, with a cooldown (see BANDAGE)
-for(const fab of ['cloth', 'silk']){
-    ARMOR_PIECES.forEach((p, k) => Recipe.add('loom', ARMOR_SETS[fab].pieces[k], { [fab]: p.cost, thread: 1 }));
-}
-
-// Cooking pot (works like the forge: see POT). It only makes food. '@water' comes
-// from a canteen / bucket put in its input slots. Meat can leave grease behind.
-for(const [k, m] of Object.entries(MEATS)){
-    if(!m.cooked) continue;
-    Recipe.add('pot', cookedMeatId(k), { [rawMeatId(k)]:1 }, { time: 10, byproduct: m.grease ? { id:'grease', count:1, chance: m.grease } : null });
-}
-for(const [k, f] of Object.entries(FISH)){
-    Recipe.add('pot', cookedFishId(k), { [rawFishId(k)]:1 }, { time: 8, byproduct: f.grease ? { id:'grease', count:1, chance: f.grease } : null });
-}
-Recipe.add('pot', 'bread',          { flour:3 },                                 { time: 12 });   // flour from the kitchen table (2 wheat -> 3 flour)
-Recipe.add('pot', 'cooked_rice',    { rice:2, '@water':1 },                      { time: 12 });
-Recipe.add('pot', 'baked_potato',   { potato:1 },                                { time: 8 });
-Recipe.add('pot', 'vegetable_stew', { carrot:1, potato:1, onion:1, '@water':1 }, { time: 16 });
-// Better food, cooked with grease (heals and / or regenerates health, see FINE_FOODS)
-Recipe.add('pot', 'fried_potatoes', { potato:2, grease:1 },                      { time: 10 });
-Recipe.add('pot', 'garlic_bread',   { bread:1, garlic:1, grease:1 },             { time: 10 });
-Recipe.add('pot', 'fried_rice',     { cooked_rice:1, onion:1, grease:1 },        { time: 12 });
-Recipe.add('pot', 'meat_pie',       { flour:2, '#cooked_meat':1, grease:1 },     { time: 18 });
-// (a pot has 4 input slots and each kind of ingredient takes one, the canteen of water included: a recipe never has more than 4 kinds)
-Recipe.add('pot', 'hearty_stew',    { '#cooked_meat':1, carrot:1, grease:1, '@water':1 }, { time: 20 });   // was 5 kinds, which never fit
-// Baking (flour and sugar come from the kitchen table; grease stands in for butter)
-Recipe.add('pot', 'cookie:3',       { flour:2, sugar:1, nuts:1 },                { time: 12 });
-Recipe.add('pot', 'pancakes',       { flour:2, egg:1, sugar:1, grease:1 },       { time: 14 });
-Recipe.add('pot', 'dumplings:2',    { flour:2, '#cooked_meat':1, onion:1, '@water':1 }, { time: 18 });
-Recipe.add('pot', 'pizza',          { flour:3, tomato:2, '#cooked_meat':1, grease:1 },  { time: 24 });
-Recipe.add('pot', 'cake',           { flour:3, sugar:2, egg:2, berries:2 },      { time: 26 });
-Recipe.add('pot', 'pumpkin_pie',    { flour:2, pumpkin:1, sugar:1, egg:1 },      { time: 22 });
-Recipe.add('pot', 'berry_pie',      { flour:2, berries:4, sugar:1, grease:1 },   { time: 22 });
-// Soups and stews
-Recipe.add('pot', 'tomato_soup',    { tomato:3, garlic:1, '@water':1 },          { time: 14 });
-Recipe.add('pot', 'pumpkin_soup',   { pumpkin:1, onion:1, garlic:1, '@water':1 }, { time: 16 });
-Recipe.add('pot', 'fish_stew',      { '#raw_fish':1, potato:1, onion:1, '@water':1 }, { time: 18 });
-Recipe.add('pot', 'corn_chowder',   { corn:2, potato:1, '#cooked_meat':1, '@water':1 }, { time: 20 });
-Recipe.add('pot', 'curry_rice',     { cooked_rice:2, '#cooked_meat':2, pepper:2, '@water':2 }, { time: 30 });
-// Eggs (chickens lay them, see EGGS). The pot tries the dish with the most kinds first, so an egg with
-// water boils, with grease fries, and with onion + pepper + grease makes an omelette.
-// (No two pot recipes may use exactly the same kinds: the first one listed would always win.)
-Recipe.add('pot', 'boiled_egg',     { egg:1, '@water':1 },                       { time: 8 });
-Recipe.add('pot', 'fried_egg',      { egg:1, grease:1 },                         { time: 6 });
-Recipe.add('pot', 'omelette',       { egg:2, onion:1, pepper:1, grease:1 },      { time: 14 });
-Recipe.add('pot', 'egg_fried_rice', { cooked_rice:1, egg:1, onion:1, grease:1 }, { time: 14 });
-Recipe.add('pot', 'egg_drop_soup',  { egg:1, onion:1, '@water':1 },              { time: 12 });
-Recipe.add('pot', 'quiche',         { flour:2, egg:2, onion:1, grease:1 },       { time: 22 });
-Recipe.add('pot', 'muffin:2',       { flour:2, egg:1, berries:2 },               { time: 16 });
-// More from the pot
-Recipe.add('pot', 'roasted_corn',   { corn:1 },                                  { time: 8 });
-Recipe.add('pot', 'popcorn:3',      { corn:2, grease:1 },                        { time: 8 });
-Recipe.add('pot', 'stuffed_pepper', { pepper:2, cooked_rice:1, '#cooked_meat':1, tomato:1 }, { time: 20 });
-// Teas (drinks): brewed with water
-Recipe.add('pot', 'ginger_tea:2',   { ginger:1, '@water':1 },                    { time: 8 });
-Recipe.add('pot', 'corn_tea:2',     { corn:1, '@water':1 },                      { time: 8 });
-Recipe.add('pot', 'berry_tea:2',    { berries:2, sugar:1, '@water':1 },          { time: 8 });
-Recipe.add('pot', 'spiced_tea:2',   { ginger:1, pepper:1, sugar:1, '@water':1 }, { time: 10 });
-{   // two pot recipes with the same kinds of ingredients: only the first could ever be made
-    const seen = new Map();
-    for(const r of Recipe.for('pot')){
-        const k = Object.keys(r.inputs).sort().join('+');
-        if(seen.has(k)) console.warn(`Cooking pot recipes '${seen.get(k)}' and '${r.id}' use the same ingredients: '${r.id}' can never be made.`);
-        else seen.set(k, r.id);
-    }
-}
-Recipe.add('pot', 'biotics',       { hemp:2, rotten_flesh:1 },                  { time: 45 });   // not food: the one thing the pot makes for bandages
-for(const r of Recipe.for('pot')) if(r.output.id !== 'biotics' && !Items.create(r.output.id).has('consume')) console.warn(`Cooking pot recipe '${r.id}' doesn't make food: the pot only cooks food.`);
-
-/**
- * Can this item go into a cooking pot input slot? Ingredients of pot recipes
- * only, plus canteens / buckets (the water for soups and rice).
- */
-function isCookable(item){
-    if(!item) return false;
-    const recipes = Recipe.for('pot');
-    if(waterOf(item)) return recipes.some(r => '@water' in r.inputs);
-    return recipes.some(r => Object.keys(r.inputs).some(k => Recipe.matches(item, k)));
-}
-
-// Kitchen table: food that needs no heat. It's a plain recipe menu, so the ingredients come from your
-// inventory and a dish is made at once. Cooked ingredients (rice, bread, meat) still come from the pot.
-Recipe.add('kitchen', 'flour:3',          { wheat:2 });
-Recipe.add('kitchen', 'sugar:3',          { sugar_cane:2 });
-Recipe.add('kitchen', 'trail_mix:2',      { nuts:3, berries:2 });
-Recipe.add('kitchen', 'nut_bar:2',        { nuts:2, sugar:1 });
-Recipe.add('kitchen', 'berry_jam:2',      { berries:4, sugar:2 });
-Recipe.add('kitchen', 'jam_sandwich',     { bread:1, berry_jam:1 });
-Recipe.add('kitchen', 'onigiri:2',        { cooked_rice:2, '#cooked_fish':1 });
-Recipe.add('kitchen', 'garden_salad',     { lettuce:2, tomato:1, carrot:1, onion:1 });
-Recipe.add('kitchen', 'fruit_salad',      { berries:4, nuts:1, sugar:1 });
-Recipe.add('kitchen', 'corn_salad',       { corn:2, tomato:1, onion:1, pepper:1 });
-Recipe.add('kitchen', 'meat_sandwich',    { bread:1, lettuce:1, tomato:1, '#cooked_meat':1 });
-Recipe.add('kitchen', 'fish_sandwich',    { bread:1, lettuce:1, onion:1, '#cooked_fish':1 });
-// Sushi: cooked rice + a raw fish (the sushi itself is safe to eat). Three of them with ginger make a platter.
-for(const k of Object.keys(FISH)) Recipe.add('kitchen', `${k}_sushi:2`, { cooked_rice:1, [rawFishId(k)]:1 });
-Recipe.add('kitchen', 'sushi_platter',    { cod_sushi:1, salmon_sushi:1, trout_sushi:1, ginger:1 });
-Recipe.add('kitchen', 'no_bake_cake',     { bread:2, berry_jam:2, nut_bar:1, sugar:2 });
-// Egg dishes (boil the eggs in the pot first)
-Recipe.add('kitchen', 'egg_sandwich',     { bread:1, boiled_egg:1, lettuce:1 });
-Recipe.add('kitchen', 'deviled_eggs:2',   { boiled_egg:2, pepper:1 });
-Recipe.add('kitchen', 'potato_salad',     { baked_potato:2, boiled_egg:1, onion:1 });
-// Smoothies and juices (drinks): blended cold with water from a canteen / bucket
-Recipe.add('kitchen', 'berry_smoothie',   { berries:3, sugar:1, '@water':1 });
-Recipe.add('kitchen', 'green_smoothie',   { lettuce:1, berries:2, nuts:1, '@water':1 });
-Recipe.add('kitchen', 'pumpkin_smoothie', { pumpkin:1, sugar:1, '@water':1 });
-Recipe.add('kitchen', 'tomato_juice',     { tomato:2, '@water':1 });
-Recipe.add('kitchen', 'carrot_juice',     { carrot:2, '@water':1 });
-Recipe.add('kitchen', 'sugar_cane_juice', { sugar_cane:2, '@water':1 });
-for(const r of Recipe.for('kitchen')) if(!Items.create(r.output.id).has('consume') && !['flour', 'sugar'].includes(r.output.id)) console.warn(`Kitchen recipe '${r.id}' doesn't make food.`);
-
-// Drying rack (works like the cooking pot but burns nothing: see RACK). It picks the recipe
-// that uses the most kinds of ingredients first, so pork + beef make jerky while pork alone
-// makes raw bacon (cook it in the pot).
-Recipe.add('rack', 'leather',       { raw_leather:1 },                  { time: 20 });
-Recipe.add('rack', 'leather',       { rotten_flesh:5 },                 { time: 40, id: 'rack:leather_from_flesh' });   // dried-out rotten flesh cures into leather
-Recipe.add('rack', 'jerky',         { raw_pork:1, raw_beef:1 },         { time: 30 });
-Recipe.add('rack', 'raw_bacon',     { raw_pork:1 },                     { time: 24 });
-Recipe.add('rack', 'dried_beef',    { raw_beef:1 },                     { time: 24 });
-Recipe.add('rack', 'venison_jerky', { raw_venison:1 },                  { time: 24 });
-Recipe.add('rack', 'bear_jerky',    { raw_bear_meat:1 },                { time: 28 });
-/** Can this item go into a drying rack input slot (raw leather, raw meat that has a dried form)? */
-function isDryable(item){
-    if(!item) return false;
-    return Recipe.for('rack').some(r => Object.keys(r.inputs).some(k => Recipe.matches(item, k)));
-}
-
-// Forge. It runs ONE recipe at a time, picked from what's in its input slots.
-// Smelt every raw ore, forge every materialList recipe (alloys)...
-for(const m of oreMaterials){
-    if(DIRECT_ORE_DROPS.includes(m)) continue;
-    Recipe.add('forge', `${m}_ingot`, { [`raw_${m}`]:1 }, { time: 10 + 2 * materialTier(m) });
-}
-for(const [m, info] of Object.entries(materialList)){
-    if(!info.recipe) continue;
-    const inputs = {};
-    for(const [k, n] of Object.entries(info.recipe)) inputs[ingotOf(k)] = n;
-    Recipe.add('forge', `${m}_ingot`, inputs, { time: 16 + 2 * materialTier(m), id:`forge:${m}_alloy` });
-}
-// ...burn natural resources down to carbon waste (coal)...
-Recipe.add('forge', 'coal', { '#log':1 },        { time: 8, id:'forge:coal_from_log' });
-Recipe.add('forge', 'coal', { '#planks':3 },     { time: 8, id:'forge:coal_from_planks' });
-Recipe.add('forge', 'coal', { plant_fiber:4 },   { time: 6, id:'forge:coal_from_fiber' });
-Recipe.add('forge', 'coal', { '#sapling':2 },    { time: 6, id:'forge:coal_from_saplings' });
-// ...and fire sand.
-
-/** Can this item go into a forge input slot (is it used by any forge recipe)? */
-function isSmeltable(item){
-    if(!item) return false;
-    return Recipe.for('forge').some(r => Object.keys(r.inputs).some(k => Recipe.matches(item, k)));
-}
-/** Fuel units of an item (coal 4, log 2, planks 1, 0 = not fuel). */
-function fuelValue(item){ const f = item && item.get ? item.get('fuel') : null; return f ? f.ticks : 0; }
 
 
-/* ---------------------------------------------------------------------
- * 6. SurvivalInventory
+/* ----- SurvivalInventory -----
  *   Slots 1..(slots - hotbar) are the backpack, the last `hotbar` slots are
  *   the hotbar. New items join matching stacks first, then take a backpack
  *   slot; a hotbar slot is only used when the backpack is full. The engine's
  *   `inv.hotbar` entries are kept pointing at the hotbar slots.
- * --------------------------------------------------------------------- */
+ */
 class SurvivalInventory extends Inventory {
     constructor(inv = 47, hotbar = 7, skills = 5){
         super(inv, hotbar, skills);
@@ -3897,6 +1042,436 @@ class Box {
     }
 }
 
+
+/** A tiny binary min-heap for the chase pathing. */
+class MinHeap {
+    constructor(){ this.a = []; }
+    get size(){ return this.a.length; }
+    push(key, pri){
+        const a = this.a; a.push({ key, pri });
+        for(let i = a.length - 1; i > 0;){ const p = (i - 1) >> 1; if(a[p].pri <= a[i].pri) break; [a[p], a[i]] = [a[i], a[p]]; i = p; }
+    }
+    pop(){
+        const a = this.a, top = a[0], last = a.pop();
+        if(a.length){
+            a[0] = last;
+            for(let i = 0;;){
+                const l = 2 * i + 1, r = l + 1; let m = i;
+                if(l < a.length && a[l].pri < a[m].pri) m = l;
+                if(r < a.length && a[r].pri < a[m].pri) m = r;
+                if(m === i) break;
+                [a[m], a[i]] = [a[i], a[m]]; i = m;
+            }
+        }
+        return top;
+    }
+}
+
+
+
+/* ---------------------------------------------------------------------
+ * 3. Helper functions
+ *   Functions (and a few small lookup objects) the rest of the file uses: text and names in every language, ids and
+ *   looks of elements, items and inventory slots, the map's cells (what's in them, who can pass, changing them), and
+ *   seeded random numbers and noise.
+ * --------------------------------------------------------------------- */
+
+
+/* ----- Text and languages -----
+ *   All on-screen text lives in world_of_theaya_text.js:
+ *     THEAYA_TEXT   key -> { english, japanese, dutch }   ({name} placeholders get filled in)
+ *     THEAYA_NAMES  element / biome / weather id -> { english?, japanese, dutch }
+ *     THEAYA_WORDS  word -> japanese, for names built from ids ('iron_pickaxe' -> 鉄のツルハシ)
+ *     THEAYA_WORDS_NL  word -> Dutch (adj / noun / thing), for names built from ids ('iron_pickaxe' -> IJzeren houweel)
+ *   T(key, vars)  the text in the current language (World language system: world.getText)
+ *   nameOf(id)    the display name of an item, block, creature, skill, biome, weather...
+ *   The language is chosen in Settings (pause menu > Settings) and saved in localStorage.
+ *   To add a language: add it to LANGUAGES and give every THEAYA_TEXT entry that key.
+ */
+
+/** The current language id ('english' | 'japanese'). */
+function currentLanguage(){
+    if(World.active) return World.active.language;
+    const saved = Settings.data.language;
+    return LANGUAGES.some(l => l.id === saved) ? saved : 'english';
+}
+const _missingText = new Set();
+/** On-screen text by key, in the current language: T('inv.full'), T('farm.planted', { crop, n }). */
+function T(key, vars){
+    const w = World.active;
+    if(w && w.dialog && w.dialog[key]) return w.getText(key, vars);
+    const e = THEAYA_TEXT[key];
+    if(e == null){
+        if(!_missingText.has(key)){ _missingText.add(key); console.warn(`T: no text for '${key}' (add it to world_of_theaya_text.js)`); }
+        return World._fillText(String(key), vars);
+    }
+    return World._fillText(String(e[currentLanguage()] ?? e.english ?? ''), vars);
+}
+/** English names that aren't just the prettified id ('hydration' -> 'Well Hydrated'), filled in by the element definitions. */
+const ENGLISH_NAMES = {};
+/**
+ * Names written in the Zeawend script (male/zeawend.js): element id -> its Latin spelling, drawn as Zeawend glyphs
+ * in every language. A spec fills it with `font:'zeawend'` (its `name` is the spelling, else the id); add an id here
+ * for an element made from a table (`iron_pickaxe: 'ayrun pikaks'`). nameOf returns the name marked with
+ * Zeawend.inline, so every text() that shows it draws the glyphs, whatever the text around it.
+ */
+const ZEAWEND_NAMES = {};
+/** Japanese words for the parts of generated ids; see nameOf. */
+function _jaWord(w){ const v = THEAYA_WORDS[w]; return v == null ? prettify(w) : v; }
+/**
+ * Dutch name of an id: THEAYA_NAMES[id].dutch, else built from THEAYA_WORDS_NL like the English one is built
+ * from the id: '<material>_<thing>' -> 'IJzeren houweel', 'raw_<metal>' -> 'Ruw ijzer', '<metal>_ore' -> 'IJzererts',
+ * 'wild_<crop>' -> 'Wilde tarwe', '<crop>_seeds' -> 'Tarwezaden'. Anything it can't build keeps its English name.
+ */
+function _dutchName(id, fixed){
+    const cap = s => s.startsWith('ij') ? 'IJ' + s.slice(2) : s.charAt(0).toUpperCase() + s.slice(1);   // IJzer, not Ijzer
+    if(fixed && fixed.dutch) return fixed.dutch;
+    const W = typeof THEAYA_WORDS_NL === 'undefined' ? null : THEAYA_WORDS_NL;
+    const english = () => (fixed && fixed.english) || ENGLISH_NAMES[id] || prettify(id);
+    if(!W) return english();
+    const noun = k => W.noun[k] ?? W.thing[k] ?? null;
+    if(W.noun[id] || W.thing[id]) return cap(W.noun[id] || W.thing[id]);   // a bare material / crop / thing: 'onion', 'planks'
+    const parts = id.split('_');
+    if(parts[0] === 'raw' && W.noun[parts.slice(1).join('_')] && materialList[parts.slice(1).join('_')]) return `Ruw ${W.noun[parts.slice(1).join('_')]}`;
+    for(let k = parts.length - 1; k >= 1; k--){
+        const head = parts.slice(0, k).join('_'), tail = parts.slice(k).join('_');
+        if(tail === 'seeds' && W.noun[head]) return cap(`${W.noun[head]}zaden`);
+        if(tail === 'ore' && W.noun[head]) return cap(`${W.noun[head]}erts`);
+        if(tail === 'ore_heart' && W.noun[head]) return cap(`${W.noun[head]}-ertskern`);
+        if(W.adj[head] == null) continue;
+        const t = THEAYA_NAMES[tail] && THEAYA_NAMES[tail].dutch ? THEAYA_NAMES[tail].dutch.toLowerCase() : noun(tail);
+        if(t) return cap(`${W.adj[head]} ${t}`);
+    }
+    return english();
+}
+/**
+ * Display name of any id (item, block, creature, skill, biome, weather, season, month...).
+ * English: its defined name, else the prettified id. Japanese: THEAYA_NAMES, else built from
+ * THEAYA_WORDS: '<material>_<thing>' -> '<material>の<thing>', 'raw_<metal>' -> '<metal>の原石',
+ * '<metal>_ore' -> '<metal>鉱石', 'wild_<crop>' -> '野生の<crop>', '<crop>_seeds' -> '<crop>の種'.
+ */
+function nameOf(id){
+    if(id == null) return '';
+    id = String(id);
+    if(ZEAWEND_NAMES[id] != null && typeof Zeawend !== 'undefined') return Zeawend.inline(ZEAWEND_NAMES[id]);
+    const fixed = THEAYA_NAMES[id];
+    if(currentLanguage() === 'english') return (fixed && fixed.english) || ENGLISH_NAMES[id] || prettify(id);
+    if(currentLanguage() === 'dutch') return _dutchName(id, fixed);
+    if(fixed && fixed.japanese) return fixed.japanese;
+    if(THEAYA_WORDS[id] != null) return THEAYA_WORDS[id];   // a whole word, even with an underscore ('sugar_cane')
+    const parts = id.split('_');
+    if(parts.length === 1) return _jaWord(id);
+    if(parts[0] === 'raw' && THEAYA_WORDS[parts.slice(1).join('_')] && materialList[parts.slice(1).join('_')]) return `${_jaWord(parts.slice(1).join('_'))}の原石`;
+    // the longest known first part (materials like galvanized_steel are two words)
+    for(let k = parts.length - 1; k >= 1; k--){
+        const head = parts.slice(0, k).join('_'), tail = parts.slice(k).join('_');
+        if(THEAYA_WORDS[head] == null) continue;
+        if(tail === 'ore') return `${_jaWord(head)}鉱石`;
+        if(tail === 'ore_heart') return `${_jaWord(head)}の鉱脈核`;
+        return `${_jaWord(head)}の${THEAYA_NAMES[tail] && THEAYA_NAMES[tail].japanese || (THEAYA_WORDS[tail] != null ? THEAYA_WORDS[tail] : parts.slice(k).map(_jaWord).join(''))}`;
+    }
+    return parts.map(_jaWord).join('');
+}
+/**
+ * A station's text (verb, idle, hint, blurb, listTitle): THEAYA_TEXT 'station.<station>.<field>' when the
+ * game has one, else `own` (a spec's own text, for added stations), else the generic key.
+ */
+function stationText(station, field, own, genericKey, vars){
+    const k = `station.${station}.${field}`;
+    if(THEAYA_TEXT[k]) return T(k, vars);
+    if(own != null) return World._fillText(String(own), vars);
+    return genericKey ? T(genericKey, vars) : '';
+}
+/** Turns a definition's `name` into a getter that follows the language (custom English names are kept in ENGLISH_NAMES). */
+function translatedName(obj, id){
+    const en = obj.name;
+    if(en && en !== prettify(id) && !ENGLISH_NAMES[id]) ENGLISH_NAMES[id] = en;
+    Object.defineProperty(obj, 'name', { get: () => nameOf(id), set(v){ ENGLISH_NAMES[id] = v; }, enumerable: true, configurable: true });
+    return obj;
+}
+
+/**
+ * Searching names (the crafting menus' search bar): NameSearch.matcher(query) -> (id) => true/false.
+ * The name or the id contains the query as text, in every language. In Japanese the readings are
+ * compared too: the name and the query are both turned into romaji (Hepburn), so 斧, おの, オノ and
+ * "ono" all find 鉄の斧. Kanji are read with THEAYA_READINGS (world_of_theaya_text.js); typed romaji
+ * is turned into kana the way an IME does it first ("nn" = ん, "kk" = っ, "-" = ー), so si / shi,
+ * tu / tsu, zi / ji... all work, and kanji typed in the query are read too (鉄のおの). A second,
+ * looser comparison ignores long vowels and doubled letters ("butsu" finds ブーツ, "ninniku" ニンニク).
+ */
+const NameSearch = (() => {
+    const VOWEL = { a:1, i:1, u:1, e:1, o:1 }, CONSONANT = /[bcdfghjklmpqrstvwxyz]/, MAX_FORMS = 16;
+    // kana -> romaji (Hepburn)
+    const ROMAJI = {};
+    for(const p of ('あa いi うu えe おo かka きki くku けke こko さsa しshi すsu せse そso たta ちchi つtsu てte とto '
+        + 'なna にni ぬnu ねne のno はha ひhi ふfu へhe ほho まma みmi むmu めme もmo やya ゆyu よyo らra りri るru れre ろro '
+        + 'わwa ゐi ゑe をwo んn がga ぎgi ぐgu げge ごgo ざza じji ずzu ぜze ぞzo だda ぢji づzu でde どdo '
+        + 'ばba びbi ぶbu べbe ぼbo ぱpa ぴpi ぷpu ぺpe ぽpo ゔvu ぁa ぃi ぅu ぇe ぉo ゃya ゅyu ょyo ゎwa ゕka ゖke').split(' '))
+        ROMAJI[p[0]] = p.slice(1);
+    // two kana read together that don't follow the き + ゃ = kya rule
+    const PAIRS = { 'ふぁ':'fa', 'ふぃ':'fi', 'ふぇ':'fe', 'ふぉ':'fo', 'うぃ':'wi', 'うぇ':'we', 'しぇ':'she', 'ちぇ':'che', 'じぇ':'je',
+        'てぃ':'thi', 'でぃ':'dhi', 'でゅ':'dhu', 'ゔぁ':'va', 'ゔぃ':'vi', 'ゔぇ':'ve', 'ゔぉ':'vo', 'つぁ':'tsa' };
+
+    /** Katakana -> hiragana; also full-width letters and half-width kana -> normal ones, and lower case. */
+    function hiragana(s){
+        return String(s).normalize('NFKC').toLowerCase().replace(/[ァ-ヶ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60));
+    }
+    /** Hiragana -> romaji. Anything else (letters, kanji) is kept as it is. */
+    function toRomaji(s){
+        let out = '', sokuon = false;
+        const put = r => { if(sokuon && CONSONANT.test(r[0])) out += r[0]; sokuon = false; out += r; };   // っ doubles the next consonant
+        for(let i = 0; i < s.length; i++){
+            const c = s[i], small = s[i + 1] || '';
+            if(c === 'っ'){ sokuon = true; continue; }
+            if(c === 'ー'){ const v = out[out.length - 1]; if(VOWEL[v]) out += v; continue; }   // long vowel: say it twice
+            if(PAIRS[c + small]){ put(PAIRS[c + small]); i++; continue; }
+            const r = ROMAJI[c];
+            if(r == null){ put(c); continue; }
+            if(r.length > 1 && r.endsWith('i') && small && 'ゃゅょ'.includes(small)){   // きゃ kya, しゃ sha, じゃ ja
+                const base = r.slice(0, -1), v = ROMAJI[small][1];
+                put(/(sh|ch|j)$/.test(base) ? base + v : base + 'y' + v); i++; continue;
+            }
+            put(r);
+        }
+        return out;
+    }
+    // romaji -> kana, with the other common spellings an IME accepts
+    const KANA = {};
+    for(const [k, r] of Object.entries(ROMAJI)) if(!'ゐゑぢづんぁぃぅぇぉゃゅょゎゕゖ'.includes(k) && KANA[r] == null) KANA[r] = k;
+    for(const b of 'きしちにひみりぎじびぴぢ') for(const s of 'ゃゅょ') KANA[toRomaji(b + s)] = b + s;
+    for(const [k, r] of Object.entries(PAIRS)) KANA[r] = k;
+    'ぁぃぅぇぉ'.split('').forEach((k, i) => { KANA['x' + 'aiueo'[i]] = KANA['l' + 'aiueo'[i]] = k; });
+    Object.assign(KANA, { si:'し', ti:'ち', tu:'つ', hu:'ふ', zi:'じ', di:'ぢ', du:'づ', ca:'か', cu:'く', co:'こ',
+        sya:'しゃ', syu:'しゅ', syo:'しょ', sye:'しぇ', tya:'ちゃ', tyu:'ちゅ', tyo:'ちょ', tye:'ちぇ', cya:'ちゃ', cyu:'ちゅ', cyo:'ちょ',
+        zya:'じゃ', zyu:'じゅ', zyo:'じょ', zye:'じぇ', jya:'じゃ', jyu:'じゅ', jyo:'じょ', dya:'ぢゃ', dyu:'ぢゅ', dyo:'ぢょ',
+        xtu:'っ', ltu:'っ', xtsu:'っ', ltsu:'っ', xya:'ゃ', lya:'ゃ', xyu:'ゅ', lyu:'ゅ', xyo:'ょ', lyo:'ょ', xwa:'ゎ', lwa:'ゎ', '-':'ー' });
+    /** Typed romaji -> hiragana, like an IME. An unfinished syllable at the end ("on" -> おn) stays as letters. */
+    function romajiToKana(s){
+        let out = '';
+        for(let i = 0; i < s.length;){
+            const c = s[i], n = s[i + 1];
+            if(c === 'n' && n !== undefined && !VOWEL[n] && n !== 'y'){ out += 'ん'; i += (n === 'n' || n === "'") ? 2 : 1; continue; }
+            if(CONSONANT.test(c) && (n === c || (c === 't' && n === 'c' && s[i + 2] === 'h'))){ out += 'っ'; i++; continue; }
+            let len = 4;
+            for(; len >= 1; len--){ const part = s.slice(i, i + len); if(part.length === len && KANA[part] != null) break; }
+            if(len >= 1){ out += KANA[s.slice(i, i + len)]; i += len; }
+            else { out += c; i++; }
+        }
+        return out;
+    }
+    // THEAYA_READINGS with its keys through hiragana(), so メッキ and めっき are the same word
+    let index = null, longest = 1;
+    function readingIndex(){
+        if(index) return index;
+        index = new Map();
+        for(const [word, r] of Object.entries(typeof THEAYA_READINGS === 'undefined' ? {} : THEAYA_READINGS)){
+            const k = hiragana(word);
+            index.set(k, (Array.isArray(r) ? r : [r]).map(hiragana));
+            longest = Math.max(longest, k.length);
+        }
+        return index;
+    }
+    /** The ways to read `text` (already through hiragana()): at each spot the longest THEAYA_READINGS word that fits. */
+    function readings(text){
+        const idx = readingIndex();
+        let forms = [''];
+        for(let i = 0; i < text.length;){
+            let len = Math.min(longest, text.length - i);
+            while(len >= 1 && !idx.has(text.substr(i, len))) len--;
+            const alts = len >= 1 ? idx.get(text.substr(i, len)) : [text[i]], next = [];
+            for(const f of forms) for(const a of alts) if(next.length < MAX_FORMS) next.push(f + a);
+            forms = next; i += Math.max(1, len);
+        }
+        return forms;
+    }
+    /** The looser form: no long vowels (ou, ei, doubled vowels) and no doubled consonants. */
+    function loose(r){
+        const single = s => s.replace(/([a-z])\1+/g, '$1');
+        return single(single(r.replace(/tch/g, 'ch')).replace(/ou/g, 'o').replace(/ei/g, 'e'));
+    }
+    const cache = new Map(), warned = new Set();
+    /** The name as searchable text: a Zeawend name (ZEAWEND_NAMES) is its Latin spelling plus its reading in the game's language. */
+    function textOf(id){
+        const n = nameOf(id);
+        if(typeof Zeawend === 'undefined' || !Zeawend.hasInline(n)) return n;
+        return Zeawend.plain(n, 'latin') + ' ' + Zeawend.plain(n, currentLanguage());
+    }
+    /** An id's name and its readings in romaji, cached until the name changes (a new language). */
+    function keysOf(id){
+        const name = textOf(id);
+        let e = cache.get(id);
+        if(e && e.name === name) return e;
+        const forms = readings(hiragana(name));
+        const unread = forms[0].match(/[㐀-鿿豈-﫿々]+/g);
+        if(unread && !warned.has(name)){
+            warned.add(name);
+            console.warn(`NameSearch: no reading for ${unread.join(', ')} in '${name}' (add it to THEAYA_READINGS in world_of_theaya_text.js)`);
+        }
+        const romaji = forms.map(f => toRomaji(f).replace(/\s+/g, ''));
+        e = { name, romaji, loose: romaji.map(loose) };
+        cache.set(id, e);
+        return e;
+    }
+    /** (id) => does it match `query`? An empty query matches everything. */
+    function matcher(query){
+        const raw = String(query == null ? '' : query).trim().toLowerCase();
+        if(!raw) return () => true;
+        const asText = id => textOf(id).toLowerCase().includes(raw) || String(id).replace(/_/g, ' ').toLowerCase().includes(raw);
+        if(currentLanguage() !== 'japanese') return asText;
+        const forms = readings(romajiToKana(hiragana(raw).replace(/\s+/g, ''))).map(toRomaji);
+        const looseForms = forms.map(loose).filter(Boolean);
+        return id => {
+            if(asText(id)) return true;
+            const k = keysOf(id);
+            return forms.some(q => k.romaji.some(r => r.includes(q))) || looseForms.some(q => k.loose.some(r => r.includes(q)));
+        };
+    }
+    return { matcher, keysOf, hiragana, toRomaji, romajiToKana, readings };
+})();
+
+
+/* ----- Ids, names and looks ----- */
+
+/** 'galvanized_steel' -> 'Galvanized Steel' */
+const prettify = id => String(id ?? '').split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+
+/* ---------------------------------------------------------------------
+ * Material lookups (all read from materialList)
+ * --------------------------------------------------------------------- */
+
+/** The materialList entry for `id`, or null. */
+function getMaterial(id){
+    return Object.prototype.hasOwnProperty.call(materialList, id) ? materialList[id] : null;
+}
+/** The item sets a material can be made into, always as an array. */
+function materialSets(id){
+    const m = getMaterial(id);
+    if(!m || m.sets == null) return [];
+    return Array.isArray(m.sets) ? m.sets : [m.sets];
+}
+/** The material's tier (its resource value), 0 if unknown. */
+function materialTier(id){
+    const m = getMaterial(id);
+    return m ? (m.tier ?? 0) : 0;
+}
+/** True when the material can be made into an item of this set ('tool', 'weapon', 'armor', 'material'). */
+function materialAllows(id, set){
+    return materialSets(id).includes(set);
+}
+/** Every material id that can be made into this set, optionally limited to a tier range. */
+function materialsFor(set, minTier = -Infinity, maxTier = Infinity){
+    return Object.keys(materialList).filter(id => {
+        const t = materialTier(id);
+        return materialAllows(id, set) && t >= minTier && t <= maxTier;
+    });
+}
+/**
+ * Throws if `material` isn't in materialList or can't be made into `set`.
+ * A null material is allowed (Item.fromJSON builds items with no arguments).
+ */
+function checkMaterial(material, set){
+    if(material == null) return null;
+    if(!getMaterial(material)) throw new typeError(`Unknown material '${material}'. Add it to materialList.`);
+    if(!materialAllows(material, set)){
+        throw new typeError(`'${material}' can't be made into a ${set} (its sets: ${materialSets(material).join(', ') || 'none'}).`);
+    }
+    return getMaterial(material);
+}
+/** The given name, or '<material>_<set>' when no name was passed. */
+function resourceItemName(name, material, set){
+    if(name != null) return name;
+    return material != null ? `${material}_${set}` : null;
+}
+
+/** How a crop looks (CROP_LOOKS, or a plain default). */
+const cropLook = id => CROP_LOOKS[id] ?? { produce:'#c9a16a', plant:'#5fae3f', form:'leafy', shape:'round' };
+
+/** How a wood type looks (LOG_LOOKS, or a plain default). */
+const logLook  = t => LOG_LOOKS[t] ?? { bark:'#6b4a2b', leaves:'#3f8a34', planks:'#b98d55' };
+/** Tool names in naturalMaterials ('pick') -> the engine's mining classes ('pickaxe'). */
+const toolClass = t => t === 'pick' ? 'pickaxe' : (t ?? null);
+
+/** What an ore block drops, and a material's ingot (coal and sulfer: the material itself, see DIRECT_ORE_DROPS). */
+const oreDropOf  = id => DIRECT_ORE_DROPS.includes(id) ? id : `raw_${id}`;
+const ingotOf    = id => DIRECT_ORE_DROPS.includes(id) ? id : `${id}_ingot`;
+/**
+ * Every metal ingot of material tier `tier` or lower (tier 3: tin, zinc, copper). Every materialList entry but the ones
+ * used as they are (DIRECT_ORE_DROPS) has an ingot (made in section 6), so this works before the ingots are defined.
+ */
+function ingotsUpToTier(tier){
+    return Object.keys(materialList).filter(m => materialTier(m) <= tier && !DIRECT_ORE_DROPS.includes(m)).map(m => `${m}_ingot`);
+}
+
+/** The item ids of a MEATS / FISH entry, raw and cooked. */
+const rawMeatId    = k => k === 'rotten_flesh' ? k : `raw_${k}`;
+const cookedMeatId = k => `cooked_${k}`;
+const rawFishId    = k => `raw_${k}`;
+const cookedFishId = k => `cooked_${k}`;
+
+/** A plant's state, kept on its block as b.plant: its crop, its age (in game days) and its days without water. */
+const newPlant = (crop, age = 0) => ({ crop, age, dry: 0 });
+
+/**
+ * Gear tiers. Like metal pickaxes, gear made from a material is that
+ * material's tier + 1 (wood = 1). Its binding:
+ *   tier 1 -> plant fiber, tier 2-3 -> thread, tier 4+ -> silk.
+ * Tools and weapons need a binding for their tier in their recipe: bind(tier, n) = n of it.
+ */
+const gearTier   = m => m === 'wood' ? 1 : m === 'stone' ? 2 : materialTier(m) + 1;
+const bindingFor = tier => tier <= 1 ? 'plant_fiber' : tier <= 3 ? 'thread' : 'silk';
+const bind       = (tier, n = 2) => ({ [bindingFor(tier)]: n });
+
+/** An armor piece's defense: its share of the set times the set's multiplier (at least 1). */
+const defenseOf = (share, mult) => Math.max(1, Math.round(share * mult));
+
+
+/* ----- Items and inventory slots ----- */
+
+/** The water component of a canteen / bucket, or null. */
+const waterOf = item => item && typeof item.get === 'function' ? item.get('water') : null;
+
+/** A drink (smoothie, tea, milk): drunk, not eaten (tag 'drink'). */
+const isDrink = item => !!(item && item.hasTag && item.hasTag('drink'));
+
+/** An item's stack size by the stack rule (STACK, BUILDING_KINDS and STACK_OF, section 4), or null when it doesn't stack. */
+function stackFor(item){
+    if(item.getMaxStack() <= 1) return null;
+    if(STACK_OF[item.id] != null) return STACK_OF[item.id];
+    if(item.has('consume')) return STACK.food;
+    if(item instanceof BlockItem){
+        const def = Blocks.get(item.block);
+        if(def && BUILDING_KINDS.includes(def.kind)) return STACK.building;
+    }
+    return STACK.resource;
+}
+/** Wraps an item factory so what it makes gets its stack size from stackFor(). */
+function withStack(make){
+    return i => { const item = make(i), s = stackFor(item), m = item.get('maxStack'); if(s != null && m) m.size = s; return item; };
+}
+
+/**
+ * Can this item go into a cooking pot input slot? Ingredients of pot recipes
+ * only, plus canteens / buckets (the water for soups and rice).
+ */
+function isCookable(item){
+    if(!item) return false;
+    const recipes = Recipe.for('pot');
+    if(waterOf(item)) return recipes.some(r => '@water' in r.inputs);
+    return recipes.some(r => Object.keys(r.inputs).some(k => Recipe.matches(item, k)));
+}
+/** Can this item go into a drying rack input slot (raw leather, raw meat that has a dried form)? */
+function isDryable(item){
+    if(!item) return false;
+    return Recipe.for('rack').some(r => Object.keys(r.inputs).some(k => Recipe.matches(item, k)));
+}
+/** Can this item go into a forge input slot (is it used by any forge recipe)? */
+function isSmeltable(item){
+    if(!item) return false;
+    return Recipe.for('forge').some(r => Object.keys(r.inputs).some(k => Recipe.matches(item, k)));
+}
+/** Fuel units of an item (coal 4, log 2, planks 1, 0 = not fuel). */
+function fuelValue(item){ const f = item && item.get ? item.get('fuel') : null; return f ? f.ticks : 0; }
+
 /* Slot references: { box, i } where box is player.inventory or a Box. */
 const slotRef  = (box, i) => ({ box, i });
 const refItem  = r => r ? r.box.getSlot(r.i) : null;
@@ -3936,67 +1511,75 @@ function splitRef(r){
     return false;
 }
 
+/** The cells (indexes) holding a placed machine of this kind. */
+function machineSet(kind){ return Theaya.machines[kind] || (Theaya.machines[kind] = new Set()); }
+/** Default input filter of a machine: anything that is an ingredient of one of its recipes. */
+const acceptsFor = station => item => !!item && Recipe.for(station).some(r => Object.keys(r.inputs).some(k => Recipe.matches(item, k)));
+/** Input / fuel / output slots of a machine (cfg = { input, fuel, output }). */
+const machineState = (cfg, accepts) => ({
+    input:  new Box(cfg.input,  accepts),
+    fuel:   new Box(cfg.fuel,   item => fuelValue(item) > 0),
+    output: new Box(cfg.output, () => false),
+    selected: null,   // id of the recipe the player picked (see selectMachineRecipe): the machine only works on this one
+    burn: 0, burnMax: 0, progress: 0, active: null, lit: false, status: '',   // set every tick (M.idle / working / needs fuel)
+});
 
-/* ---------------------------------------------------------------------
- * 7. World state + generation
- * --------------------------------------------------------------------- */
-const areaZones = {
-    home: new tileMatrix(0, 0, MAP_COLS, MAP_ROWS, HEX_W, HEX_H, {
-        shape: 'hex',
-        orientation: 'pointy',
-        logErrors: false,
-        pathing: new PathingAI({ speed: 150 }),
-    }, SCENE_ID),
-};
-areaZones.home.debug = { grid:false, states:false, gridColor:'rgba(255,255,255,0.25)',
-    colors:{ empty:null, occupied:'rgba(80,160,255,0.45)', reserved:'rgba(255,220,60,0.35)', blocked:'rgba(255,40,40,0.7)' } };
 
-const Theaya = {
-    ready: false,
-    zone: areaZones.home,
-    ground: [],          // groundTypes id per cell
-    biome: [],           // naturalMaterials id per cell
-    parentBiome: [],     // for caves: the biome the cave is in
-    blocks: [],          // null | { id, ...state }
-    water: [],           // units left in water cells
-    growing: new Map(),  // cell index -> scene time it grows
-    refilling: new Map(),// cell index -> scene time the water comes back
-    forges: new Set(),
-    pots: new Set(),     // cooking pot cells (ticked like forges)
-    racks: new Set(),    // drying rack cells (ticked like forges, no fuel)
-    machines: {},        // station kind -> Set of cell indexes (see machineSet; forges / pots / racks are the same sets)
-    plants: new Set(),   // cells with a plant or farmland (ticked by tickPlants)
-    trees: new Set(),
-    lights: new Set(),   // cells with a block that glows (torches, ore hearts)
-    hearts: new Set(),   // ore heart cells
-    heartStones: new Set(), // heart stone cells (ticked by tickHeartStones)
-    home: -1,            // the heart stone cell you respawn next to (-1 = camp, Theaya.spawn)
-    built: new Set(),   // cells with something the player built (Blocks `built`)
-    origin: [],          // natural block id each cell had when the world was made (regrowth)
-    waterCells: [],      // every cell that started as water (dried ones included)
-    dried: new Set(),    // water cells a drought turned into land
-    puddles: new Map(),  // cell index -> water units in a rain puddle
-    floorDug: new Map(), // cell index -> { left, since }: floor cells dug below FLOOR_STOCK.max (see floorStockAt)
-    foundations: new Map(), // cell index -> foundation kind ('marble' | 'stone'): floor cells laid as a Foundation (see FOUNDATION)
-    structures: [],      // placed structures (goblin camps), see Structures
-    mud: new Set(),      // muddy grass cells
-    snow: new Set(),     // snow covered cells
-    dirty: new Set(),    // cells to redraw on the terrain buffer
-    fullRedraw: true,
-    spawn: { x:0, y:0 },
-};
-
-Theaya.machines.forge = Theaya.forges; Theaya.machines.pot = Theaya.pots; Theaya.machines.rack = Theaya.racks;   // the older names stay as aliases
-
+/* ----- The map and its cells ----- */
 const cellIndex = (x, y) => y * MAP_COLS + x;
 const cellXY    = i => ({ x: i % MAP_COLS, y: Math.floor(i / MAP_COLS) });
 function sceneTime(){ return Scene.time(SCENE_ID); }
 function blockAt(x, y){ return Theaya.zone.inBounds(x, y) ? Theaya.blocks[cellIndex(x, y)] : null; }
 function blockDefAt(x, y){ const b = blockAt(x, y); return b ? Blocks.get(b.id) : null; }
 function groundAt(x, y){ return Theaya.zone.inBounds(x, y) ? groundTypes[Theaya.ground[cellIndex(x, y)]] : null; }
+
+/**
+ * Who walks through a solid block: the movers its `passableFor` names. An entry is a mover ('player', 'animal',
+ * 'zombie', 'bird': how something moves, a creature's `mover`) or a selector as in the sound and console language:
+ * '#entity' (the player and every creature), '#creature', a creature type ('cow'), its behaviour ('#hostile',
+ * '#passive', '#neutral'), '#animal' (not hostile), '#dark', or a mover, with an optional filter of picks or
+ * exceptions: '#entity[!player]' (every creature), '#creature[!bird, !cow]', '#hostile[goblin]'. Passing is decided
+ * per mover, so naming one creature lets every creature that moves the same way through. Worked out once per block
+ * (after the creatures exist: until then a selector only knows the player).
+ */
+const MOVERS = ['player', 'animal', 'zombie', 'bird'];
+const _passCache = new WeakMap();
+function passMovers(def){
+    const list = def && def.passableFor;
+    if(!list || !list.length) return [];
+    const hit = _passCache.get(def);
+    if(hit && hit.list === list) return hit.movers;
+    let creatures = null;
+    try { creatures = CREATURES; } catch(e){}   // (CREATURES is filled by the creature specs, after the blocks)
+    const movers = new Set(), all = [{ mover: 'player', names: ['player', 'entity'] }];
+    if(creatures) for(const [type, d] of Object.entries(creatures)){
+        all.push({ mover: d.mover || 'animal', names: [type, 'creature', 'entity', d.mover || 'animal', ...creatureGroups(d), d.dark ? 'dark' : null].filter(Boolean) });
+    }
+    let selectors = false;   // a list of plain movers doesn't depend on the creatures
+    for(const raw of list){
+        const m = /^(#?)(\w+)(?:\[(.*)\])?$/.exec(String(raw).replace(/\s+/g, ''));
+        if(!m){ console.warn(`passableFor: can't read '${raw}' (a mover like 'player', or '#entity[!player]')`); continue; }
+        const [, hash, name, filter] = m;
+        if(!hash && !filter && MOVERS.includes(name)){ movers.add(name); continue; }
+        selectors = true;
+        const items = filter ? filter.split(',').filter(Boolean) : [];
+        const keep = items.filter(t => !t.startsWith('!')).map(t => t.replace(/^#/, ''));
+        const skip = items.filter(t => t.startsWith('!')).map(t => t.slice(1).replace(/^#/, ''));
+        for(const e of all){
+            if(!e.names.includes(name)) continue;
+            if(keep.length && !keep.some(k => e.names.includes(k))) continue;
+            if(skip.some(k => e.names.includes(k))) continue;
+            movers.add(e.mover);
+        }
+    }
+    const out = MOVERS.filter(mv => movers.has(mv));
+    if(creatures || !selectors) _passCache.set(def, { list, movers: out });
+    return out;
+}
+
 /** Does this block stop `mover` ('player', 'animal', 'zombie')? Doors only let the player through, farmland only blocks the player. */
 function blocksMover(def, mover = 'player'){
-    return !!(def && def.solid && !(def.passableFor && def.passableFor.includes(mover)));
+    return !!(def && def.solid && !passMovers(def).includes(mover));   // passableFor: movers or selectors (see passMovers)
 }
 /** Walkable floor (grass) with nothing in the way of `mover`. */
 function isPassable(x, y, mover = 'player'){
@@ -4010,8 +1593,7 @@ function isPassable(x, y, mover = 'player'){
     }
     return !blocksMover(blockDefAt(x, y), mover);
 }
-/** Boating state: `aboard` = the player is in a boat (every water cell is walkable), `cell` = the cell index the boat floats in. */
-const Boat = { aboard: false, cell: -1 };
+
 /** Mirror the player's passability into the tileMatrix's reserved flag (pathing + walking read it). */
 function syncCell(x, y){
     Theaya.zone.setReserved(x, y, !isPassable(x, y, 'player'));
@@ -4079,6 +1661,40 @@ function hexDist(a, b){
     return (Math.abs(A.q - B.q) + Math.abs(A.r - B.r) + Math.abs(A.s - B.s)) / 2;
 }
 
+/* ----- Hex layouts: axial offsets (q, r) on the pointy grid (odd rows shifted right, like hexDist) ----- */
+const Hex = {
+    toAxial: c => ({ q: c.x - (c.y - (c.y & 1)) / 2, r: c.y }),
+    fromAxial: (q, r) => ({ x: q + (r - (r & 1)) / 2, y: r }),
+    /** The cell `dq` / `dr` axial steps from c (dr = rows down). */
+    offset(c, dq, dr){ const a = this.toAxial(c); return this.fromAxial(a.q + dq, a.r + dr); },
+    /** The cells exactly `rad` steps from c, in order around it (rad 0 = c itself). */
+    ring(c, rad){
+        if(rad <= 0) return [{ x: c.x, y: c.y }];
+        const D = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]], a = this.toAxial(c), out = [];
+        let q = a.q + D[4][0] * rad, r = a.r + D[4][1] * rad;
+        for(let i = 0; i < 6; i++) for(let j = 0; j < rad; j++){ out.push(this.fromAxial(q, r)); q += D[i][0]; r += D[i][1]; }
+        return out;
+    },
+    /** Every cell within `rad` steps of c. */
+    disc(c, rad){ const out = []; for(let k = 0; k <= rad; k++) out.push(...this.ring(c, k)); return out; },
+};
+
+/** Cells within r (hex distance) of cell c, c excluded. */
+function cellsWithin(c, r){
+    const out = [];
+    for(let y = c.y - r; y <= c.y + r; y++) for(let x = c.x - r - 1; x <= c.x + r + 1; x++){
+        if(!Theaya.zone.inBounds(x, y) || (x === c.x && y === c.y)) continue;
+        if(hexDist(c, { x, y }) <= r) out.push({ x, y });
+    }
+    return out;
+}
+
+/** Natural terrain a creature can dig through (not ore hearts or anything unbreakable). */
+const isNaturalBlock = def => !!def && !def.built && !def.station && def.hardness < 10 && (def.natural || SIEGE.naturalKinds.includes(def.kind));
+
+
+/* ----- Random numbers and noise ----- */
+
 /* Seeded noise (p5's noise()/random() aren't available before setup). */
 function makeRng(seed){
     let s = seed | 0;
@@ -4118,26 +1734,3000 @@ function quantile(values, frac){
     return v[Math.max(0, Math.min(v.length - 1, Math.floor(frac * (v.length - 1))))];
 }
 
-/* ----- Hex layouts: axial offsets (q, r) on the pointy grid (odd rows shifted right, like hexDist) ----- */
-const Hex = {
-    toAxial: c => ({ q: c.x - (c.y - (c.y & 1)) / 2, r: c.y }),
-    fromAxial: (q, r) => ({ x: q + (r - (r & 1)) / 2, y: r }),
-    /** The cell `dq` / `dr` axial steps from c (dr = rows down). */
-    offset(c, dq, dr){ const a = this.toAxial(c); return this.fromAxial(a.q + dq, a.r + dr); },
-    /** The cells exactly `rad` steps from c, in order around it (rad 0 = c itself). */
-    ring(c, rad){
-        if(rad <= 0) return [{ x: c.x, y: c.y }];
-        const D = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]], a = this.toAxial(c), out = [];
-        let q = a.q + D[4][0] * rad, r = a.r + D[4][1] * rad;
-        for(let i = 0; i < 6; i++) for(let j = 0; j < rad; j++){ out.push(this.fromAxial(q, r)); q += D[i][0]; r += D[i][1]; }
-        return out;
+/** A whole number from min to max (both included). A function declaration: world generation uses it before this line runs. */
+function randInt(min, max, rand = Math.random){ return min + Math.floor(rand() * (max - min + 1)); }
+
+
+
+/* ---------------------------------------------------------------------
+ * 4. Game constants
+ *   The numbers and tables the game is tuned with: survival, farming, xp, death, fishing, digging, foundations,
+ *   stations, lights and stack sizes, caves, ore hearts and regrowth, the material / nature / food tables (materialList,
+ *   naturalMaterials, biomes, MEATS, FISH, ARMOR_PIECES...), and how creatures fight (SIEGE, HOSTILE, MOB_AI, GENIUS,
+ *   GROUP, ARMED).
+ * --------------------------------------------------------------------- */
+
+
+/* ----- Survival, farming, xp, death, fishing and digging ----- */
+const MINE_TIME_SCALE = 1.5;       // seconds to break hardness 1 (stone) at speed 1, see miningInfo()
+const HAND_SPEED      = 0.6;       // mining speed with no fitting tool
+const WATER_UNITS     = 15;         // canteen fills a water cell holds before it runs dry
+const WATER_REFILL_SECONDS = 120;  // a dry water cell refills after this long (0 = never)
+const SURVIVAL = {
+    hungerRate: 0.05,     // per second (saturation drains first)
+    thirstRate: 0.06,     // per second
+    regenRate:  0.2,      // health per second while well fed and watered
+    regenAbove: 70,       // hunger and thirst must both be at least this to regenerate
+    saturationMax: 20,
+    sip: 15,              // thirst restored per canteen sip
+    hotAbove: 30,         // above this temperature thirst drains faster...
+    hotThirst: 0.05,      // ...by 5% per degree
+    coldBelow: 10,        // below this temperature hunger drains faster...
+    coldHunger: 0.03,     // ...by 3% per degree
+    moveHunger: 0.3,      // walking costs this much extra hunger (Active Runner shrinks it)
+};
+const FARM = {
+    waterMax: 100,        // water a farmland holds (like a planter box)
+    bucketUnit: 25,       // farmland water per bucket unit poured
+    evaporate: 8,         // water an empty farmland loses per in game day
+    cropWater: 40,        // water a crop drinks per in game day (crops can override with `water`)
+    dryDays: 1,           // a crop that stays dry this long withers
+    wildChance: 0.006,    // chance a land cell has a wild crop
+    wildMin: 4,           // every crop appears at least this many times in the world
+    fernSeedChance: 0.125, // chance gathering a fern also gives a crop seed (tier 1 or lower)
+    fernSeedMaxTier: 1,
+    floodMax: 400,        // a bucket can overfill farmland up to this much water...
+    floodAt: 3,           // ...and above this many times waterMax...
+    floodDays: 0.5,       // ...for this long (half a day = 7.5 min) it turns into a water source
+    overflowDrain: 40,    // water above waterMax soaks away this much faster per in game day
+    slots: 5,             // seedling slots of a farmland (one seed each, all the same crop; each grows on its own)
+    stackThirst: 0.5,     // each extra growing seedling makes the cell drink this much more (x1 + 0.5 per extra)
+    intakeSeconds: 1,     // the water slot pours one bucket unit (bucketUnit water) into the soil this often...
+                          // ...while a whole unit still fits under waterMax (it never floods the farmland)
+    irrigationPerUnit: 150, // irrigated farmland growing crops takes 1 unit from the water cell next to it per this much
+                          // soil water it tops up (very slow; a dry water cell stops irrigating until it refills)
+    // Farmland next to a water cell is irrigated: it stays full and never needs the bucket.
+};
+/** Experience: killing hostiles gives far more than anything else. Level n -> n+1 costs levelBase + levelStep*(n-1) + levelCurve*(n-1)^2. */
+const XP = {
+    levelBase: 100, levelStep: 40, levelCurve: 6,
+    healthPerLevel: 1,     // max health gained per level (and a heal of the same size)
+    hostile: 30,           // default xp for a hostile creature (a creature's own `xp` wins)
+    passive: 3,            // default xp for an animal
+    harvest: 2,            // per crop harvested from a ripe plant (a stack of 3 gives 3x)
+    till: 0.5,             // tilling soil
+    plantRatio: 0.5,       // xp per plant when sowing
+    stone: 1, tree: 1,     // mining plain blocks...
+    ore: 3, oreTier: 2,    // ...ore: 3 + 2 per tier of the ore block
+    fish: 3,               // per fish caught
+};
+/**
+ * The price of dying (see deathPenalty). The penalty is worth
+ *   base + perLevel * (level - 1)   levels' worth of xp (1 = what the current level needs).
+ * It is paid from your xp progress first (your level itself never drops). Whatever is left
+ * over takes skill levels: one per `perSkillLoss` levels' worth (the fraction is a chance at
+ * one more), at most `maxSkillLoss`. Each loss picks a skill at level 2+ at random, weighted
+ * by its level, so one skill can drop more than once. Stat upgrades count as skills here
+ * (their `onLose` undoes what `onPick` gave).
+ */
+const DEATH = {
+    base: 0.5,
+    perLevel: 0.1,
+    perSkillLoss: 1,
+    maxSkillLoss: 5,
+    hunger: [45, 60],      // hunger and thirst you wake up with (random in [min, max])
+    thirst: [40, 55],
+    lossToastMs: 9000,     // the "skills weakened" toast stays this long
+};
+/**
+ * Fishing (see "Fishing" in section 7). A fishing rod's stats come from the tier of the metal its hook is made of
+ * (tin = tier 1 is the weakest rod):
+ *   lure    = chance per second that something bites:  lureBase + lurePerTier * (tier - 1)
+ *   success = chance a bite is caught (else it gets away): successBase + successPerTier * (tier - 1), at most successMax
+ * Tin: 4% lure (a bite every ~25 s), 50% success.  Cobalt (tier 8): 21.5% lure (~5 s), 92% success.
+ */
+const FISHING = {
+    range: 5,                         // the farthest water cell (in cells) you can cast at; needs a clear line, like an arrow
+                                      // (the catch chance also shrinks with the cell's water: see fishSuccess)
+    settle: 2,                        // seconds after a cast before anything can bite
+    biteTime: 0.8,                    // seconds the bobber dips before the rod reels the catch in by itself
+    lureBase: 0.04, lurePerTier: 0.025,
+    successBase: 0.5, successPerTier: 0.06, successMax: 0.95,
+    durabilityBase: 40, durabilityPerTier: 20,   // one use per bite (caught or not)
+    // Conditions, added to the rod's success before the water level scales it (see fishChance):
+    rainBase: 0.05, rainPerIntensity: 0.10,  // raining on the water: +5% + 10% x the weather's intensity (rain 0.6 -> +11%, storm 1 -> +15%); not snow / hail
+    dayBonus: 0.05,                   // daylight: up to +5% (x how bright it is; dusk, storms and caves give less)
+    nightLight: 0.15,                 // at night, torches / lamps / lit machines near the water: up to -15% (x the light there x how dark it is).
+                                      // The player's own light doesn't count.
+    minChance: 0.02, maxChance: 0.98, // the catch chance (before the water level) stays within these
+    // Non-fish catches: this share of successful catches is something else (weight = how often each one comes up)
+    junkChance: 0.12,
+    junk: [
+        { id:'#log',         weight:3 },              // a random log type
+        { id:'#seeds',       weight:3 },              // a random crop's seeds
+        { id:'leather',      weight:1 },
+        { id:'stick',        weight:2, amount:[1, 3] },
+        { id:'plant_fiber',  weight:2, amount:[1, 2] },
+    ],
+    junkXp: 1,
+};
+
+/** The four armor slots: a gear box each (player.gear), and a piece per ARMOR_PIECES entry. */
+const ARMOR_SLOTS = ['head', 'chest', 'legs', 'feet'];
+const ARMOR_SCALE = 25;  // damage taken = damage * 25 / (25 + defense)
+const BASE_WALK_SPEED = 150;   // px / s (the tileMatrix's PathingAI speed)
+
+/* Digging bare floor: the floor stays, but each cell only holds FLOOR_STOCK.max of its resource.
+ * A dug cell regrows 1 resource every FLOOR_STOCK.regenDays in game days.
+ * What you get depends on the biome:
+ * cave floor -> stone (pickaxe), desert floor -> sand, everything else -> dirt (shovel or bare hands). */
+const FLOOR_STOCK = {
+    max: 5,          // resource a floor cell holds
+    regenDays: 1,    // in game days for a dug cell to regrow 1 resource
+};
+const FLOOR_DIGS = {
+    cave:   { item:'stone', tool:'pickaxe', tag:'stone', byHand:false, scale:1,   what:'stone' },
+    desert: { item:'sand',  tool:'shovel',  tag:'sand',  byHand:true,  scale:0.6, what:'sand' },
+    other:  { item:'dirt',  tool:'shovel',  tag:'dirt',  byHand:true,  scale:0.6, what:'dirt' },
+};
+
+/** Laying a foundation (see "Foundations" in section 7): what it takes, and its kinds. */
+const FOUNDATION = {
+    dirt: 2,                         // dirt either kind uses
+    mineral: 2,                      // plus this many of the kind's mineral
+    kinds: {
+        marble: { mineral: 'calcite' },
+        stone:  { mineral: 'stone' },
     },
-    /** Every cell within `rad` steps of c. */
-    disc(c, rad){ const out = []; for(let k = 0; k <= rad; k++) out.push(...this.ring(c, k)); return out; },
+    work: 2.5,                       // dig-time units (like a block's hardness) it takes to lay / break one
+    breakMult: 1.25,                 // walls / doors on a foundation: monsters take this much longer to break them
+    repairMult: 1.25,                // ...and a heart stone repairs them this much faster
+    refund: { dirt: 1, mineral: 1 }, // what breaking one up gives back (mineral = the kind's own)
+    last: 'stone',                   // the kind a plain shovel click lays (the last one picked on the wheel)
+};
+
+/** °C the player loses standing on snow / next to it (not used for the cell's own temperature, so snow doesn't keep itself frozen). */
+const SNOW_CHILL = { on: 6, near: 3 };
+
+
+/* ----- Stations, lights and stack sizes ----- */
+
+/** Drying rack: no fuel, input / output slots, one recipe at a time (see MACHINES.rack). */
+const RACK = {
+    input: 4, fuel: 1, output: 2,   // the fuel slot is unused (hidden)
+    fuelSeconds: 0,
+};
+const FORGE = {
+    input: 4, fuel: 1, output: 2,   // container slots
+    fuelSeconds: 12,                // burn time per fuel unit (coal 4, log 2, planks 1)
+};
+/**
+ * Cooking pot: works like the forge (limited input / fuel / output slots,
+ * one recipe at a time, needs fuel). It only takes food ingredients (and
+ * canteens / buckets for recipes that need water) and only makes food.
+ * Cooking meat can also give grease (each MEATS entry's `grease` chance).
+ */
+const POT = {
+    input: 4, fuel: 1, output: 2,   // container slots
+    fuelSeconds: 12,                // burn time per fuel unit
+};
+const CHEST_SLOTS = 40;
+const TORCH = {
+    light: 150,           // glow radius (px)
+    safe: 5,              // no hostile creature spawns within this many cells of a torch
+    heldLight: 190,       // the player's light radius while holding a torch (120 without)
+    // better lights made with grease (from cooking meat)
+    greaseLight: 210, greaseSafe: 7,    // grease torch: glow radius (px), no spawns within (cells)
+    lampLight: 270,   lampSafe: 10,     // oil lamp
+};
+
+/*
+ * Heart Stone: a station with its own menu. Placing it moves your spawn point next to it, and it slowly
+ * repairs blocks monsters have damaged (their `cracks`) within its radius, continuously through the day.
+ * Each upgrade has HEART_STONE.maxLevel levels; costs[k] is the price of going from level k+1 to k+2.
+ */
+const HEART_STONE = {
+    maxLevel: 5,
+    radius: [3, 4, 5, 6, 7],                   // repair radius in cells, per level
+    rate:   [0.02, 0.05, 0.09, 0.14, 0.20],    // share of a block's health repaired per in game day, per level
+    costs: {
+        radius: [
+            { oak_log:10, tin_ingot:4 },
+            { pine_log:12, copper_ingot:5 },
+            { ash_log:14, iron_ingot:6 },
+            { cedar_log:16, steel_ingot:6, gold_ingot:2 },
+        ],
+        rate: [
+            { cedar_log:10, zinc_ingot:4 },
+            { oak_log:12, bronze_ingot:5 },
+            { pine_log:14, nickel_ingot:6 },
+            { ash_log:16, galvanized_steel_ingot:6, gold_ingot:2 },
+        ],
+    },
+};
+
+/** How many eggs one clutch (the 'egg' block a chicken lays) holds. */
+const EGGS = { perCell: 3 };
+
+const BANDAGE = { heal: 15, cooldown: 8 };   // health restored, seconds before the next bandage can be used
+
+/**
+ * Stack sizes. One rule decides every item's stack (instead of a number per definition); Items.define
+ * applies it to every item, so new items need no stack number (unless they're an exception: STACK_OF).
+ *   resources (materials, ores, ingots, logs, planks, seeds, ammo, natural blocks...) and wall blocks: STACK.resource
+ *   food (anything you can eat, raw or cooked):                                                        STACK.food
+ *   building blocks (stations, doors, torches, lamps, boats, chests...):                               STACK.building
+ * Tools, weapons, armor, canteens and buckets don't stack (they stay 1). A spec's `stack` (STACK_OF) overrides the rule.
+ */
+const STACK = { resource: 100, food: 24, building: 16 };
+const BUILDING_KINDS = ['station', 'door', 'torch', 'lamp', 'boat'];   // everything else placeable (walls, glass, planks, saplings, soil...) is a resource
+const STACK_OF = {};   // single items that differ from their category: filled by the specs' `stack` (glass 16, torches 50, berry bushes 16...)
+
+const BUILT_KINDS = ['station', 'wall', 'door', 'glass', 'planks', 'torch', 'lamp', 'farmland', 'boat'];   // kinds that count as "built by the player" (see `built`)
+
+const WALKABLE_SOIL = ['sand'];   // you walk over these but can still dig them up (filling water with one places it)
+
+/** What shovels and hoes work on (their `effective` block types). */
+const SOIL_TAGS = ['dirt', 'sand', 'gravel', 'clay', 'farmland'];
+const HOE_TAGS  = ['grass', 'farmland', 'plant'];
+
+
+/* ----- Caves, ore hearts and regrowth ----- */
+const CAVE_DARKNESS = 0.7;   // the deepest parts of a cave are this dark even at noon (torches light them up)
+const CAVE_OUTSIDE_DARKNESS = 0.9;   // deep inside a cave, everything outside it gets this dark (the day outside is hard to see from in there)
+/**
+ * Cave darkness heat map: how far into a cave a cell is. A cave cell touching the outside is depth 1,
+ * the next ring in 2, and so on. CaveDepth.shade(i) turns that into 0..1 of the full cave darkness:
+ * `edge` at depth 1 rising smoothly to 1 at depth `full`, so the light fades out as you walk in
+ * (and the outside fades from view the deeper you are). Cached; CaveDepth.reset() when biomes change.
+ */
+const CaveDepth = {
+    edge: 0.35,    // share of CAVE_DARKNESS on a cave's edge cells
+    full: 5,       // depth (cells) at which a cave is fully dark
+    depth: null,
+    reset(){ this.depth = null; },
+    build(){
+        const N = MAP_COLS * MAP_ROWS, d = new Float32Array(N).fill(Infinity), queue = [];
+        for(let i = 0; i < N; i++) if(Theaya.biome[i] !== 'cave'){ d[i] = 0; queue.push(i); }
+        for(let q = 0; q < queue.length; q++){
+            const i = queue[q];
+            for(const j of neighborIdx(i)) if(d[j] === Infinity){ d[j] = d[i] + 1; queue.push(j); }
+        }
+        for(let i = 0; i < N; i++) if(d[i] === Infinity) d[i] = this.full;   // a map that's all cave
+        this.depth = d;
+    },
+    /** Cells into the cave (0 = not a cave cell). */
+    at(i){ if(!this.depth) this.build(); return this.depth[i]; },
+    /** 0 (outside) .. 1 (deep in): the share of CAVE_DARKNESS this cell gets. */
+    shade(i){
+        const d = this.at(i);
+        if(d <= 0 || Theaya.foundations.has(i)) return 0;   // a foundation slab lifts the cave darkness off its cell
+        const t =Math.max(0, Math.min(1, (d - 1) / Math.max(1, this.full - 1)));
+        return this.edge + (1 - this.edge) * t * t * (3 - 2 * t);
+    },
+};
+const ORE_HEART = {
+    days: 1.05,           // in game days between ores a heart grows (randomized +-30%)
+    radius: 2,            // it grows ore in cave walls / bare cave floor this close to it
+    max: 6,               // stops while this many of its ore are already around it
+    perOre: 12,           // one heart per this many ore blocks of a type at world creation (1..3 per ore)
+};
+/**
+ * The world slowly grows back toward how it was generated. Every `every`
+ * seconds, `tries` random cells are checked: an emptied cell that started
+ * with a natural block gets it back (trees come back as saplings, cave walls
+ * as their stone). Never near the player, a torch or anything the player built.
+ */
+const REGROW = {
+    every: 20, tries: 14,
+    playerDist: 7,        // cells from the player
+    builtDist: 3,         // cells from walls, doors, stations, farmland, torches...
+    chance: { tree:0.5, fern:1, plant:0.35, soil:0.4, stone:0.3, dune:0.5 },
+    treeSeed: 0.015,      // chance per check that a tree drops a sapling next to it (spreads forests)
+    sandDrift: 0.4,       // chance per check that desert wind piles sand on a bare desert cell
+};
+
+
+/* ----- Materials, nature and food -----
+ *   The materials things are made of (materialList: ores and metals; naturalMaterials: the woods and natural blocks with
+ *   their hardness / tier / tool), how they look (MATERIAL_COLORS, NATURE_COLORS, LOG_LOOKS), the floors and biomes, the
+ *   meat and fish tables and the armor pieces. Section 6 makes their elements. Hardness is relative to stone (1): < 0
+ *   breaks instantly, >= 10 can't be broken. Tier 0 = anything (bare hands too) can break it.
+ */
+
+// The item sets a material can be made into. They match the `SET` of the
+// resource item classes (sTool, sWeapon, sArmor, sMaterial, section 2).
+const metalSet = ['armor','tool','weapon','material'];
+
+//hardness = 1
+//tool = pick
+const materialList = {
+    tin:{
+        origin:'ore',
+        tier:1,
+        sets:metalSet,
+    },
+    coal:{
+        origin:['waste', 'ore'],
+        tier:1,
+        sets:'material'
+    },
+    zinc:{
+        origin:'ore',
+        tier:2,
+        sets:metalSet,
+    },
+    iron:{
+        origin:'ore',
+        tier:4,
+        sets:metalSet,
+    },
+    copper:{
+        origin:'ore',
+        tier:3,
+        sets:metalSet,
+    },
+    bronze:{
+        origin:'forge',
+        tier:4,
+        recipe:{
+            copper:2,
+            tin:1,
+        },
+        sets:metalSet,
+    },
+    aluminum:{
+        origin:'ore',
+        tier:5,
+        sets:'material',
+    },
+    nickel:{
+        origin:'forge',
+        tier:5,
+        recipe:{
+            iron:3,
+            tin:2,
+        },
+        sets:metalSet,
+    },
+    steel:{
+        origin:'forge',
+        tier:6,
+        recipe:{
+            iron:2,
+            coal:1
+        },
+        sets:metalSet,
+    },
+    galvanized_steel:{
+        origin:'forge',
+        tier:6,
+        recipe:{
+            steel:1,
+            zinc:1,
+        },
+        sets:metalSet,
+    },
+    gold:{
+        origin:'ore',
+        tier:6,
+        sets:[...metalSet,'currency'],
+    },
+    sulfer:{
+        origin:'ore',
+        tier:6,
+        sets:'material',
+    },
+    titanium:{
+        origin:'ore',
+        tier:7,
+        sets:metalSet,
+    },
+    cobalt:{
+        origin:'ore',
+        tier:8,
+        sets:metalSet,
+    },
+    lithium:{
+        origin:'forge',
+        tier:8,
+        recipe:{
+            titanium:2,
+            zinc:3,
+            gold:1,
+            cobalt:2,
+        },
+        sets:'material'
+    }
+};
+
+const naturalMaterials = {
+    logs:{
+        oak:{
+            //hardness of 1000% or 10 means that it's unbreakable
+            //percentage of hardness, 1 = stones
+            hardness:0.6,
+            tier:1,
+            tool:'axe'
+        },
+        ash:{
+            hardness:0.75,
+            tier:2,
+            tool:'axe'
+        },
+        pine:{
+            hardness:0.55,
+            tier:1,
+            tool:'axe'
+        },
+        cedar:{
+            hardness:0.35,
+            tier:0,
+            tool:'axe'
+        },
+    },
+    nature:{
+        grass:{
+            passable:true,
+            hardness:-1, //hardness of less than 0 means it breaks instantly
+            tier:0, //tier 0 means anything can mine it
+            tool:'hoe',
+        },
+        dirt:{
+            hardness:0.05,
+            tier:0,
+            tool:'shovel'
+        },
+        gravel:{
+            hardness:0.15,
+            tier:0,
+            tool:'shovel'
+        },
+        sand:{
+            hardness:0.1,
+            tier:0,
+            tool:'shovel'
+        },
+        stone:{
+            hardness:1,
+            tier:1,
+            tool:'pick'
+        },
+        calcite:{
+            hardness:1,
+            tier:1,
+            tool:'pick'
+        },
+        clay:{
+            //found next to water, or made from dirt + gravel + water
+            hardness:0.5,
+            tier:0,
+            tool:'shovel'
+        },
+
+    },
+};
+
+/** Display colors of every materialList entry (ore specks, ingots, tools). */
+const MATERIAL_COLORS = {
+    tin:'#cfd0c4', coal:'#2e2e2e', zinc:'#9fb7bd', iron:'#c98f6d', copper:'#dd7a3c',
+    bronze:'#b8873b', aluminum:'#e4e9ee', nickel:'#b1ad92', steel:'#8b98a6',
+    galvanized_steel:'#bfcad2', gold:'#f2c230', sulfer:'#e8e04c', titanium:'#9a93dc',
+    cobalt:'#3f5fe0', lithium:'#de74b6',
+};
+/** Colors of the naturalMaterials.nature blocks. */
+const NATURE_COLORS = {
+    grass:'#62a046', dirt:'#634529', gravel:'#5e5851', sand:'#dcc581', stone:'#808080', calcite:'#e6e1d3',
+    clay:'#ca9179',
+};
+
+/** Colors of each naturalMaterials.logs type (tree, log, planks, sapling). */
+const LOG_LOOKS = {
+    oak:   { bark:'#6b4a2b', leaves:'#35af22', planks:'#b98d55' },
+    ash:   { bark:'#8c8378', leaves:'#b2ee94', planks:'#d8c69c' },
+    pine:  { bark:'#5a3d26', leaves:'#134b28', planks:'#caa36b', conifer:true },
+    cedar: { bark:'#7b3f2a', leaves:'#66ff4b', planks:'#b8673e' },
+};
+const logTypes = Object.keys(naturalMaterials.logs);
+
+/**
+ * Cell floors. Only `passable` nature entries (grass) are walkable floors;
+ * water is a floor you can't walk on. Everything else in naturalMaterials.nature
+ * is a solid block that sits on a grass floor.
+ */
+const groundTypes = { 
+    water: { name:'Water', color:'#2d6db0', passable:false, water:true }
+};
+for(const [id, n] of Object.entries(naturalMaterials.nature)){
+    if(n.passable) groundTypes[id] = { name: prettify(id), color: NATURE_COLORS[id] ?? '#62a046', passable:true };
+}
+const FLOOR = Object.keys(groundTypes).find(id => groundTypes[id].passable) ?? 'grass';
+for(const id of Object.keys(groundTypes)) translatedName(groundTypes[id], id);   // floor names follow the language
+
+/**
+ * Biomes. `resources` = chance per cell of each block (Blocks registry ids:
+ * nature ids like 'stone', '<log>_tree', 'berry_bush'). `fill` covers that
+ * share of the biome's cells with one block (the desert is mostly sand).
+ * `dunes` turns that share of the biome's cells into ridges of another block
+ * (sand dunes you can't walk over; the loose sand around them is walkable).
+ * `floorColor` tints the grass floor. The cave biome generates INSIDE the
+ * biomes in `within`: `wall` blocks with tunnels (`openness` = walkable share),
+ * ores in the walls (`oreChance`, higher tiers further from spawn) and
+ * `wallMix` (other wall blocks). `shoreClay` = chance a land cell next to
+ * water is clay. Wild crops are placed separately (see FARM.wildChance and
+ * each crop's `biomes`).
+ * `floorResource` = what the biome's ground is made of: an emptied water cell
+ * filled in with a shovel says "Fill with <it>" (a walkable soil block like
+ * sand is placed on it; anything else just leaves bare floor). `waterBodies`
+ * turns a share of the biome's cells into water: `lakes` (round pools) and
+ * `rivers` (long winding lines), both kept away from camp.
+ */
+const biomes = {
+    plains: {
+        floor: FLOOR,
+        floorResource: 'dirt',
+        temprature:20,
+        shoreClay:0.34,
+        waterBodies: { lakes:0.035, rivers:0.04 },
+        resources: { oak_tree:0.03, cedar_tree:0.02, ash_tree:0.006, berry_bush:0.025, fern:0.05, dirt:0.02, stone:0.012, gravel:0.006 },
+    },
+    forest: {
+        floor: FLOOR, floorColor: '#4d8a39',
+        floorResource: 'dirt',
+        temprature:17,
+        shoreClay:0.15,
+        waterBodies: { lakes:0.045, rivers:0.045 },
+        resources: { oak_tree:0.08, ash_tree:0.06, pine_tree:0.05, cedar_tree:0.025, berry_bush:0.03, fern:0.08, dirt:0.015 },
+    },
+    desert: {
+        floor: FLOOR, floorColor: '#a7a25c',
+        floorResource: 'sand',
+        temprature:28,
+        shoreClay:0.2,
+        fill: { block:'sand', share:0.78 },
+        dunes: { block:'sand_dune', share:0.22 },   // ridges of impassable dunes in the sand
+        resources: { cedar_tree:0.03, fern:0.006, stone:0.02, gravel:0.02 },
+    },
+    ocean: {
+        floor: 'water',
+        floorResource: 'sand',
+        temprature:16,
+        resources: {},
+    },
+    cave: {
+        within: ['plains', 'forest', 'desert'],
+        temprature:15,
+        floor: FLOOR, floorColor: '#dadada',
+        floorResource: 'stone',
+        waterBodies: { lakes:0.03, rivers:0.025 },   // underground pools and streams
+        wall: 'stone',
+        wallMix: { calcite:0.10, gravel:0.07, dirt:0.04 },
+        openness: 0.38,
+        oreChance: 0.30,
+        resources: {},
+    },
+};
+/*
+
+    
+
+*/
+
+
+/** Ores that drop the material itself instead of a raw ore to smelt. */
+const DIRECT_ORE_DROPS = ['coal', 'sulfer'];
+/** Every materialList entry with 'ore' in its origin gets an ore block. */
+const oreMaterials = Object.keys(materialList).filter(id => [].concat(materialList[id].origin).includes('ore'));
+
+/**
+ * Meat from animals. raw / cooked = [hunger, saturation]; `poison` = chance
+ * that eating it RAW poisons you (cook it in the cooking pot). `grease` =
+ * chance that cooking one also leaves a grease in the pot's output.
+ */
+const MEATS = {
+    venison:      { raw:[4, 1], cooked:[15, 7],  poison:0.15, grease:0.5,  color:'#a8423a', art:'haunch' },
+    bear_meat:    { raw:[5, 1], cooked:[20, 9], poison:0.6,  grease:1,    color:'#8a3430', art:'slab' },
+    rabbit:       { raw:[3, 1], cooked:[10, 4],  poison:0.3,  grease:0.3,  color:'#d07a70', art:'small_leg' },
+    beef:         { raw:[4, 1], cooked:[17, 8],  poison:0.2,  grease:0.8,  color:'#b8403c', art:'steak' },
+    pork:         { raw:[4, 1], cooked:[17, 7],  poison:0.5,  grease:1,    color:'#e39a9a', art:'chop' },
+    chicken:      { raw:[3, 1], cooked:[12, 5],  poison:0.7,  grease:0.5,  color:'#f0c0b0', art:'drumstick' },
+    bird_meat:    { raw:[2, 0], cooked:[8, 3],   poison:0.4,  grease:0.3,  color:'#c86a5a', art:'wing' },
+    bacon:        { raw:[3, 1], cooked:[14, 7],  poison:0.3,  grease:1,    color:'#d9786e', art:'bacon' },   // dried from pork on the drying rack
+    rotten_flesh: { raw:[4, 0], cooked:null,     poison:1,                 color:'#6f7f4a', art:'rotten' },
 };
 
 /**
- * Structures: things built into the world when it's generated (defineElement type:'structure', see 3b).
+ * Fish, caught with a fishing rod (see FISHING). raw / cooked = [hunger, saturation], `poison` = chance that eating it
+ * raw poisons you, `heal` = health a cooked one restores, `grease` = chance cooking one leaves grease in the pot.
+ * Which fish bites: weighted by `weight + perTier * (rod tier - 1)`, so better rods pull in the rarer fish more often.
+ *   tin rod: cod 60%, salmon 30%, trout 10%      cobalt rod: cod 40%, salmon 39%, trout 21%
+ */
+const FISH = {
+    cod:    { raw:[3, 1], cooked:[11, 5], poison:0.15, weight:60, perTier:0, color:'#b9ad8f', accent:'#e8e2d0' },
+    salmon: { raw:[4, 1], cooked:[15, 7], poison:0.2,  weight:30, perTier:4, grease:0.4, color:'#e98a6c', accent:'#7d8a96' },
+    trout:  { raw:[4, 2], cooked:[16, 7], poison:0.15, weight:10, perTier:3, heal:4, color:'#8fa36a', accent:'#d98aa0' },
+};
+
+/**
+ * Armor: 4 pieces per set. Fabric sets (cloth, silk) are sewn on the loom from the fabric and a thread;
+ * metal sets (every materialList entry with 'armor' in its sets) are made on the workbench from ingots and a
+ * fabric lining (cloth up to tier 3, silk above). Defense = piece share * set multiplier. See damagePlayer().
+ */
+const ARMOR_PIECES = [
+    { key:'helmet',     fabric:'hood',     slot:'head',  share:2, cost:3 },
+    { key:'chestplate', fabric:'tunic',    slot:'chest', share:5, cost:5 },
+    { key:'leggings',   fabric:'trousers', slot:'legs',  share:4, cost:4 },
+    { key:'boots',      fabric:'boots',    slot:'feet',  share:2, cost:2 },
+];
+
+
+/* ----- Creatures and combat ----- */
+const SIEGE = {
+    wallMult: 4,                                    // walls take this many times a creature's `breaks` time
+    naturalKinds: ['stone', 'soil', 'ore', 'tree'], // block kinds that count as natural terrain (plus type:'terrain' blocks)
+    minSeconds: 1,                                  // the softest natural block still takes this long
+};
+
+/**
+ * Hostile spawning: caps, seconds between spawn tries, min / max cells from the player, light
+ * level that counts as dark, sun damage. `memory` = seconds a hostile keeps chasing after it
+ * loses sight of you, `giveUp` = it stops when you're further than this many cells.
+ * Orcs: `orcChance` per spawn try in daylight (every spawnEvery s), at most `maxOrcs` at once.
+ * Nothing hostile spawns near a torch (TORCH.safe cells) or a lit forge (3 cells).
+ */
+const HOSTILE = { maxNight: 10, maxCave: 5, spawnEvery: 4, minDist: 8, maxDist: 16, darkLight: 0.35, sunBurn: 4,
+                  memory: 30, giveUp: 6, orcChance: 0.006, maxOrcs: 5,
+                  regenDelay: 10,    // every enemy (hostile / neutral) heals after this many seconds without taking damage (hits or sunburn)...
+                  regenRate: 0.05 }; // ...this share of their max hp per second (sunburn stops it too)
+/**
+ * Enemy AI levels (a creature's `ai`, rolled at spawn and kept in m.ai):
+ *   dumb    chases while it remembers you, gives up when you're too far, a dark creature
+ *           follows you into daylight and only heads home once it loses you.
+ *   smart   puts its own life first: it tracks the damage per second it's taking (hits and
+ *           sunburn) and backs off (a dark one hides in its cave) when that rate would kill it within
+ *           a few seconds or two more of your hits would, sprinting away faster than you walk
+ *           (escapeSpeed), until the damage has stopped and it has healed. In daylight a dark one
+ *           only comes out of its cave after you when you're within `sunChase` cells, and gives up
+ *           and runs back in as soon as you back away or get further than that. It also only stays
+ *           out while it has the health to reach you, fight and walk back to a cave, heads for a cave
+ *           before the sun comes out (dawn, or the end of the rain hiding it) and won't step out of
+ *           one when the sun is close. It re-plans its path far more often (stuck / walls) and can
+ *           hit you mid-step.
+ *   genius  decides like a player would (see GENIUS): it sizes up every fight (your weapon, armor and
+ *           health against its own, the enemies already on you), waits for an opening when you're the
+ *           stronger one, heads you off instead of following you, never pulls out of a kill, gets out
+ *           of a fight it's losing while it still can (behind another enemy, to its cave, or away), and
+ *           only comes back once it has healed to FULL health. It minds the sun like a smart one.
+ */
+const MOB_AI = {
+    levels: ['dumb', 'smart', 'genius'],
+    dpsWindow: 3,        // smart+: seconds of damage the damage-per-second estimate averages over
+    fleeWithin: 4,       // smart: backs off when its damage per second would kill it within this many seconds,
+    fleeHits: 2,         // ...or when this many hits like your last one would kill it (it backs off with a hit to spare;
+                         //    group creatures fall back at this too, see GROUP.retreatAt)...
+    hurtWary: 7,         // smart: while it's hurt and backing off it keeps at least this many cells from you (more than its sight:
+                         //    it doesn't wait for you to walk up to it)
+    escapeSpeed: 1.3,    // smart+: while getting away from you it sprints at least this share of your walking speed,
+                         //    so a creature that runs isn't simply caught and cut down (cornered, it still fights)
+    calmWithin: 2.5,     // ...and comes back once the rate has dropped so dying would take this many times longer...
+    recoverAt: 0.7,      // ...and it has healed back to this share of its hp (a genius: all of it, see GENIUS)
+    sunChase: 3,         // dark smart+: in daylight it only leaves its cave after you when you're this many cells away or closer
+    sunGiveUpFor: 5,     // ...and after giving up it won't come out again for this many seconds
+    awaySpeed: 0.3,      // ...you "run away" when you move away from it faster than this share of its speed
+    allyRange: 8,        // genius: cells it looks for friends in
+    sunReserve: 0.25,    // dark smart+: hp share it keeps in hand when working out how long it can stay in the sun
+    fightTime: 2,        // ...cooldowns' worth of time it plans to spend hitting you
+    dawnMargin: 20,      // ...extra seconds it gives itself to get home before sunrise
+    stayIn: 45,          // ...doesn't leave a cave (unless chasing) when sunrise is closer than this many seconds
+    maxLead: 2.5,        // genius: seconds ahead of you it aims at most
+    restep: 0.25,        // smart+: seconds before it looks for a way again when it's stuck (dumb: 1)
+    recheckWall: 0.5,    // smart+: seconds between "is there a better way than this wall" checks (dumb: 2)
+};
+/**
+ * Genius creatures make their choices the way a player would (Mobs.geniusThink; group ones keep GROUP's
+ * tactics, see there). It sizes the fight up from what it can see (Mobs.readFight): the weapon in your hand,
+ * your armor and health, its own health and armor, the enemies already on you. It takes `reaction` seconds
+ * to notice a change and make up its mind, and keeps to a plan (m.plan) until something makes it change:
+ *   fight    it comes at you (heading you off) when it has the upper hand, when it gets an opening (you're
+ *            busy: mining, fishing, in a menu, fighting something else; you're below `weakAt` of your health;
+ *            another enemy is within `busyRange` cells of you), when you come for it, when you hold a bow
+ *            (standing off in your line of fire is worse than going in) or when its `patience` runs out. It
+ *            hurries for an opening or a kill. Once in it stays in while it's healthy, and it never pulls out
+ *            of a kill: when it would outlast you, or you're `finishHits` of its hits from dying.
+ *   wait     you're the stronger one and there's no opening: it keeps `stalkDist` cells from you, just out of
+ *            your reach, ready to pounce (for `patience` seconds at most, each creature its own).
+ *   recover  it's losing and it's hurt (below `bailAt` of its health, or `bailHits` of your hits from dying),
+ *            or it's that hurt when it finds you: it gets away while it still can (out of the sun first, then
+ *            behind another enemy, to its cave within `caveRange` cells, or just away), never toward you.
+ *            Once it's `safeDist` cells from you (and out of your bow's range or behind cover) it waits there,
+ *            watching you, until it's back to FULL health (HOSTILE.regenDelay / regenRate); only then does it
+ *            hunt you again, waiting for an opening first. While it gets away it sprints (MOB_AI.escapeSpeed).
+ *            It hits back only when it's cornered next to you (`caughtHits` hits without letting up for
+ *            `shakeOff` seconds with no way out, or simply no step away).
+ */
+const GENIUS = {
+    reaction: [0.2, 0.4],
+    bailAt: 0.6, bailHits: 2.5, finishHits: 2,
+    patience: [5, 12], stalkDist: 3, weakAt: 0.5, busyRange: 2,
+    safeDist: 5, caveRange: 12, caughtHits: 2, shakeOff: 2.5,
+};
+/**
+ * Group tactics: creatures with teamwork:'group' (goblins, orcs; see Mobs.groupThink). They replace a creature's
+ * own self-preservation (MOB_AI's backing off); its AI level still decides how well it finds its way.
+ *   call      one that's after you tells every friend of its group within `callRange` cells where you are
+ *   cover     at `retreatAt` of its hp (or MOB_AI.fleeHits of your hits from dying) it wants to heal. It only
+ *             starts falling back (to `safeDist` cells away, toward its home, sprinting: MOB_AI.escapeSpeed) while
+ *             ANOTHER enemy, of any kind, is fighting you: within `coverRange` cells of you, or shooting at you.
+ *             Once it has fallen back it stays back even when the cover is gone, heals (HOSTILE.regenDelay /
+ *             regenRate) up to `returnAt` and comes back. With nobody to cover it, it fights on. A genius (see
+ *             GENIUS) comes back only at FULL health; it hits back only when you corner it, and it never falls
+ *             back from a kill (you're GENIUS.finishHits of its hits from dying).
+ *   muster    fighters don't come at you one by one: each waits `holdDist` cells away until `musterSize` of
+ *             the group (itself included) are within `musterRange` cells of it or next to you, for at most
+ *             `musterTime` seconds (or until you come within 2 cells)
+ *   surround  then each one goes for its own side of you, as far as it can from where the others stand
+ *   archers   keep ARMED.archerMin..their bow's range cells away with a clear shot, and back off when you close in
+ *   home      when it isn't fighting it stays within `leash` cells of its home (its camp), and walks back there
+ */
+const GROUP = {
+    callRange: 10, callEvery: 3,
+    retreatAt: 0.4, returnAt: 0.8, coverRange: 2, safeDist: 6,
+    musterSize: 3, musterRange: 3, musterTime: 6, holdDist: 4,
+    leash: 3,
+};
+/**
+ * Creatures that carry gear (a `roles` table, see CREATURES): goblins.
+ *   melee damage = its `damage` + its sword's damage x weaponScale, every `cooldown` seconds
+ *   archers (holding a bow / crossbow) shoot every bow cooldown x shotEvery seconds: arrowDamage x the bow's
+ *   power, missing missChance of the time; they keep at least archerMin cells from you
+ *   gear the player gets from one keeps gearWear [min, max] of its durability (it's been used)
+ */
+const ARMED = {
+    weaponScale: 0.3,
+    shotEvery: 1.8, arrow: 'flint_arrow', arrowDamage: 5, missChance: 0.2, archerMin: 3,
+    gearWear: [0.3, 0.8],
+};
+
+/**
+ * How far a melee swing reaches a creature that's mid-step (px between you and it): the same reach creatures
+ * hit you with mid-step (Mobs.tick). A creature only changes cell when it arrives in the next one, so the cell
+ * check alone (inAttackRange) would let you keep hitting one that is already running away from the cell next to you.
+ */
+const MELEE_REACH = HEX_W * 1.15;
+
+
+
+/* ---------------------------------------------------------------------
+ * 5. Item / game element definitions
+ *   Every game element is a plain spec object handed to defineElement(spec): items, food, tools, weapons, armor, blocks,
+ *   crops, stations, skills, creatures and structures. Here: the spec format (__customDefine, every field explained), the
+ *   registries the specs fill (Items, Blocks, Crops, textures, Skills, CREATURES...), defineElement and its element
+ *   types, then every element written by hand. The families made from a table (woods, natural blocks, metals, meats,
+ *   fish, armor) are built in section 6, which then adds every spec's recipes.
+ * --------------------------------------------------------------------- */
+
+
+/* ---------------------------------------------------------------------
+ * Advanced game element definition: the full spec template for defineElement(spec)
+ *
+ *   This object is a REFERENCE ONLY. Nothing passes it to defineElement. Every element of the game is a spec
+ *   like this one handed to defineElement({...}) / defineElements([...]): section 5 has the function, the registries
+ *   and the elements written by hand, section 6 the families made from tables. Copy the fields you need.
+ *
+ *   It is laid out in sections, one per element `type`:
+ *      1. every element                 (all types)
+ *      2. item                          (a plain resource / material in the inventory)
+ *      3. food            alias: consumable
+ *      4. tool            (pickaxe, axe, shovel, hoe, fishing rod, canteen, bucket)
+ *      5. weapon / ammo   (swords and bows / arrows)
+ *      6. armor
+ *      7. block / terrain alias: terrian (terrain = a block that is also placed naturally when the world is made)
+ *      8. crop
+ *      9. creature
+ *     10. workbench / container  alias: crafting (recipe menus, machines, chests, stations with their own menu)
+ *     11. skill / upgrade
+ *     12. structure
+ *   A field that isn't listed for an element's type is ignored. Some fields (color, tier, damage, durability, biomes,
+ *   count, slots, thirst, material, drop / drops...) mean different things for different types, so they appear again in
+ *   each section that uses them: JavaScript keeps the LAST one, which is fine because this object is never read.
+ *
+ *   Recipes: `recipe` (section 1) is how the element itself is crafted; a station's `recipes` (section 10) are what
+ *   the station makes. The game keeps them this way: what a station processes (the forge's ingots and coal, and
+ *   everything from the cooking pot, kitchen table, drying rack and loom) is in that station's `recipes`; anything
+ *   you build, place or equip (tools, weapons, armor, blocks, stations, lights, planks, sticks...) carries its own
+ *   `recipe`, wherever it's made (glass at the forge, cloth armor at the loom).
+ *
+ *   Spellings the code reads: `satruation` (or `saturation`), `yeild` (or `yield`), `behaviour` (or `behavior`).
+ * --------------------------------------------------------------------- */
+const __customDefine = {
+
+    // =====================================================================================================
+    // 1. EVERY ELEMENT (any type)
+    // =====================================================================================================
+    id:'',          //(required) back-end element id: lower_snake_case, unique. Also the key for names, textures, sounds, recipes
+    name:'',        //English display name. Default: the id prettified ('iron_pickaxe' -> 'Iron Pickaxe').
+                    //  Other languages come from THEAYA_NAMES / THEAYA_WORDS in world_of_theaya_text.js (see nameOf)
+    font:'',        //'zeawend': the name is drawn in Zeawend glyphs in every language, and `name` is its Latin spelling
+                    //  (name:'zeawend', font:'zeawend'). See ZEAWEND_NAMES and male/zeawend.js
+    type:'item',    //what the element is: item | food | tool | weapon | ammo | armor | block | terrain | crop | creature |
+                    //  workbench | container | skill | upgrade | structure
+                    //  aliases: consumable -> food, terrian -> terrain, crafting -> workbench. Default: 'item'
+
+    //anything that ends up in the inventory (every type but crop, creature, skill, upgrade and structure)
+    stack:100,      //stack size. Leave it out: the category rule decides (STACK: resources 100, food 24, building blocks 16).
+                    //  Tools, weapons, armor, canteens and buckets never stack
+    tags:[],        //the item's tags. A recipe input '#tag' accepts any item with that tag ('#planks', '#cooked_meat'...)
+                    //  special tags: 'drink' (food is drunk, not eaten), 'fine_food', 'fuel', 'light'...
+                    //  An entry written with '#' is the BLOCK's type instead of an item tag (one per block): tags:['wall', '#stone']
+                    //  = an item tagged 'wall' that places a stone-type block. The type is what tools work on (a tool's
+                    //  `effective`) and what '#stone' / '#wood' name in sound triggers and console commands. (`tag:'stone'`
+                    //  says the same thing.) Default type: from the block's `tool` (pickaxe -> stone, axe -> wood,
+                    //  shovel -> dirt, hoe -> plant), else stone
+
+    //how it looks
+    color:'#888888',//main color (item icon, block, creature body)
+    accent:'',      //second color (icon detail, plant leaves, block trim)
+    icon:'',        //item icon kind: 'block', 'food', 'chunk', 'fiber', 'meat', 'fish', 'pickaxe', 'sword', 'armor', 'bucket'...
+                    //  (see the icon drawer). Tools, weapons, ammo and armor default to their own kind
+    shape:'',       //icon variant some icons use ('round', 'root', 'grain', 'leaf', 'stalk', 'pepper', 'berries')
+    art:'',         //item icon drawing from ICON_ART (defaults to ICON_ART[id] when there is one)
+    cooked:false,   //true = draw the cooked version of its `art`
+    texture:'',     //optional image path, an array of paths, or { src, states, canopy, scale, ... } (see Textures, in section 5 of this file).
+                    //  Leave it out to keep the built-in procedural look. HUD icons are never textured.
+
+    //how it's crafted (NOT for creature / crop / skill / upgrade / structure). One recipe object, or a list of them.
+    recipe:{
+        at:'workbench',     //station: 'hand' (inventory screen) | 'workbench' | 'forge' | 'pot' | 'kitchen' | 'rack' | 'loom' | any workbenchTag
+        input:{             //item_id: amount  |  '#tag': amount  |  '@water': water units from a carried canteen / bucket
+            //'#planks':4,
+        },
+        count:1,            //how many it makes
+        time:0,             //seconds (machines: forge, cooking pot...)
+        //recipeId:'hand:torch_fiber', //only needed when the same item has two recipes at one station (default '<at>:<id>')
+    },
+
+
+    // =====================================================================================================
+    // 2. ITEM  (type:'item')
+    //    A plain inventory thing: materials, ingredients, parts. Not placeable, not edible.
+    // =====================================================================================================
+        tier:0,             //material tier (its value)
+        fuel:0,             //burn units in a forge / pot (1 plank, 2 log, 4 coal). 0 = not a fuel
+        material:'',        //a materialList id: a resource item made of it (raw ores, ingots, coal). It's tagged with the
+                            //  material and its tier is the material's (sMaterial)
+        build: null,        //id => Item: build the item with your own class / components instead of a plain Material
+                            //  e.g. build: id => new Material(id, 16, 2).package(new Bandage(15, 8))
+        block:{},           //(item, food, tool, weapon, ammo, armor) it also lies in the world as a block of its own, with the
+                            //  same id: the block fields of section 7. It has no item of its own (this element is the item)
+                            //  and drops this item by default. e.g. the egg a chicken lays: block:{ kind:'pickup', ... }
+
+
+    // =====================================================================================================
+    // 3. FOOD  (type:'food', alias 'consumable')
+    //    Something eaten (or drunk, with the 'drink' tag). Default icon: 'food'.
+    // =====================================================================================================
+        hunger:0,           //hunger restored
+        satruation:0,       //saturation restored (keeps hunger from dropping for a while). `saturation` works too
+        instantHealth:0,    //health restored at once
+        regen:[1,10],       //heal over time: [health per second, seconds]. Leave it out for none
+        poison:{            //chance of food poisoning when eaten (raw meat, raw eggs). A plain number = the chance
+            chance:0,       //0..1 (goes through Difficulty.bad)
+            apply:[1.5,12], //[damage per second, seconds]. Default [1.5, 12]
+        },
+        thirst:0,           //thirst restored. With the 'drink' tag it's drunk; without it (soups) it's eaten and quenches a little
+        returns:'',         //item given back once it's consumed ('bucket' for milk_bucket)
+
+
+    // =====================================================================================================
+    // 4. TOOL  (type:'tool')
+    //    Held in the hand to mine, chop, dig, farm, fish or carry water. Doesn't stack.
+    // =====================================================================================================
+        tool:'pickaxe',     //which tool: 'pickaxe' | 'axe' | 'shovel' | 'hoe' (mining tools, the engine's item.js classes)
+                            //  | 'fishing_rod' | 'canteen' | 'bucket'
+        //mining tools:
+        tier:1,             //mining tier: breaks blocks up to this tier (a hoe: the crop tier it harvests)
+        speed:1.2,          //mining speed (bare hands: HAND_SPEED 0.6). A higher tier than the block also speeds it up
+        durability:50,      //uses before it breaks
+        effective:['stone', 'ore'], //block types it works on (their '#type'). Default: pickaxe stone + ore, axe wood,
+                            //  shovel dirt + sand + gravel, hoe dirt + grass
+        damage:2,           //its hit as a weapon (defaults: pickaxe 2, axe 7, shovel 2, hoe 1)
+        material:'',        //pickaxe: a metal pickaxe made of this materialList metal. Its mining tier is the metal's + 1
+                            //  (so it mines the next ore up) and its speed / durability follow (sPickaxe); leave tier, speed
+                            //  and durability out. fishing_rod: the hook's metal; its tier sets the lure and catch chance (FISHING)
+        //canteen / bucket:
+        capacity:3,         //water units it holds (a canteen is drunk from, a bucket waters farmland)
+
+
+    // =====================================================================================================
+    // 5. WEAPON / AMMO  (type:'weapon' | 'ammo')
+    //    A weapon is held to fight; ammo is what a bow shoots. Weapons don't stack.
+    // =====================================================================================================
+        weapon:'sword',     //'sword' (melee: you hit what's next to you) | 'bow' (shoots arrows from a distance)
+        //sword:
+        damage:7,           //damage per hit
+        speed:4,            //swing speed
+        reach:1,            //reach (the game hits one cell away)
+        knockback:0,
+        durability:80,      //hits before it breaks
+        material:'',        //a metal sword: made of this materialList metal (tagged with it, sWeapon)
+        //bow:
+        range:5,            //cells it shoots
+        cooldown:1.0,       //seconds between shots
+        power:1.0,          //x the arrow's damage
+        durability:150,     //shots before it breaks
+        //ammo (type:'ammo'):
+        ammo:'arrow',       //what it is ('arrow'); bows shoot the strongest arrow you carry
+        damage:5,           //an arrow's damage (x the bow's power)
+        pierce:0,
+
+
+    // =====================================================================================================
+    // 6. ARMOR  (type:'armor')
+    //    Worn in one of four slots. Defense of everything you wear lowers the damage you take (see damagePlayer).
+    // =====================================================================================================
+        slot:'chest',       //'head' | 'chest' | 'legs' | 'feet'
+        defense:5,          //protection
+        toughness:0,
+        durability:200,     //hits before it breaks
+        material:'',        //metal armor: made of this materialList metal (sArmor). Without it the piece is a plain
+                            //  Helmet / Chestplate / Leggings / Boots for its slot (cloth and silk armor)
+
+
+    // =====================================================================================================
+    // 7. BLOCK / TERRAIN  (type:'block' | 'terrain', alias 'terrian')
+    //    Something placed in a cell. Every block also gets an inventory item (unless item:false) that places it;
+    //    the item fields of section 1 (stack, tags, icon...) are that item's.
+    //    terrain = a block the world also has on its own when it's generated (biome + spawn scatter custom ones),
+    //    and creatures can dig through it (natural).
+    // =====================================================================================================
+        tool:'pickaxe',     //tool class that breaks it / breaks it faster: 'pickaxe' | 'axe' | 'shovel' | 'hoe' | null (hands)
+        tier:0,             //tool tier needed to break it: 0 = anything (hands too), -1 = unbreakable
+        hardness:1,         //how long it takes to break, relative to stone (1). < 0 = instant, 10 = can't be broken
+        kind:'block',       //how the block behaves / is drawn: 'block' | 'stone' | 'soil' | 'ore' | 'ore_heart' | 'tree' | 'sapling' |
+                            //  'plant' | 'fern' | 'planks' | 'farmland' | 'wall' | 'door' | 'glass' | 'torch' | 'lamp' | 'fence' |
+                            //  'tent' | 'banner' | 'campfire' | 'boat' | 'pickup' (picked up by hand, like eggs)...
+                            //  wall / door / glass / planks / torch / lamp / farmland / boat count as built by the player (BUILT_KINDS)
+        textureType:'block',//how it's rendered when `kind` isn't given: 'block' (a plain block) | 'hill' (drawn like soil / sand dunes).
+                            //  floor / tree / crop looks can't be used by a custom block yet (it warns and uses a plain block)
+        cellBehavior:'blocked', //who can pass the cell:
+                            //  empty      = no block in the way; placing a block just replaces it
+                            //  passable   = a block you walk over (torches, the boat)
+                            //  entityPass = blocks the player, creatures walk through (like farmland)
+                            //  blocked    = nothing can pass
+        //finer control than cellBehavior (any of these overrides it):
+        solid:true,         //false = walk-over block
+        passableFor:[],     //who CAN go through a solid block. A mover ('player' for doors, 'animal', 'zombie'; 'bird' flies over
+                            //  everything) or a selector as in the sound / console language (wot_audio_commands.txt):
+                            //  '#entity' (the player and every creature), '#creature', a creature type ('cow'), a group
+                            //  ('#hostile', '#passive', '#neutral', '#animal', '#dark'), with a filter of picks or exceptions:
+                            //  ['#entity[!player]'] = every creature, ['#creature[!bird, !cow]'], ['#hostile[goblin]'].
+                            //  Passing is decided per mover (how a creature moves: its `mover`), so naming one creature lets
+                            //  every creature that moves the same way through (see passMovers)
+        replaceable:false,  //true = placing a block / tilling just removes it (ferns)
+        emitLight:0,        //glow radius in px (torch, campfire)
+        safe:0,             //no hostile spawns within this many cells (torches, lamps)
+        siege:'',           //'wood' | 'stone' | 'glass': hostile creatures can break it (with that creature's `breaks` time)
+        built:undefined,    //true / false = does it count as built by the player (regrowth keeps away). Default: from `kind`
+        item:true,          //false = no inventory item (it can't be held or placed: trees, ores, camp tents)
+        fuel:0,             //its item burns in a forge / pot (planks: 1)
+        drop:'self',        //what breaking it gives:
+                            //  'self'        = the block's own item (default)
+                            //  '<item id>'   = that item
+                            //  'none' / null = nothing
+                            //  a list of drop rows:
+        drop:[
+            {
+                id:'',          //item id ('self' = this block)
+                chance:1,       //0..1 chance this row drops (goes through Difficulty.luck)
+                amount:[1,2],   //a number, or [min, max]
+                linked:true,    //linked rows can't drop together: only one of them is given
+                priority:1,     //when several linked rows hit at once, the highest priority wins
+            },
+            { choose:['tin_ingot','zinc_ingot'], amount:[1,3], chance:1 }, //every unit is a random one of the ids
+            /*
+                Example: gravel (gravel, or flint half the time)
+                drop:[
+                    { id:'self',  chance:1,   linked:true, priority:0 },
+                    { id:'flint', chance:0.5, linked:true, priority:1 },
+                ]
+            */
+        ],
+        dropsFor: null,     //b => drop list from the block's state (an egg clutch gives b.count eggs). Overrides `drop`
+        grow: null,         //{ into:'<block id>', seconds }: turns into another block over time (saplings)
+        init: null,         //b => {...}: fills in a new block's state
+        placeState: null,   //() => state given to the block when the player places it
+        onPlace: null,      //(x, y, block) => after the player places it
+        draw: null,         //(g, def, block, c, poly, i) => its own look on the terrain buffer (g), c = the cell's center.
+                            //  Used when there's no texture
+        station:'',         //a block with a menu of its own (farmland): its station key; the menu's title is its name
+        tree:'',            //trees and saplings: the wood type ('oak'), for regrowth and the tree's look
+        conifer:false,      //trees: drawn as a conifer
+        material:'',        //ores and ore hearts: the materialList metal
+        crop:'',            //plants: the crop it grows (berry bushes: 'berries')
+        block:{},           //any other block fields, as Blocks.define takes them (the Blocks registry, in section 5 of this file)
+        //terrain only:
+        biome:'all',        //biome it's scattered in: 'all' | 'plains' | 'forest' | 'desert' | 'cave' ...
+        spawn:0,            //share (0..1) of that biome's free land cells it's placed on when the world is made
+
+
+    // =====================================================================================================
+    // 8. CROP  (type:'crop')
+    //    A plant grown from seeds. Makes the produce item (food, or a material with edible:false), the seed
+    //    item (<id>_seeds unless `seed` is given) and a wild plant block (wild_<id>) that grows in the world.
+    // =====================================================================================================
+        crop:'',            //id of the harvested item (default: the crop's own id)
+        seed:'',            //item that plants it (default: '<id>_seeds')
+        seeds:[1,2],        //[min, max] seeds a ripe ('done') harvest gives back
+        require:'farmland', //where it's planted: 'farmland' (default) | 'none' (straight on grass) | 'water' (on farmland, and
+                            //  its wild plants only grow next to water: rice, sugar cane)
+        thirst:0,           //farmland water it drinks per in-game day (default FARM.cropWater)
+        tier:0,             //hoe tier needed to harvest it
+        regrow:false,       //true = the plant stays after a harvest and grows again
+        rarity:1,           //how common it is in the wild and from ferns (0 = never)
+        biomes:['plains','forest'], //where its wild plants grow
+        //as food (when eaten raw):
+        edible:true,        //false = the produce is a material, not food
+        hunger:0,
+        satruation:0,
+        instantHealth:0,
+        growth:{
+            stages:[        //in order. `time` = in-game days since planting when that stage starts
+                { yeild:0,     time:1 },             //growing, nothing to pick yet
+                { yeild:1,     time:2 },             //an early harvest gives this much
+                { yeild:[2,3], time:3, done:true },  //ripe: full harvest + seeds. yeild = a number or [min, max]
+                { yeild:0,     time:6, rot:true },   //rotted: gives nothing, clear it with a hoe
+            ],
+        },
+        //look (only used when `color` is given):
+        color:'#c9a16a',    //produce color
+        accent:'#5fae3f',   //leaves
+        form:'leafy',       //how the plant is drawn: bush | leafy | root | grain | stalk | vine | tall
+        shape:'round',      //produce icon: round | root | grain | leaf | stalk | pepper | berries
+        big:false,          //true = drawn bigger (pumpkins)
+
+
+    // =====================================================================================================
+    // 9. CREATURE  (type:'creature')
+    //    Animals and monsters. Spawned in their biomes (or by a structure), drawn as a body in `color`.
+    // =====================================================================================================
+        hp:60,              //health (`health` works too)
+        speed:2.0,          //cells per second
+        size:20,            //body size in px
+        mover:'animal',     //how it moves / what it can pass: 'animal' | 'zombie' | 'bird' (flies over everything)
+        behaviour:'neutral',//passive = never attacks | hostile = hunts you | neutral = fights back once you hit it
+        sight:4,            //cells it notices you from
+        damage:14,          //damage per hit
+        cooldown:1.8,       //seconds between hits
+        skittish:0,         //passive: runs when you come within this many cells (sneaking shortens it)
+        dark:false,         //true = a creature of the dark: burns in the sun, keeps to caves in daylight
+        biomes:['forest'],  //where it spawns
+        count:4,            //how many a world keeps of it (animals are topped back up to this)
+        xp:60,              //xp for killing it
+        ai:'dumb',          //'dumb' | 'smart' | 'genius', or odds per level rolled for each one: { dumb:70, smart:25, genius:5 } (see MOB_AI)
+        teamwork:'selfish', //'selfish' = fights on its own (default) | 'group' = calls, surrounds, covers for others (see GROUP)
+        breaks:{            //hostiles: seconds to break a block of that `siege` kind (leave a kind out = it can't)
+            wood:15, stone:60, glass:10,
+            natural:30,     //natural (terrain) blocks: seconds x the block's hardness
+        },
+        roles:{             //the gear it carries (see ARMED). Each creature gets one role
+            //chief:   { count:1,    weapon:{ copper_sword:3, tin_sword:2 }, armor:{ copper:3, tin:2 }, pieces:0.9 },
+            //archer:  { share:0.35, weapon:{ bow:6 }, armor:{ cloth:6 }, pieces:0.35 },  //count = exactly n, share = that part of the group
+            //warrior: { weapon:{ wooden_sword:4 }, armor:{ cloth:5 }, pieces:0.5 },      //neither = the rest. pieces = chance per armor piece
+        },
+        gearDrop:0,         //chance for each piece of its gear to drop when it dies
+        drops:[             //drop rows, same as a block's `drop` list (id, chance, amount, linked, priority, or choose)
+            { id:'raw_bear_meat', chance:1,   amount:[1,2] },
+            { id:'raw_leather',   chance:0.5, amount:[2,3] },
+        ],
+        lays:{              //lays a block where it stands now and then (chickens -> 'egg', see Mobs.layTick)
+            block:'egg',    //block it lays
+            every:[240,480],//[min, max] seconds between lays
+            radius:3,       //cells around it that are counted for `max`
+            max:4,          //it stops laying when this many are already around
+        },
+        actions:{           //extra entries in the cell action menu (the action wheel) on this creature
+            milk:{
+                display:'Milk @',   //menu text, @ = the creature's name
+                require:{
+                    item:'bucket',  //item the player must hold
+                    empty:true,     //only an empty bucket / canteen counts
+                    consume:true,   //false = the item is kept
+                },
+                result:{ item:'milk_bucket', count:1 }, //what the player gets
+                cooldown:60,        //seconds before the same creature can be used again
+            },
+        },
+
+
+    // =====================================================================================================
+    // 10. WORKBENCH / CONTAINER  (type:'workbench' | 'container', alias 'crafting')
+    //    A placed station. What it does depends on `slots` / `panel`:
+    //      no slots, no panel     = a recipe menu (workbench, loom, kitchen table)
+    //      slots: n               = a chest with n slots
+    //      slots: { input, ... }  = a machine: slots + one recipe at a time (+ fuel) (forge, cooking pot, drying rack)
+    //      panel: {...}           = a station with its own menu (heart stone)
+    //    The station's texts (verb, idle, hint...) are THEAYA_TEXT 'station.<station>.<field>' keys when they exist.
+    //    Its item stacks like a building block (16); `tags`, `color`, `icon`, `recipe`... are as in section 1.
+    // =====================================================================================================
+        workbenchTag:'',    //station key that recipes name in `at` (default: the id). e.g. 'pot', 'kitchen', 'rack'
+        title:'',           //menu title (default: the station's name, following the language)
+        //the block it places (defaults for a station):
+        tags:['#wood'], hardness:0.6, tool:'axe', passableFor:['zombie'],
+        block:{},           //any other block fields for its block ({ passableFor:[], light:40 })
+        draw: null,         //(g, def, block, c, poly, i) => its own look on the terrain
+        init: null,         //b => {...}: fills in a new block's state (not for chests / machines, they set their own)
+        onPlace: null,      //(x, y, block) => after the player places it
+        //recipe menu:
+        verb:'',            //button text ('Craft', 'Weave'...)
+        also:['hand'],      //other stations whose recipes it lists too (the workbench also shows hand recipes)
+        search:true,        //false = no search bar on its recipe list
+        //chest:
+        slots:20,
+        //machine:
+        slots:{
+            input:4,        //input slots (each holds one kind of ingredient, so a recipe here lists at most 4 kinds)
+            output:2,       //output slots
+            fuel:1,         //fuel slots. Leave it out = it needs no fuel (drying rack)
+        },
+        machine:{
+            fuelSeconds:12, //seconds one fuel unit burns
+            light:0,        //glow radius in px while it works
+            fancyFirst:false,   //true = list the dishes with the most ingredients first
+            accepts: null,  //item => bool: what the input slots take (default: anything one of its recipes uses)
+            verb:'', idle:'', hint:'', blurb:'', listTitle:'', //texts (when there's no 'station.<station>.<field>' text)
+        },
+        //station with its own menu:
+        panel:{ w:470, h:300, draw: (s, block, L) => {} },
+        //what the station makes (built in loops are fine: the forge smelts every raw ore of materialList):
+        recipes:[
+            {
+                input:{ cloth:2 },  //item_id: amount  |  '#tag': amount  |  '@water': units
+                output:{
+                    silk:1,         //first entry = what it makes (and how many)
+                    //grease:1,     //a second entry = a byproduct, given with `chance`
+                },
+                //chance:0.5,       //byproduct chance
+                time:0,             //seconds (machines). `fuel` works too
+                //recipeId:'',      //only when two recipes make the same item here (default '<station>:<item id>')
+            },
+        ],
+
+
+    // =====================================================================================================
+    // 11. SKILL / UPGRADE  (type:'skill' | 'upgrade')
+    //    Picks offered at every level up. A skill changes how you play (checked with skillLevel(id) where it
+    //    applies); an upgrade raises a stat. Its text is THEAYA_TEXT 'skill.<id>.desc'.
+    // =====================================================================================================
+        max:5,              //highest level
+        color:'#cccccc',    //its color in the level-up menu
+        desc: level => '',  //what it does AT that level: level => T('skill.<id>.desc', {...})
+        onPick: null,       //level => {...}: run when it's picked (an upgrade: player.maxHealth += 10)
+        onLose: null,       //level => {...}: undoes onPick when dying costs a level
+
+
+    // =====================================================================================================
+    // 12. STRUCTURE  (type:'structure')
+    //    Something built into the world when it's generated (the goblin camp). See Structures, in section 6 of this file.
+    // =====================================================================================================
+        biomes:['forest'],  //every cell it covers must be one of these
+        count:[1,1],        //[min, max] per world
+        radius:2,           //cells it covers
+        minDist:10,         //cells from the player's starting camp
+        spacing:10,         //cells between two structures
+        hostile:false,      //true = an enemy base: the difficulty scales its count and how fast it / its creatures come back
+        heart:'',           //block id: while it stands its creatures come back; break it and the structure is abandoned
+        notice:'',          //text key said the first time you come within `noticeDist` cells
+        noticeDist:10,
+        abandonedNotice:'', //text key said when its heart breaks
+        respawn:{ days:7, count:1, dist:24 }, //when none of this type stands for `days` game days, build `count` new ones `dist`+ cells from you
+        respawnNotice:'',   //text key said when that happens
+        parts:[             //what it's made of. q / r = hex (axial) offsets from the center, r = rows down
+            { at:[0,0], block:'' },                                 //one block at that offset
+            { ring:4, block:'', gaps:3, gapWidth:2, chance:0.85 },  //a whole ring: `gaps` openings `gapWidth` wide, each cell placed by `chance`
+            { scatter:[2,3], block:'', ring:[2,3], apart:2 },       //n (or [min, max]) blocks on random cells of those rings, `apart` cells apart
+            { scatter:1, block:'', ring:1, loot:[ /* drop rows */ ] }, //loot = drop rows put into a container block
+        ],
+        creatures:[         //who lives there (see Structures.tick)
+            { id:'', count:[3,5], respawn:240, respawnDist:14 },    //respawn = seconds, respawnDist = cells from you
+        ],
+};
+
+
+/* ----- Registries ----- */
+
+/**
+ * Item registry: every item the game can create, by id.
+ *   Items.define(id, id => new SomeItem(id, ...), { color, icon, accent })
+ *   Items.create(id, count)
+ * `look` is how the HUD draws it (icon = block, log, stick, raw, chunk, ingot,
+ * pickaxe, axe, shovel, hoe, berries, bush, sapling, canteen, bucket, workbench,
+ * furnace, produce, seeds, fiber, wall, door, chest, glass, food, torch, lamp, grease).
+ * An `art` (or the item's id) that has an ICON_ART drawing takes priority over the icon family.
+ */
+const Items = {
+    defs: new Map(),
+    _max: new Map(),
+    define(id, factory, look = {}){
+        this.defs.set(id, { factory: withStack(factory), look: Object.assign({ color:'#cccccc', icon:'raw' }, look) });
+        return this;
+    },
+    has(id){ return this.defs.has(id); },
+    create(id, count = 1){
+        const d = this.defs.get(id);
+        if(!d) throw new Error(`Items.create: unknown item '${id}'.`);
+        const item = d.factory(id);
+        item.count = Math.max(1, Math.min(item.getMaxStack(), Math.floor(Number(count) || 1)));
+        return item;
+    },
+    maxStack(id){
+        if(!this._max.has(id)) this._max.set(id, this.create(id).getMaxStack());
+        return this._max.get(id);
+    },
+    look(itemOrId){
+        const id = typeof itemOrId === 'string' ? itemOrId : itemOrId && itemOrId.id;
+        const d = this.defs.get(id);
+        return d ? d.look : { color:'#cccccc', icon:'raw' };
+    },
+};
+
+/**
+ * Block registry: every block a cell can hold, by id (Blocks.get(id)). Every block is made by a block / terrain /
+ * workbench / container spec (defineElement); a spec becomes a block definition with these fields
+ * (Blocks.define(id, def) makes one by hand):
+ *     name, kind ('stone'|'soil'|'ore'|'tree'|'sapling'|'plant'|'fern'|'farmland'|
+ *                 'planks'|'station'|'wall'|'door'|'glass'|'torch'|'ore_heart'),
+ *     tag        what tools' `effective` lists match ('stone','ore','wood','plant','dirt','sand','gravel','clay','farmland')
+ *     solid      true = the cell can't be walked through (default true). Sand and torches
+ *                are walk-over blocks (solid:false) that can still be dug up / picked up.
+ *     passableFor  movers that CAN go through a solid block: ['player'] (doors),
+ *                  ['animal', 'zombie'] (farmland: blocks only the player, so crops aren't trampled)
+ *                  Movers: 'player', 'animal', 'zombie' ('bird' flies over everything); selectors such as
+ *                  '#entity[!player]' name them too (see passMovers)
+ *     replaceable  true = placing a block / tilling just removes it (ferns)
+ *     hardness   relative to stone (1); < 0 instant, >= 10 unbreakable. See miningInfo()
+ *     tier       0 = anything (hands too) breaks it; > 0 needs a `tool` of that tier or higher
+ *     tool       'pickaxe' | 'axe' | 'shovel' | 'hoe' (the tool class it needs / that mines it faster)
+ *     drops      [[itemId, min, max = min, chance = 1, insteadId], ...] or object rows ({ id, chance, amount, linked,
+ *                priority } / { choose }, see rollDropList), or dropsFor(blockState) -> same
+ *                (insteadId: what drops when the chance misses, e.g. gravel: flint OR gravel)
+ *     grow       { into: blockId, seconds }  turns into another block over time
+ *     siege      'wood' | 'stone' | 'glass': hostile creatures can break it (see CREATURES `breaks`)
+ *     natural    terrain creatures can dig through (type:'terrain' specs; stone / soil / ore / tree kinds always are)
+ *     light      glow radius in px (torches); `safe` = no hostile spawns within that many cells
+ *     built      true = something the player builds (natural regrowth keeps away from it)
+ *     init(b)    fills in a new block's state (containers, plants...)
+ *     placeState()  state given to a block placed by the player
+ *     station    'workbench' | 'forge' | 'chest' | 'farmland'...: a block you open
+ *     color, accent, ...  for drawing
+ */
+const Blocks = {
+    defs: {},
+    define(id, def){
+        const d = this.defs[id] = Object.assign({
+            id, name: prettify(id), kind:'block', tag:'stone', solid:true,
+            hardness:1, tier:0, tool:null, drops:[[id, 1]], color:'#888888',
+        }, def);
+        if(d.built === undefined) d.built = BUILT_KINDS.includes(d.kind);
+        return translatedName(d, id);   // d.name follows the language (see nameOf)
+    },
+    get(id){ return this.defs[id] ?? null; },
+};
+/** Recipes written in specs wait here until every element exists: Content.flush() (section 6) adds them. */
+const Content = {
+    ready: false, queue: [],
+    /** Run fn once the Recipe class exists (now, when it already does). */
+    later(fn){ if(this.ready) fn(); else this.queue.push(fn); },
+    flush(){ this.ready = true; for(const fn of this.queue.splice(0)) fn(); },
+};
+const STATION_TITLES = {};   // station -> panel title
+const CRAFT_STATIONS = [];   // stations that are plain recipe menus
+const STATION_VERBS  = {};   // craft station -> button text ('Craft', 'Weave'...)
+const STATION_ALSO   = {};   // craft station -> other recipe stations shown in its menu (workbench also lists 'hand')
+const NO_RECIPE_SEARCH = new Set();   // recipe-menu stations without a search bar (the loom: `search:false` in its spec). Every other station has one.
+const STATION_DRAW   = {};   // station -> (g, def, block, c, poly, cellIndex) custom drawing on the terrain buffer
+const MACHINES       = {};   // machine station -> { cfg, cells(), verb, idle, fancyFirst, noFuel, light, hint, blurb, listTitle }
+const PANEL_STATIONS = {};   // station -> { draw(s, block, L), w, h }: a station with its own menu (no slots, no recipes; see the heart stone)
+const TERRAIN_SPAWNS = [];   // { id, biome, chance } custom terrain scattered by generateWorld
+
+/*
+    items to add:
+    ferns: generated block, harvest = plant fibers, chance of: random crop seed
+    (done: the 'fern' block + plant_fiber item, see section 5)
+*/
+
+/**
+ * Crops by id, filled in by the crop specs (defineElement type:'crop', section 5): growth stages, food values and
+ * where they grow (see __customDefine, section 8). Crops.get(id) gives a normalized view. World generation picks
+ * the wild crops from them with the seed, so changing the list changes the worlds seeds make.
+ */
+const crops = {};
+
+/**
+ * Crops: normalized views of the `crops` table.
+ *   Crops.get('carrot') -> { id, hunger, saturation, tier, edible, health, regrow,
+ *                            seeds:[min,max], seed, farm, water, rarity, biomes,
+ *                            nearWater, stages:[{ yield:[min,max], time, done, rot }] }
+ *   Crops.stageAt(crop, age) -> index of the stage reached (-1 = still a sprout)
+ */
+const Crops = {
+    _cache: new Map(),
+    ids(){ return Object.keys(crops); },
+    get(id){
+        if(this._cache.has(id)) return this._cache.get(id);
+        const c = crops[id];
+        if(!c) return null;
+        const range = v => Array.isArray(v) ? [Number(v[0]) || 0, Number(v[1] ?? v[0]) || 0] : [Number(v) || 0, Number(v) || 0];
+        const stages = ((c.growth && c.growth.stages) || []).map(s => ({
+            yield: range(s.yeild ?? s.yield ?? 0), time: Number(s.time) || 0, done: !!s.done, rot: !!s.rot,
+        })).sort((a, b) => a.time - b.time);
+        const out = {
+            id, hunger: c.hunger ?? 0, saturation: c.satruation ?? c.saturation ?? 0, tier: c.tier ?? 0,
+            edible: c.edible !== false, health: c.health ?? 0, regrow: !!c.regrow,
+            seeds: range(c.seeds ?? [1, 2]), seed: c.seed ?? `${id}_seeds`, farm: c.farm !== false,
+            produce: c.produce ?? id, water: c.water ?? FARM.cropWater, rarity: c.rarity ?? 1,
+            biomes: c.biomes ?? ['plains', 'forest'], nearWater: !!c.nearWater, stages,
+        };
+        out.ripeAge = (stages.find(s => s.done) || stages[stages.length - 1] || { time: 0 }).time;
+        out.rotAge  = (stages.find(s => s.rot) || { time: Infinity }).time;
+        this._cache.set(id, out);
+        return out;
+    },
+    stageAt(crop, age){
+        let k = -1;
+        for(let i = 0; i < crop.stages.length; i++) if(age >= crop.stages[i].time) k = i;
+        return k;
+    },
+    stage(crop, age){ const k = this.stageAt(crop, age); return k < 0 ? null : crop.stages[k]; },
+    /** Weighted random crop id (by rarity) from those passing `filter`. */
+    random(filter = () => true, r = Math.random()){
+        const ids = this.ids().filter(id => { const c = this.get(id); return c.rarity > 0 && filter(c); });
+        const total = ids.reduce((a, id) => a + this.get(id).rarity, 0);
+        let roll = r * total;
+        for(const id of ids){ roll -= this.get(id).rarity; if(roll <= 0) return id; }
+        return ids[ids.length - 1] ?? null;
+    },
+};
+
+/**
+ * How each crop looks, filled in by the crop specs (section 5: a crop's color, accent, form, shape, big).
+ * `produce` = item / fruit color, `plant` = leaves, `form` = how the plant is drawn (bush, leafy, root, grain,
+ * stalk, vine, tall), `shape` = the produce icon (round, root, grain, leaf, stalk, pepper, berries).
+ */
+const CROP_LOOKS = {};
+
+/* ----- Textures: optional images for game elements -----
+ *   Any game element in the WORLD can be drawn from an image instead of its built-in look:
+ *   blocks, terrain, ground floors, trees (trunk + canopy), saplings, crops, stations,
+ *   creatures, the player and arrows in flight. The HUD (inventory, item icons, station
+ *   menus, panels, buttons) is never textured.
+ *   Nothing here is required. An element with no texture, or whose image hasn't loaded
+ *   yet or failed to load, is drawn the original way, so missing files can't break the game.
+ *
+ *   Where to give a texture (the key is the element's id):
+ *     - in a spec:        defineElement({ id:'stone_wall', ..., texture:'textures/stone_wall.png' })
+ *     - in TEXTURES:      for anything, including generated elements (ores, trees, tools, crops,
+ *                         ground floors 'grass' / 'water', creatures, the 'player')
+ *     - from code:        Textures.set('iron_ore', 'textures/iron_ore.png')
+ *   A spec's texture replaces a TEXTURES entry with the same id.
+ *
+ *   A texture is a path, or an object:
+ *     texture: 'textures/door.png'
+ *     texture: {
+ *         src:'textures/door.png',                  the main image
+ *         states:{ open:'textures/door_open.png' }, images for a state (list below); a missing state uses src
+ *         canopy:'textures/oak_leaves.png',         trees: the leaves drawn over the player
+ *         scale:1,                                  1 = fits the cell (blocks) or the body (creatures / player)
+ *         offset:[0, 0],                            nudge in px
+ *         fit:'contain',                            'contain' (keep aspect) | 'cover' (fill, crop) | 'stretch'
+ *         clip:false,                               cut the image to the hex cell (floors default to true)
+ *         over:false,                               true = draw the built-in look first, the image on top
+ *         alpha:1,                                  opacity
+ *         smooth:true,                              false = crisp pixel art
+ *         rotate:true, angle:0,                     creatures / player / arrows: turn to face where they go.
+ *                                                   angle = the way the image faces, in degrees (0 = right, 90 = down)
+ *         frames:1, fps:8,                          a horizontal strip of animation frames. Creatures, the player and
+ *                                                   canopies animate; cells (cached terrain) use frame 0
+ *         eyes:false,                               zombie: true = keep the red eyes glowing at night over the image
+ *     }
+ *   src, every state and canopy can also be an object ({ src, scale, ... }) that overrides the
+ *   options above for that image only.
+ *
+ *   States (the first one that has an image is used):
+ *     ground floors   'dried', 'mud', 'low' (water under half full), then the biome id ('desert', 'cave'...)
+ *     door            'open'          machines (forge, pot...)  'lit'          boat  'aboard'
+ *     farmland        'flooded', 'wet' (over half watered)
+ *     crops / plants  'rotten', 'ripe', 'stage<n>' (n = growth stage from 0), 'sprout' (not grown yet), 'growing'
+ *                     (looked up on the plant block id first, e.g. 'wild_wheat' / 'berry_bush', then the crop id)
+ *     creatures       'moving'       player  'moving'
+ *   Farmland keeps its water gauge, plant and badges over its texture. Crack marks, weather (puddles,
+ *   snow), torch flames and lighting are effects and stay drawn as they are.
+ */
+const TEXTURES = {
+    // Examples (the paths are relative to the page):
+    // grass:       { src:'textures/grass.png', states:{ desert:'textures/dry_grass.png', cave:'textures/cave_floor.png' } },
+    // stone:       'textures/stone.png',
+    // oak_tree:    { src:'textures/oak_trunk.png', canopy:{ src:'textures/oak_leaves.png', scale:1.4 } },
+    // wheat:       { states:{ sprout:'textures/wheat_0.png', growing:'textures/wheat_1.png', ripe:'textures/wheat_2.png' } },
+    // cow:         { src:'textures/cow.png', angle:-90 },          // an image of a cow facing up
+    // player:      { src:'textures/player_walk.png', frames:4, fps:8, smooth:false },
+};
+const Textures = {
+    byId: TEXTURES,
+    _entries: new Map(),   // id -> normalized entry
+    _images: new Map(),    // src -> HTMLImageElement
+    failed: new Set(),     // srcs that didn't load
+    /** Give an element a texture (null removes it). */
+    set(id, tex){
+        if(tex == null) delete this.byId[id]; else this.byId[id] = tex;
+        this._entries.delete(id);
+        this._redraw();
+        return this;
+    },
+    has(id){ return this.byId[id] != null; },
+    /** { main, canopy, states:{} }: each slot = { src, ...options } or null. */
+    entry(id){
+        if(id == null || this.byId[id] == null) return null;
+        let e = this._entries.get(id);
+        if(!e){
+            const raw = this.byId[id], t = typeof raw === 'string' ? { src: raw } : raw;
+            const { src, states, canopy, ...opts } = t;
+            const slot = s => s == null ? null : Object.assign({}, opts, typeof s === 'string' ? { src: s } : s);
+            e = { main: slot(src), canopy: slot(canopy), states: {} };
+            for(const [k, v] of Object.entries(states ?? {})) e.states[k] = slot(v);
+            this._entries.set(id, e);
+        }
+        return e;
+    },
+    /** The loaded image for a path, or null (starts loading it the first time). */
+    image(src){
+        let img = this._images.get(src);
+        if(!img){
+            img = new Image();
+            img.onload = () => this._redraw();
+            img.onerror = () => { this.failed.add(src); console.warn(`Texture '${src}' didn't load; using the built-in look.`); };
+            img.src = src;
+            this._images.set(src, img);
+        }
+        return img.complete && img.naturalWidth > 0 ? img : null;
+    },
+    /**
+     * The image to draw for an element right now: { s (slot options), img } or null (draw the built-in look).
+     * which = 'main' | 'canopy'; states = state names to try first (main only), falsy ones are skipped.
+     */
+    pick(id, which = 'main', states = null){
+        const e = this.entry(id);
+        if(!e) return null;
+        let s = null;
+        if(which === 'main' && states) for(const st of states) if(st && e.states[st]){ s = e.states[st]; break; }
+        if(!s) s = e[which];
+        if(!s || !s.src) return null;
+        const img = this.image(s.src);
+        return img ? { s, img } : null;
+    },
+    /** True when the element has an image that replaces its look (not `over`). */
+    replaces(id, which = 'main', states = null){ const t = this.pick(id, which, states); return !!(t && !t.s.over); },
+    /**
+     * Draw a picked texture centered at (cx, cy) in a w x h box. g = a p5.Graphics, or null for the main canvas.
+     * o = { angle (radians, the way it should face), animate, clip (polygon points), alpha }
+     */
+    draw(g, t, cx, cy, w, h, o = {}){
+        const { s, img } = t, ctx = g ? g.drawingContext : drawingContext;
+        const frames = Math.max(1, Math.floor(s.frames || 1));
+        const fw = img.naturalWidth / frames, fh = img.naturalHeight;
+        const f = o.animate && frames > 1 ? Math.floor(performance.now() / 1000 * (s.fps ?? 8)) % frames : 0;
+        const k = s.scale ?? 1, off = s.offset ?? [0, 0];
+        let dw = w * k, dh = h * k;
+        const fit = s.fit ?? (o.clip ? 'cover' : 'contain');
+        if(fit !== 'stretch'){
+            const r = fit === 'cover' ? Math.max(dw / fw, dh / fh) : Math.min(dw / fw, dh / fh);
+            dw = fw * r; dh = fh * r;
+        }
+        ctx.save();
+        if(o.clip && o.clip.length){
+            ctx.beginPath();
+            o.clip.forEach((p, j) => j ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+            ctx.closePath(); ctx.clip();
+        }
+        ctx.globalAlpha *= (s.alpha ?? 1) * (o.alpha ?? 1);
+        if(s.smooth === false) ctx.imageSmoothingEnabled = false;
+        ctx.translate(cx + off[0], cy + off[1]);
+        if(o.angle != null && s.rotate !== false) ctx.rotate(o.angle - (s.angle ?? 0) * Math.PI / 180);
+        ctx.drawImage(img, f * fw, 0, fw, fh, -dw / 2, -dh / 2, dw, dh);
+        ctx.restore();
+    },
+    /** Which way something drawn at (x, y) is going, from where it was last frame: { moving, angle }. */
+    motion(obj, x, y){
+        const m = obj._texMotion || (obj._texMotion = { x, y, angle: 0, at: 0 });
+        const dx = x - m.x, dy = y - m.y, now = performance.now();
+        if(dx * dx + dy * dy > 0.04){ m.angle = Math.atan2(dy, dx); m.at = now; }
+        m.x = x; m.y = y;
+        return { moving: now - m.at < 150, angle: m.angle };
+    },
+    /** A newly loaded / changed texture: redraw the cached terrain. */
+    _redraw(){ if(typeof Theaya !== 'undefined' && Theaya) Theaya.fullRedraw = true; },
+};
+
+
+/* ----- defineElement(spec): every game element from a plain spec object -----
+ *   ONE function creates every game element from a plain spec object: items, foods, tools, weapons, armor, blocks,
+ *   crops, stations, creatures, skills and structures. Every element of the game is written this way: the rest of
+ *   this section has the ones written by hand, section 6 the families made from a table (the woods of
+ *   naturalMaterials.logs, the metals of materialList, MEATS, FISH...). The full template, every field explained, is
+ *   __customDefine at the start of this section. In short (fields not listed for a type are ignored):
+ *
+ *   every element
+ *     id          back-end id (required)          name   display name (default: prettified id)
+ *     type        'item' | 'food' | 'tool' | 'weapon' | 'ammo' | 'armor' | 'block' | 'terrain' | 'crop' | 'creature' |
+ *                 'workbench' | 'container' | 'skill' | 'upgrade' | 'structure'
+ *     stack       stack size, only to override the category rule (STACK: resources 100, food 24, building blocks 16)
+ *     tags        item tags ('#tag' in recipes); an entry written '#type' is the block's type instead ('#stone', '#wood')
+ *     color, accent, icon, shape   how it is drawn (item icons / blocks / creatures)
+ *     art         an item icon drawing from ICON_ART (item icons; defaults to ICON_ART[id] when there is one), cooked:true = its cooked version
+ *     texture     optional image(s) for how it looks in the world (see Textures above); without one it uses color / accent...
+ *     recipe      { at:'workbench', input:{ item_id: amount }, count:1, time, recipeId }  (or a list of them) how the element
+ *                 itself is crafted (not for creatures / crops / skills / structures)
+ *
+ *   item        tier (material tier), fuel (burn units: 1 plank, 2 log, 4 coal), material (a materialList id: a resource
+ *               item, sMaterial), build: id => Item (your own class)
+ *   food        hunger, satruation, instantHealth, regen:[health/s, seconds], poison:{ chance, apply:[damage/s, seconds] },
+ *               thirst (a drink: thirst restored), returns (item id given back after it's consumed: 'bucket')
+ *               (tag 'drink' = it's drunk, not eaten: smoothies, teas, milk; a food with `thirst` but no 'drink' tag, like soup, quenches a little too)
+ *   tool        tool ('pickaxe'|'axe'|'shovel'|'hoe'|'fishing_rod'|'canteen'|'bucket'), tier, speed, durability, effective:[block types],
+ *               damage; material (a metal pickaxe / a fishing rod's hook); capacity (canteen / bucket water units)
+ *   weapon      weapon ('sword'|'bow'); sword: damage, speed, reach, knockback, durability, material (a metal sword);
+ *               bow: range (cells), cooldown (s between shots), power (x the arrow's damage), durability
+ *   ammo        ammo ('arrow'), damage, pierce
+ *   armor       slot ('head'|'chest'|'legs'|'feet'), defense, toughness, durability, material (metal armor; else Helmet / Chestplate...)
+ *               item, food, tool, weapon, ammo, armor: block:{ ...block fields } = it also lies in the world as a block of
+ *               its own (the egg a chicken lays; no second item, it drops this one)
+ *   block       tool ('pickaxe'|'axe'|'shovel'|'hoe'), tier (tool tier needed, 0 = hands, -1 = unbreakable), hardness (1 = stone, <0 instant),
+ *   terrain     drop ('self' | item id | [{ id, chance, amount:[min, max], linked, priority }]; `linked` entries can't drop together,
+ *               the hit with the highest priority wins), cellBehavior ('empty'|'passable'|'entityPass'|'blocked'), emitLight (glow px),
+ *               kind ('wall'|'door'|'glass'|'torch'|'lamp'|'campfire'|...), textureType ('block'|'hill'), siege, safe, solid, grow, init...
+ *               passableFor (movers or selectors: ['player'], ['#entity[!player]'], see passMovers), fuel (its item burns),
+ *               tree / conifer / material / crop / station (kept on the block), block:{ any other block fields }
+ *               draw(g, def, block, c, poly, i) = its own look on the terrain (g = the terrain buffer, c = the cell's center)
+ *               terrain also takes biome + spawn (fraction of that biome's free land cells it appears on). `item:false` = no item.
+ *   crop        require ('farmland'|'none'|'water'), thirst (water per day), growth:{ stages:[{ yeild, time, done, rot }] },
+ *               crop (the harvested item id, default: the id), seed, seeds:[min, max], tier (hoe tier), regrow, rarity, biomes,
+ *               edible, hunger, satruation, instantHealth; its look: color, accent, form, shape, big
+ *   creature    hp, speed, size, mover, behaviour ('passive'|'hostile'|'neutral'), sight, damage, cooldown, biomes, count, xp, skittish, dark,
+ *               ai ('dumb'|'smart'|'genius', or odds per level like { dumb:3, smart:1 }: rolled for each creature; see MOB_AI),
+ *               teamwork ('selfish' = fights on its own, the default | 'group' = fights alongside others, see GROUP),
+ *               roles:{ role:{ count | share, weapon:{ itemId: weight }, armor:{ set: weight }, pieces } } (the gear it carries, see ARMED),
+ *               gearDrop (chance per piece of its gear that it drops), breaks, drops:[{ id, chance, amount, linked, priority }],
+ *               lays:{ block, every:[min, max] s, radius, max } (lays that block where it stands, chickens -> 'egg'; see Mobs.layTick),
+ *               actions:{ key:{ display:'Milk @', require:{ item:'bucket', empty:true }, result:{ item:'milk_bucket', count:1 }, cooldown:30 } }
+ *               (@ = the creature; require.empty = only an empty bucket / canteen counts; require.consume:false = keep it)
+ *   workbench   workbenchTag (recipe station key, default: id), recipes:[{ input:{}, output:{ id: n, ... }, chance, time, recipeId }]
+ *   container   (what the station makes; a second output is a byproduct given with `chance`),
+ *               slots: n (a chest)  or  { input, output, fuel } (a machine: slots, one recipe at a time; no `fuel` = needs no fuel; no slots = craft menu),
+ *               verb, also:['hand'], search:false (no recipe search bar; every station has one by default), draw(g, def, block, c, poly, i), machine:{ fuelSeconds, verb, idle, hint, accepts, light, fancyFirst, blurb, listTitle }
+ *               panel:{ draw(s, block, L), w, h } = its own menu instead of recipes / slots (the heart stone), init(b), onPlace(x, y, b)
+ *   skill       max, desc: level => text, onPick(level), onLose(level)  (onLose undoes onPick when dying costs a level; upgrade = a stat pick; both appear in the level-up choices)
+ *   structure   something built into the world when it's generated (a goblin camp), see Structures:
+ *               biomes (every cell it covers must be one of these), count:[min, max] per world, radius (cells it covers),
+ *               minDist (cells from the player's camp), spacing (cells between two structures),
+ *               parts:[{ at:[q, r] | ring:n | scatter:n | [min, max], block, ring:n | [min, max] (scatter: which rings), gaps, gapWidth,
+ *               chance, apart, loot:[drop rows] }] (q / r = hex offsets from the center, r = rows down),
+ *               heart (block id: while it stands its creatures come back; break it and the structure is abandoned),
+ *               notice / abandonedNotice (text keys: said the first time you come within noticeDist cells / when its heart breaks),
+ *               creatures:[{ id, count:[min, max], respawn (s), respawnDist (cells) }] (they live there: see Structures.tick),
+ *               respawn:{ days, count, dist } (when none of this type is left standing for `days` game days, `count` new
+ *               ones are built, at least `dist` cells from you; respawnNotice = a text key said when that happens),
+ *               hostile:true (an enemy base: the difficulty scales its `count` and how fast it and its creatures come back, see DIFFICULTY)
+ *
+ *   A drop row can also be { choose:[ids], amount:[min, max], chance }: every unit is a random one of the ids.
+ *
+ *   defineElement(spec) / defineElements([spec, ...]) / defineRecipes(station, [[output, input, opts], ...])
+ */
+
+/** `look` for Items.define from a spec: only the keys that were given (so the defaults stay). */
+function lookOf(o){
+    const look = {};
+    for(const k of ['color', 'icon', 'accent', 'shape', 'piece', 'art', 'cooked']) if(o[k] !== undefined) look[k] = o[k];
+    return look;
+}
+/** A spec's `drop` as a drop list ('self' -> the element's own id). Legacy [id, min, max, chance, instead] rows pass through. */
+function normDrops(drop, selfId){
+    if(drop === undefined || drop === 'self') return [[selfId, 1]];
+    if(drop === null || drop === 'none') return [];
+    if(typeof drop === 'string') return [[drop, 1]];
+    return drop.map(e => Array.isArray(e) ? e : Object.assign({}, e, { id: e.id === 'self' ? selfId : e.id }));
+}
+/** Recipe station + output from a spec's `recipe`: { at, input, count, time, recipeId }. */
+function addSpecRecipe(r, output){
+    Content.later(() => Recipe.add(r.at ?? 'workbench', r.count > 1 ? `${output}:${r.count}` : output, r.input ?? r.inputs ?? {}, { time: r.time, id: r.recipeId }));
+}
+/** A station's `recipes`: [{ input, output:{ id: n, ... }, time }]. The first output is the result, a second one a chance byproduct. */
+function addSpecRecipes(station, list){
+    Content.later(() => {
+        for(const r of list){
+            const outs = Object.entries(r.output ?? {});
+            if(!outs.length) continue;
+            const [oid, n] = outs[0], opts = { time: r.time ?? r.fuel, id: r.recipeId };
+            if(outs[1]) opts.byproduct = { id: outs[1][0], count: outs[1][1], chance: r.chance ?? 1 };
+            Recipe.add(station, n > 1 ? `${oid}:${n}` : oid, r.input ?? r.inputs ?? {}, opts);
+        }
+    });
+}
+/** defineRecipes('workbench', [[output, inputs, opts], ...]): several Recipe.add at once. */
+function defineRecipes(station, list){
+    Content.later(() => { for(const [out, inputs, opts] of list) Recipe.add(station, out, inputs, opts); });
+}
+/**
+ * A spec's `tags` sorted out: plain words are the item's tags ('#planks' in a recipe finds them), an entry written
+ * with '#' is the block's type (its `tag`: '#stone', '#wood'), as '#stone' names a block type in sound triggers and
+ * console commands. Returns a copy with the '#' entries moved to `tag` (an explicit `tag` wins); the spec isn't changed.
+ */
+function specTags(spec){
+    if(!Array.isArray(spec.tags) || !spec.tags.some(t => String(t).startsWith('#'))) return spec;
+    const types = spec.tags.filter(t => String(t).startsWith('#')).map(t => String(t).slice(1));
+    if(types.length > 1) console.warn(`defineElement('${spec.id}'): a block has one type: '#${types[0]}' is used, ${types.slice(1).map(t => `'#${t}'`).join(', ')} isn't.`);
+    return Object.assign({}, spec, { tags: spec.tags.filter(t => !String(t).startsWith('#')), tag: spec.tag ?? types[0] });
+}
+
+const ELEMENT_TYPES = {};
+const ELEMENT_ALIASES = { terrian:'terrain', consumable:'food', crafting:'workbench' };
+/** Types that are only an item: a `block` in their spec is a block of their own that lies in the world (the egg). */
+const ITEM_TYPES = ['item', 'food', 'tool', 'weapon', 'ammo', 'armor'];
+const NO_RECIPE_TYPES = ['creature', 'crop', 'skill', 'upgrade', 'structure'];
+function defineElement(spec){
+    if(!spec || !spec.id) throw new Error('defineElement: every element needs an id.');
+    const type = ELEMENT_ALIASES[spec.type] ?? spec.type ?? 'item', handler = ELEMENT_TYPES[type];
+    if(!handler) throw new Error(`defineElement('${spec.id}'): unknown type '${spec.type}' (use ${Object.keys(ELEMENT_TYPES).join(', ')}).`);
+    const o = specTags(spec);
+    if(o.stack != null) STACK_OF[o.id] = o.stack;
+    if(o.texture != null) Textures.set(o.id, o.texture);
+    if(o.font === 'zeawend') ZEAWEND_NAMES[o.id] = o.name || o.id.replace(/_/g, ' ');   // a name in Zeawend glyphs (see nameOf)
+    else if(o.name && o.name !== prettify(o.id) && !ENGLISH_NAMES[o.id]) ENGLISH_NAMES[o.id] = o.name;   // custom English name (see nameOf)
+    handler(o, type);
+    if(o.block && ITEM_TYPES.includes(type))   // it lies in the world too (the egg): a block with the same id, no second item
+        ELEMENT_TYPES.block(specTags(Object.assign({ id: o.id, color: o.color, accent: o.accent }, o.block, { item: false })), 'block');
+    if(o.recipe && !NO_RECIPE_TYPES.includes(type)) for(const r of [].concat(o.recipe)) addSpecRecipe(r, o.id);
+    return spec;
+}
+function defineElements(list){ for(const spec of list) defineElement(spec); return list; }
+/** The item tags of a spec onto a new item (returns it). */
+const tagged = (it, o) => { if(o.tags && o.tags.length) it.addTag(...o.tags); return it; };
+
+ELEMENT_TYPES.item = o => {
+    Items.define(o.id, i => {
+        const it = o.build ? o.build(i) : o.material != null ? new sMaterial(i, o.material, 64) : new Material(i, 64, o.tier ?? 0);
+        if(o.fuel) it.package(new Fuel(o.fuel));
+        return tagged(it, o);
+    }, lookOf(o));
+};
+const POISON_DEFAULT = [1.5, 12];   // damage per second, seconds
+ELEMENT_TYPES.food = o => {
+    Items.define(o.id, i => {
+        const it = new Consumable(i, o.hunger ?? 0, o.satruation ?? o.saturation ?? 0, o.instantHealth ?? 0).addTag('food', ...(o.tags ?? []));
+        if(o.poison){
+            const p = typeof o.poison === 'number' ? { chance: o.poison } : o.poison, [dps, secs] = p.apply ?? POISON_DEFAULT;
+            it.package(new Poisonous(p.chance ?? 1, secs, dps));
+        }
+        if(o.regen) it.package(new Regeneration(o.regen[0], o.regen[1]));
+        if(o.thirst) it.package(new Quench(o.thirst));          // a drink (milk)
+        if(o.returns) it.package(new ReturnsItem(o.returns));    // what's left after (an empty bucket)
+        return it;
+    }, Object.assign({ icon:'food' }, lookOf(o)));
+};
+
+/** Tools: the engine's mining tools (item.js), a metal pickaxe (sPickaxe), a fishing rod, a canteen or a bucket. */
+const TOOL_CLASSES = { pickaxe: Pickaxe, axe: Axe, shovel: Shovel, hoe: Hoe };
+const TOOL_KINDS = [...Object.keys(TOOL_CLASSES), 'fishing_rod', 'canteen', 'bucket'];
+ELEMENT_TYPES.tool = o => {
+    const kind = o.tool ?? 'pickaxe';
+    if(!TOOL_KINDS.includes(kind)) throw new Error(`defineElement('${o.id}'): unknown tool '${kind}' (use ${TOOL_KINDS.join(', ')}).`);
+    if(o.material != null && TOOL_CLASSES[kind] && kind !== 'pickaxe') console.warn(`defineElement('${o.id}'): only pickaxes are made of a metal yet; '${kind}' ignores its material.`);
+    Items.define(o.id, i => tagged(
+          kind === 'fishing_rod' ? new FishingRod(i, o.material)
+        : kind === 'canteen'     ? new Canteen(i, o.capacity)
+        : kind === 'bucket'      ? new Bucket(i, o.capacity)
+        : kind === 'pickaxe' && o.material != null ? new sPickaxe(i, o.material)
+        : new TOOL_CLASSES[kind](i, o.tier, o.speed, o.durability, o.effective, o.damage), o),
+        Object.assign({ icon: kind === 'fishing_rod' ? 'rod' : kind }, lookOf(o)));
+};
+/**
+ * Weapons. A sword hits what's next to you (a metal one is an sWeapon, tagged with its metal). A bow shoots
+ * the best arrow you carry: `range` cells, `cooldown` seconds between shots, `power` x the arrow's damage (Launcher).
+ */
+ELEMENT_TYPES.weapon = o => {
+    const kind = o.weapon ?? 'sword';
+    if(!['sword', 'bow'].includes(kind)) throw new Error(`defineElement('${o.id}'): unknown weapon '${kind}' (use sword, bow).`);
+    Items.define(o.id, i => tagged(
+          kind === 'bow' ? new Bow(i, 1, 25, 'arrow', 0, 800, 'arrow', o.durability, 20).package(new Launcher(o.range, o.cooldown, o.power))
+        : o.material != null ? new sWeapon(i, o.material, o.damage, o.speed, o.reach, o.knockback, o.durability)
+        : new Sword(i, o.damage, o.speed, o.reach, o.knockback, o.durability), o),
+        Object.assign({ icon: kind }, lookOf(o)));
+};
+/** Ammo: what a bow shoots (`damage` x the bow's power). */
+ELEMENT_TYPES.ammo = o => {
+    Items.define(o.id, i => tagged(new Ammo(i, o.ammo ?? 'arrow', o.damage, o.pierce, 64), o), Object.assign({ icon: o.ammo ?? 'arrow' }, lookOf(o)));
+};
+/** Armor: one piece for a slot. Metal pieces are sArmor (tagged with their metal); the others the engine's class for the slot. */
+const ARMOR_CLASSES = { head: Helmet, chest: Chestplate, legs: Leggings, feet: Boots };
+ELEMENT_TYPES.armor = o => {
+    const slot = o.slot ?? 'chest';
+    if(!ARMOR_CLASSES[slot]) throw new Error(`defineElement('${o.id}'): unknown armor slot '${slot}' (use ${Object.keys(ARMOR_CLASSES).join(', ')}).`);
+    Items.define(o.id, i => tagged(o.material != null
+        ? new sArmor(i, o.material, o.defense, o.toughness, o.durability, slot)
+        : new ARMOR_CLASSES[slot](i, o.defense, o.toughness, o.durability, slot), o),
+        Object.assign({ icon:'armor', piece: slot }, lookOf(o)));
+};
+
+const TEXTURE_KIND = { block:'block', hill:'soil' };   // textureType -> how the block is drawn (a block `kind`)
+const TOOL_TAG = { pickaxe:'stone', axe:'wood', shovel:'dirt', hoe:'plant' };
+const BEHAVIOR = {   // cellBehavior -> Blocks fields
+    empty:      { solid:false, replaceable:true },     // nothing in the way, placing a block just replaces it
+    passable:   { solid:false },                       // a block you can walk through
+    entityPass: { solid:true, passableFor:['animal', 'zombie'] },   // blocks you, creatures walk through
+    blocked:    { solid:true, passableFor:[] },        // blocks everything
+};
+/** Block fields a block spec hands on as they are. */
+const BLOCK_FIELDS = ['accent', 'siege', 'solid', 'passableFor', 'replaceable', 'grow', 'init', 'placeState', 'onPlace', 'safe', 'built',
+                      'dropsFor', 'biome', 'draw', 'tree', 'conifer', 'material', 'crop', 'station'];
+ELEMENT_TYPES.block = (o, type) => {
+    const tool = o.tool ?? null;
+    const def = {
+        name: o.name ?? prettify(o.id), kind: o.kind ?? TEXTURE_KIND[o.textureType] ?? 'block', tool,
+        tag: o.tag ?? TOOL_TAG[tool] ?? 'stone', color: o.color ?? '#888888',
+        hardness: o.tier === -1 ? 10 : (o.hardness ?? 1), tier: Math.max(0, o.tier ?? 0),
+        drops: normDrops(o.drop, o.id),
+    };
+    if(o.textureType && !TEXTURE_KIND[o.textureType] && !o.kind) console.warn(`defineElement('${o.id}'): textureType '${o.textureType}' can't be drawn for a custom block yet; using a plain block (set kind).`);
+    Object.assign(def, BEHAVIOR[o.cellBehavior]);
+    if(type === 'terrain') def.natural = true;   // creatures can dig through it (see siegeSeconds)
+    if(o.emitLight) def.light = o.emitLight;
+    for(const k of BLOCK_FIELDS) if(o[k] !== undefined) def[k] = o[k];
+    if(o.block) Object.assign(def, o.block);   // any other block fields
+    Blocks.define(o.id, def);
+    // a block with a menu of its own (farmland): its title follows the language like a station's
+    if(o.station) Object.defineProperty(STATION_TITLES, o.station, { get: () => o.title ?? nameOf(o.id), enumerable: true, configurable: true });
+    if(type === 'terrain' && o.biome && o.spawn) TERRAIN_SPAWNS.push({ id: o.id, biome: o.biome, chance: o.spawn });
+    if(o.item !== false){
+        Items.define(o.id, i => { const b = new BlockItem(i, o.id, 64); if(o.fuel) b.package(new Fuel(o.fuel)); return tagged(b, o); },
+            lookOf({ color: o.color ?? def.color, icon: o.icon ?? 'block', accent: o.accent, shape: o.shape }));
+    }
+};
+ELEMENT_TYPES.terrain = ELEMENT_TYPES.block;
+
+/** Registers a crop that is already in the `crops` table: its produce + seed items. */
+function registerCropItems(id){
+    const c = Crops.get(id), L = cropLook(id);
+    Items.define(c.produce, i => c.edible
+        ? new Consumable(i, c.hunger, c.saturation, c.health).addTag('crop', 'food')
+        : new Material(i, 64, 1).addTag('crop'), { color:L.produce, icon: L.shape === 'berries' ? 'berries' : 'produce', shape:L.shape, accent:L.plant, art:id });
+    if(c.seed === `${id}_seeds`) Items.define(c.seed, i => new CropSeedItem(i, id), { color:L.produce, icon:'seeds', accent:L.plant });
+}
+/** A crop's wild plant (wild_<id>): found ripe in the world, it gives the crop's seed. Berries grow on their own bush instead. */
+function registerCropBlock(id){
+    if(id === 'berries') return;
+    const c = Crops.get(id);
+    Blocks.define(`wild_${id}`, {
+        name:`Wild ${prettify(id)}`, kind:'plant', crop:id, tag:'plant', color:cropLook(id).plant, hardness:0.2, tool:'hoe', passableFor:['zombie'],
+        drops: Items.has(c.seed) ? [[c.seed, 1]] : [],
+        init(b){ if(!b.plant) b.plant = newPlant(id, c.ripeAge + Math.random() * 0.3 * (Math.min(c.rotAge, c.ripeAge * 2) - c.ripeAge)); },
+    });
+}
+ELEMENT_TYPES.crop = o => {
+    const entry = {
+        hunger: o.hunger, satruation: o.satruation ?? o.saturation, health: o.instantHealth, edible: o.edible, tier: o.tier, regrow: o.regrow,
+        seeds: o.seeds, seed: o.seed, farm: o.require === 'none' ? false : undefined, nearWater: o.require === 'water' ? true : o.nearWater,
+        water: o.thirst, rarity: o.rarity, biomes: o.biomes, growth: o.growth, produce: o.crop,
+    };
+    for(const k of Object.keys(entry)) if(entry[k] === undefined) delete entry[k];
+    crops[o.id] = entry;
+    Crops._cache.delete(o.id);
+    if(o.color) CROP_LOOKS[o.id] = Object.assign({ produce:o.color, plant:o.accent ?? '#5fae3f', form:o.form ?? 'leafy', shape:o.shape ?? 'round' }, o.big ? { big:true } : {});
+    registerCropItems(o.id);
+    registerCropBlock(o.id);
+};
+
+ELEMENT_TYPES.creature = o => {
+    const { type, health, hp, drops, recipe, tags, ...rest } = o;
+    if(rest.behavior && !rest.behaviour) rest.behaviour = rest.behavior;   // American spelling accepted too
+    CREATURES[o.id] = translatedName(Object.assign({ name: prettify(o.id), teamwork: 'selfish' }, rest, { hp: hp ?? health ?? 10, drops: (drops ?? []).map(d => Array.isArray(d) ? d : Object.assign({}, d)) }), o.id);
+};
+
+/** Structure types (defineElement type:'structure'), built into the world by Structures.generate. */
+const STRUCTURES = {};
+ELEMENT_TYPES.structure = o => {
+    const { type, recipe, ...rest } = o;
+    STRUCTURES[o.id] = translatedName(Object.assign({ name: prettify(o.id), biomes: [], count: [1, 1], radius: 2, minDist: 10, spacing: 10, parts: [], creatures: [] }, rest), o.id);
+};
+
+ELEMENT_TYPES.workbench = (o, type) => {
+    const station = o.workbenchTag || o.id, name = o.name ?? prettify(o.id), slots = o.slots, m = o.machine ?? {};
+    Items.define(o.id, i => tagged(new BlockItem(i, o.id, 16), o), lookOf({ color: o.color, icon: o.icon ?? o.id, accent: o.accent }));
+    const def = Object.assign({
+        name, kind:'station', station, tag: o.tag ?? 'wood', color: o.color ?? '#9b6b3d',
+        hardness: o.hardness ?? 0.6, tool: o.tool ?? 'axe', passableFor: o.passableFor ?? ['zombie'],
+    }, o.block);
+    // the title follows the language: a custom `title` is used as is, otherwise the station's name (nameOf)
+    Object.defineProperty(STATION_TITLES, station, { get: () => o.title ?? nameOf(o.id), enumerable: true, configurable: true });
+    if(o.draw) STATION_DRAW[station] = o.draw;
+    if(slots && typeof slots === 'object'){   // a machine
+        const cfg = { input: slots.input ?? 4, fuel: slots.fuel ?? 1, output: slots.output ?? 2, fuelSeconds: m.fuelSeconds ?? 12 };
+        const noFuel = m.noFuel ?? slots.fuel == null;
+        // verb / idle / hint / blurb / listTitle: THEAYA_TEXT 'station.<station>.<field>' when it has one (see stationText),
+        // else the spec's own text, else a generic one
+        const txt = (field, own, generic, vars) => () => stationText(station, field, own, generic, vars);
+        MACHINES[station] = { cfg, cells: () => machineSet(station), fancyFirst: !!m.fancyFirst, noFuel, light: m.light ?? 0 };
+        for(const [field, fn] of Object.entries({
+            verb:      txt('verb', m.verb, 'station.generic.verb'),
+            idle:      txt('idle', m.idle, 'station.generic.idle'),
+            hint:      txt('hint', m.hint, 'station.generic.hint'),
+            blurb:     txt('blurb', m.blurb, noFuel ? 'station.generic.blurbNoFuel' : 'station.generic.blurb', { secs: cfg.fuelSeconds }),
+            listTitle: () => stationText(station, 'listTitle', m.listTitle, 'station.generic.listTitle', { name: STATION_TITLES[station] }),
+        })) Object.defineProperty(MACHINES[station], field, { get: fn, enumerable: true });
+        const accepts = m.accepts ?? acceptsFor(station);
+        def.init = b => { if(!b.input) Object.assign(b, machineState(cfg, accepts)); };
+    } else if(typeof slots === 'number'){   // a chest
+        def.init = b => { if(!b.box) b.box = new Box(slots); };
+    } else if(o.panel){                     // its own menu: panel:{ draw(s, block, L), w, h }
+        PANEL_STATIONS[station] = o.panel;
+    } else {                                // a recipe menu
+        CRAFT_STATIONS.push(station);
+        Object.defineProperty(STATION_VERBS, station, { get: () => stationText(station, 'verb', o.verb, 'station.generic.craft'), enumerable: true, configurable: true });
+        if(o.also) STATION_ALSO[station] = o.also;
+        if(o.search === false) NO_RECIPE_SEARCH.add(station);
+    }
+    if(o.init && !def.init) def.init = o.init;
+    if(o.onPlace) def.onPlace = o.onPlace;   // (x, y, block) after the player places it
+    Blocks.define(o.id, def);
+    if(o.recipes) addSpecRecipes(station, o.recipes);
+};
+ELEMENT_TYPES.container = ELEMENT_TYPES.workbench;
+
+ELEMENT_TYPES.skill = (o, type) => {
+    Skills.defs[o.id] = translatedName(Object.assign({ name: prettify(o.id), max: 5, color: '#cccccc' }, o, { kind: type === 'upgrade' ? 'upgrade' : 'skill' }), o.id);
+};
+ELEMENT_TYPES.upgrade = ELEMENT_TYPES.skill;
+
+
+/* ----- The game's own elements -----
+ *   Written by hand, one spec each; the families made from a table are in section 6. A spec is everything the element
+ *   is: its item (stack, tags, icon), its block when it has one, and the recipe that crafts it.
+ */
+defineElements([
+    { id:'stick', type:'item', tier:0, tags:['stick'], color:'#9a7146', icon:'stick', recipe:{ at:'hand', input:{ '#planks':2 }, count:4 } },
+]);
+defineElements([
+    {   // piled-up sand ridges in the desert: unlike loose sand you can't walk over them
+        id:'sand_dune', type:'terrain', item:false, kind:'soil', tags:['#sand'], tool:'shovel', hardness:0.35,
+        color:'#d2b46a', drop:[ { id:'sand', amount:[2, 3] } ],
+    },
+]);
+
+// The two ores you use as they are (DIRECT_ORE_DROPS: their ore blocks drop them). The other ores and the ingots are
+// made from materialList in section 6.
+defineElements([
+    { id:'coal',   type:'item', material:'coal',   fuel:4, tags:['fuel'], color:MATERIAL_COLORS.coal, icon:'chunk' },
+    { id:'sulfer', type:'item', material:'sulfer', color:MATERIAL_COLORS.sulfer, icon:'chunk' },
+]);
+
+/* ----- Tools (crafted at the workbench) ----- */
+// Pickaxe / Axe / Shovel / Hoe are the engine's item.js classes. Wooden tools are tier 1, stone tools tier 2.
+// A hoe tills grass into farmland, and its tier is the crop tier it can harvest. (Metal pickaxes and fishing rods
+// are made for every tool metal in section 6.)
+defineElements([
+    { id:'wooden_pickaxe', type:'tool', tool:'pickaxe', tier:1, speed:1.2, durability:50,  effective:['stone', 'ore'],  color:'#b98d55', icon:'pickaxe',
+      recipe:{ input:{ '#planks':3, stick:2, ...bind(1) } } },
+    { id:'wooden_axe',     type:'tool', tool:'axe',     tier:1, speed:1.6, durability:60,  effective:['wood', 'plant'], color:'#b98d55', icon:'axe',
+      recipe:{ input:{ '#planks':3, stick:2, ...bind(1) } } },
+    { id:'wooden_shovel',  type:'tool', tool:'shovel',  tier:1, speed:1.6, durability:60,  effective:SOIL_TAGS,         color:'#b98d55', icon:'shovel',
+      recipe:{ input:{ '#planks':2, stick:2, ...bind(1) } } },
+    { id:'wooden_hoe',     type:'tool', tool:'hoe',     tier:1, speed:1.4, durability:60,  effective:HOE_TAGS,          color:'#b98d55', icon:'hoe',
+      recipe:{ input:{ '#planks':2, stick:2, ...bind(1) } } },
+    { id:'stone_pickaxe',  type:'tool', tool:'pickaxe', tier:2, speed:1.6, durability:110, effective:['stone', 'ore'],  color:'#8a8a8a', icon:'pickaxe',
+      recipe:{ input:{ stone:3, stick:2, ...bind(2, 1) } } },
+    { id:'stone_axe',      type:'tool', tool:'axe',     tier:2, speed:2.2, durability:120, effective:['wood', 'plant'], color:'#8a8a8a', icon:'axe',
+      recipe:{ input:{ stone:3, stick:2, ...bind(2, 1) } } },
+    { id:'stone_shovel',   type:'tool', tool:'shovel',  tier:2, speed:2.2, durability:120, effective:SOIL_TAGS,         color:'#8a8a8a', icon:'shovel',
+      recipe:{ input:{ stone:1, stick:2, ...bind(2, 1) } } },
+    { id:'stone_hoe',      type:'tool', tool:'hoe',     tier:2, speed:1.9, durability:120, effective:HOE_TAGS,          color:'#8a8a8a', icon:'hoe',
+      recipe:{ input:{ stone:2, stick:2, ...bind(2, 1) } } },
+]);
+
+/* ----- Crops and wild plants -----
+ * Each crop spec makes the produce (food, or a material when edible:false), its seeds and its wild plant (wild_<id>).
+ * Every plant block keeps `b.plant = { crop, age (in game days), dry (days) }` (see section 7 for growing /
+ * harvesting). Wild plants and berry bushes grow without water; crops on farmland need the farmland's water.
+ * The order of this list matters: world generation picks the wild crops from it with the seed.
+ */
+defineElements([
+    {   // berries grow on berry bushes: the bush is their seed, planted straight on grass, and the biomes place the
+        // bushes (rarity 0: no wild berry plants, and ferns never give one)
+        id:'berries', type:'crop', hunger:7, satruation:2, tier:0, regrow:true,
+        seed:'berry_bush', require:'none', rarity:0,
+        growth:{ stages:[
+            { yeild:1,     time:0.5 },              // in game days
+            { yeild:2,     time:1.25 },
+            { yeild:[3,4], time:2,   done:true },   // ready to harvest: a random amount between the 2 numbers
+            { yeild:0,     time:4,   rot:true },    // rotted: gives nothing
+        ]},
+        color:'#c8324d', accent:'#3c7a34', form:'bush', shape:'berries',
+    },
+    {   // not food: the kitchen table grinds it into flour
+        id:'wheat', type:'crop', hunger:0, satruation:0, tier:1,   // tier: the hoe tier needed to harvest it
+        edible:false, rarity:0.9, biomes:['plains'],
+        growth:{ stages:[
+            { yeild:0,     time:1 },                // waiting
+            { yeild:0,     time:2 },
+            { yeild:2,     time:3,   done:true },   // harvest
+            { yeild:0,     time:6,   rot:true },
+        ]},
+        color:'#e2c25a', accent:'#9db04a', form:'grain', shape:'grain',
+    },
+    {
+        id:'tomato', type:'crop', hunger:3, satruation:0, tier:0, regrow:true, rarity:0.8, biomes:['plains'],
+        growth:{ stages:[
+            { yeild:0,     time:0.75 },
+            { yeild:2,     time:1.5 },
+            { yeild:[3,5], time:2.25, done:true },
+            { yeild:0,     time:4,    rot:true },
+        ]},
+        color:'#e0402e', accent:'#4f8a3a', form:'vine', shape:'round',
+    },
+    {
+        id:'carrot', type:'crop', hunger:5, satruation:3, tier:0, rarity:1, biomes:['plains', 'forest'],
+        growth:{ stages:[
+            { yeild:0,     time:0.6 },
+            { yeild:1,     time:1.4 },
+            { yeild:[2,3], time:2.2, done:true },
+            { yeild:0,     time:5,   rot:true },
+        ]},
+        color:'#ee8a26', accent:'#5fae3f', form:'root', shape:'root',
+    },
+    {
+        id:'potato', type:'crop', hunger:7, satruation:3, tier:0, rarity:1, biomes:['plains'],
+        growth:{ stages:[
+            { yeild:0,     time:0.8 },
+            { yeild:1,     time:1.8 },
+            { yeild:[2,4], time:2.8, done:true },
+            { yeild:0,     time:6,   rot:true },
+        ]},
+        color:'#c9a16a', accent:'#4d8f3d', form:'leafy', shape:'round',
+    },
+    {   // not food raw: cook it in the cooking pot. It drinks a lot, and its wild plants only grow next to water
+        id:'rice', type:'crop', hunger:0, satruation:0, tier:1, edible:false,
+        thirst:70, require:'water', rarity:0.6, biomes:['plains', 'forest'],
+        growth:{ stages:[
+            { yeild:0,     time:1 },
+            { yeild:0,     time:2 },
+            { yeild:[3,4], time:3,   done:true },
+            { yeild:0,     time:6.5, rot:true },
+        ]},
+        color:'#f7eac2', accent:'#8fbf5a', form:'grain', shape:'grain',
+    },
+    {
+        id:'corn', type:'crop', hunger:6, satruation:3, tier:1, rarity:0.7, biomes:['plains'],
+        growth:{ stages:[
+            { yeild:0,     time:1 },
+            { yeild:1,     time:2 },
+            { yeild:[2,3], time:3, done:true },
+            { yeild:0,     time:6, rot:true },
+        ]},
+        color:'#f0cf3a', accent:'#6aa63a', form:'tall', shape:'grain',
+    },
+    {
+        id:'ginger', type:'crop', hunger:2, satruation:1, tier:2, instantHealth:2, rarity:0.35, biomes:['forest'],
+        growth:{ stages:[
+            { yeild:0,     time:1 },
+            { yeild:0,     time:2 },
+            { yeild:[1,3], time:3.2, done:true },
+            { yeild:0,     time:7,   rot:true },
+        ]},
+        color:'#d9b57a', accent:'#5e9c48', form:'stalk', shape:'root',
+    },
+    {
+        id:'pepper', type:'crop', hunger:3, satruation:1, tier:1, regrow:true, rarity:0.5, biomes:['desert', 'plains'],
+        growth:{ stages:[
+            { yeild:0,     time:0.7 },
+            { yeild:1,     time:1.5 },
+            { yeild:[2,3], time:2.3, done:true },
+            { yeild:0,     time:4.5, rot:true },
+        ]},
+        color:'#d8302a', accent:'#3f7f36', form:'vine', shape:'pepper',
+    },
+    {
+        id:'pumpkin', type:'crop', hunger:11, satruation:5, tier:2, thirst:55, rarity:0.4, biomes:['plains', 'forest'],
+        growth:{ stages:[
+            { yeild:0, time:1.2 },
+            { yeild:0, time:2.4 },
+            { yeild:1, time:3.5, done:true },
+            { yeild:0, time:7.5, rot:true },
+        ]},
+        color:'#e8862a', accent:'#4c8a34', form:'vine', shape:'round', big:true,
+    },
+    {
+        id:'lettuce', type:'crop', hunger:4, satruation:1, tier:0, rarity:1, biomes:['plains', 'forest'],
+        growth:{ stages:[
+            { yeild:0,     time:0.4 },
+            { yeild:1,     time:1 },
+            { yeild:[1,2], time:1.6, done:true },
+            { yeild:0,     time:3,   rot:true },
+        ]},
+        color:'#8fd05a', accent:'#7cc04e', form:'leafy', shape:'leaf',
+    },
+    {
+        id:'onion', type:'crop', hunger:4, satruation:2, tier:0, rarity:3, biomes:['plains', 'forest'],
+        growth:{ stages:[
+            { yeild:0,     time:0.7 },
+            { yeild:1,     time:1.5 },
+            { yeild:[2,3], time:2.4, done:true },
+            { yeild:0,     time:5.5, rot:true },
+        ]},
+        color:'#e28ed1', accent:'#6cae4a', form:'root', shape:'round',
+    },
+    {
+        id:'garlic', type:'crop', hunger:2, satruation:2, tier:0, instantHealth:1, rarity:0.8, biomes:['forest', 'plains'],
+        growth:{ stages:[
+            { yeild:0,     time:0.8 },
+            { yeild:1,     time:1.8 },
+            { yeild:[2,3], time:2.6, done:true },
+            { yeild:0,     time:6,   rot:true },
+        ]},
+        color:'#f3d9ae', accent:'#7fb35a', form:'root', shape:'round',
+    },
+    {
+        id:'nuts', type:'crop', hunger:5, satruation:4, tier:1, regrow:true, rarity:0.5, biomes:['forest'],
+        growth:{ stages:[
+            { yeild:0,     time:1 },
+            { yeild:1,     time:2 },
+            { yeild:[3,5], time:3, done:true },
+            { yeild:0,     time:6, rot:true },
+        ]},
+        color:'#9a6a3a', accent:'#3f7a3a', form:'bush', shape:'round',
+    },
+    {   // the kitchen table presses it into sugar; its wild plants only grow next to water
+        id:'sugar_cane', type:'crop', hunger:2, satruation:0, tier:2, regrow:true,
+        thirst:60, require:'water', rarity:0.4, biomes:['desert', 'plains'],
+        growth:{ stages:[
+            { yeild:0,     time:0.8 },
+            { yeild:1,     time:1.6 },
+            { yeild:[2,4], time:2.4, done:true },
+            { yeild:0,     time:6,   rot:true },
+        ]},
+        color:'#b8d88a', accent:'#7fbf5a', form:'stalk', shape:'stalk',
+    },
+    {   // not food: the loom spins it into cloth (then cloth into silk)
+        id:'hemp', type:'crop', hunger:0, satruation:0, tier:1, edible:false, rarity:0.8, biomes:['plains', 'forest'],
+        growth:{ stages:[
+            { yeild:0,     time:0.7 },
+            { yeild:1,     time:1.6 },
+            { yeild:[2,4], time:2.5, done:true },
+            { yeild:0,     time:6,   rot:true },
+        ]},
+        color:'#a7b86a', accent:'#5e8f3e', form:'tall', shape:'leaf',
+    },
+]);
+defineElements([
+    {   // the berries' plant: found in the wild (the biomes place them) or planted; it fruits again and again
+        id:'berry_bush', type:'block', kind:'plant', crop:'berries', tags:['#plant'], stack: STACK.building,
+        tool:'axe', hardness:0.2, passableFor:['zombie'], color:'#3c7a34', icon:'bush',
+        init(b){ if(!b.plant) b.plant = newPlant('berries', Crops.get('berries').ripeAge); },
+        placeState: () => ({ plant: newPlant('berries', 0) }),
+    },
+    {   // walk-through ground cover: gather it for plant fiber (and now and then a seed, see FARM.fernSeedChance)
+        id:'fern', type:'block', item:false, kind:'fern', tags:['#plant'], cellBehavior:'empty',
+        tool:'hoe', hardness:-1, color:'#4f9a46', drop:'plant_fiber',
+    },
+]);
+
+/* ----- Fibers and fabric (the loom refines them): plant fiber -> thread, hemp -> cloth -> silk ----- */
+defineElements([
+    { id:'plant_fiber', type:'item', tier:0, tags:['fiber'],  color:'#8fb35a', icon:'fiber' },
+    { id:'flint',  type:'item', tier:1, tags:['flint'],  color:'#4a4a55', icon:'chunk' },
+    { id:'thread', type:'item', tier:1, tags:['thread'], color:'#e8dfc4', icon:'thread' },
+    { id:'cloth',  type:'item', tier:2, tags:['fabric'], color:'#cdb88e', icon:'cloth' },
+    { id:'silk',   type:'item', tier:4, tags:['fabric'], color:'#f1eafc', icon:'cloth', accent:'#c9b8ff' },
+]);
+
+defineElements([
+    // Grease: left over from cooking meat. Makes better torches / lamps and better food.
+    { id:'grease', type:'item', tier:1, tags:['grease'], color:'#e8d38a', icon:'grease' },
+
+    // Leather and rubber. Animals drop raw (wet) leather, the drying rack dries it into leather,
+    // and the loom works leather + grease into rubber (boats need it).
+    { id:'raw_leather', type:'item', tier:0, tags:['hide'],    color:'#8a6a4a', icon:'hide', accent:'#5a4a8a' },
+    { id:'leather',     type:'item', tier:1, tags:['leather'], color:'#b07a45', icon:'hide' },
+    { id:'rubber',      type:'item', tier:1, tags:['rubber'],  color:'#3f3f46', icon:'rubber' },
+
+    // Dried meat (drying rack): each is food, no poison risk.
+    //   jerky = pork + beef dried together,  venison / bear / beef alone give their own kind
+    { id:'jerky',         type:'food', hunger:22, satruation:9, tags:['meat', 'dried_meat'], color:'#7a4632', icon:'meat', accent:'#a8604a' },
+    { id:'dried_beef',    type:'food', hunger:18, satruation:7,  tags:['meat', 'dried_meat'], color:'#8a4a3a', icon:'meat', accent:'#e8d8c0' },
+    { id:'venison_jerky', type:'food', hunger:18, satruation:7,  tags:['meat', 'dried_meat'], color:'#7a3a32', icon:'meat', accent:'#e8d8c0' },
+    { id:'bear_jerky',    type:'food', hunger:23, satruation:9, tags:['meat', 'dried_meat'], color:'#6a3028', icon:'meat', accent:'#e8d8c0' },
+
+    // Food made in the cooking pot
+    { id:'bread',          type:'food', hunger:18, satruation:7,  color:'#c98a45', icon:'food' },
+    { id:'cooked_rice',    type:'food', hunger:15, satruation:7,  color:'#f3efe2', icon:'food', accent:'#8a5a3a' },
+    { id:'baked_potato',   type:'food', hunger:13, satruation:6,  color:'#b8844a', icon:'produce', shape:'round', accent:'#6b4a2a' },
+    { id:'vegetable_stew', type:'food', hunger:34, satruation:14, thirst:12, instantHealth:4, color:'#c9742e', icon:'food', accent:'#6b4a2a' },
+
+    // Better food (cooked with grease): heals right away and / or regenerates health for a while.
+    { id:'fried_potatoes', type:'food', hunger:24, satruation:10, instantHealth:8,  tags:['fine_food'],                  color:'#e0b050', accent:'#8a5a2a', icon:'produce', shape:'round' },
+    { id:'garlic_bread',   type:'food', hunger:30, satruation:12, instantHealth:6,  tags:['fine_food'], regen:[0.5, 20], color:'#d9a050', accent:'#f3efe2', icon:'food' },
+    { id:'fried_rice',     type:'food', hunger:28, satruation:14, instantHealth:4,  tags:['fine_food'], regen:[0.6, 25], color:'#f0d890', accent:'#c07a3a', icon:'food' },
+    { id:'meat_pie',       type:'food', hunger:36, satruation:16, instantHealth:10, tags:['fine_food'], regen:[0.8, 20], color:'#b87838', accent:'#8a3a2a', icon:'food' },
+    { id:'hearty_stew',    type:'food', hunger:44, satruation:20, thirst:10, instantHealth:6,  tags:['fine_food'], regen:[1.2, 30], color:'#a84a2a', accent:'#6b4a2a', icon:'food' },
+
+    // Milk a cow with an empty bucket. Drinking it quenches thirst and gives the bucket back.
+    { id:'milk_bucket', type:'food', hunger:8, satruation:4, thirst:30, returns:'bucket', stack:1, tags:['milk', 'drink'],
+      color:'#9b6b3d', accent:'#f4f1e8', icon:'bucket' },
+]);
+
+/**
+ * Kitchen food (no heat needed, made at the kitchen table) and more cooking pot dishes. The base foods
+ * above are deliberately plain; the more ingredients a dish takes, the more it gives: `fine_food` dishes
+ * heal at once (instantHealth) and / or regenerate health for a while (regen:[health/s, seconds]).
+ * Their recipes are in the kitchen table's and the cooking pot's specs (further down this section).
+ */
+defineElements([
+    // ingredients (made at the kitchen table)
+    { id:'flour', type:'item', tier:1, tags:['flour'], color:'#efe6d0', icon:'chunk' },
+    { id:'sugar', type:'item', tier:1, tags:['sugar'], color:'#f6f3ea', icon:'chunk', accent:'#d8d2c0' },
+
+    // simple cold food
+    { id:'trail_mix',    type:'food', hunger:16, satruation:6,  color:'#a8743a', accent:'#c0405a', icon:'food' },
+    { id:'nut_bar',      type:'food', hunger:18, satruation:8,  color:'#b8843c', accent:'#6b4a2a', icon:'food' },
+    { id:'berry_jam',    type:'food', hunger:10, satruation:5,  instantHealth:1, color:'#8a2a4a', accent:'#d8d2c0', icon:'food' },
+    { id:'jam_sandwich', type:'food', hunger:24, satruation:10, instantHealth:2, color:'#c98a45', accent:'#8a2a4a', icon:'food' },
+    { id:'onigiri',      type:'food', hunger:26, satruation:11, instantHealth:3, color:'#f3efe2', accent:'#2f3a30', icon:'food' },
+
+    // salads and sandwiches
+    { id:'garden_salad',    type:'food', hunger:22, satruation:9,  thirst:8,  instantHealth:5, tags:['fine_food'], regen:[0.4, 15], color:'#6fae4a', accent:'#d84a3a', icon:'food' },
+    { id:'fruit_salad',     type:'food', hunger:20, satruation:8,  thirst:10,  instantHealth:4, tags:['fine_food'], regen:[0.5, 15], color:'#b8405a', accent:'#e8c860', icon:'food' },
+    { id:'corn_salad',      type:'food', hunger:24, satruation:10, instantHealth:4, tags:['fine_food'], regen:[0.4, 20], color:'#e8c850', accent:'#d84a3a', icon:'food' },
+    { id:'meat_sandwich',   type:'food', hunger:36, satruation:15, instantHealth:6, tags:['fine_food'],                  color:'#c98a45', accent:'#6fae4a', icon:'food' },
+    { id:'fish_sandwich',   type:'food', hunger:32, satruation:13, instantHealth:6, tags:['fine_food'], regen:[0.5, 15], color:'#c98a45', accent:'#e98a6c', icon:'food' },
+    { id:'no_bake_cake',    type:'food', name:'No-Bake Cake', hunger:42, satruation:18, instantHealth:10, tags:['fine_food'], regen:[1.3, 35], color:'#e8c8a0', accent:'#8a2a4a', icon:'food' },
+
+    // sushi: rice + raw fish
+    { id:'cod_sushi',       type:'food', hunger:18, satruation:8,  instantHealth:2, tags:['fine_food', 'sushi'],                  color:'#f3efe2', accent:'#b9ad8f', icon:'fish' },
+    { id:'salmon_sushi',    type:'food', hunger:24, satruation:10, instantHealth:4, tags:['fine_food', 'sushi'], regen:[0.5, 15], color:'#f3efe2', accent:'#e98a6c', icon:'fish' },
+    { id:'trout_sushi',     type:'food', hunger:26, satruation:11, instantHealth:6, tags:['fine_food', 'sushi'], regen:[0.6, 20], color:'#f3efe2', accent:'#8fa36a', icon:'fish' },
+    { id:'sushi_platter',   type:'food', hunger:48, satruation:22, instantHealth:12, tags:['fine_food'], regen:[1.6, 40], color:'#f3efe2', accent:'#e98a6c', icon:'food' },
+
+    // cooking pot: baking (flour and sugar from the kitchen table; grease stands in for butter)
+    { id:'cookie',       type:'food', hunger:11, satruation:5,  instantHealth:1, color:'#b8843c', accent:'#4a3220', icon:'food' },
+    { id:'pancakes',     type:'food', hunger:26, satruation:11, instantHealth:4, tags:['fine_food'], regen:[0.4, 15], color:'#d9a860', accent:'#8a5a2a', icon:'food' },
+    { id:'pizza',        type:'food', hunger:46, satruation:20, instantHealth:8, tags:['fine_food'], regen:[1.0, 30], color:'#d9a050', accent:'#c0402a', icon:'food' },
+    { id:'cake',         type:'food', hunger:44, satruation:20, instantHealth:8, tags:['fine_food'], regen:[1.2, 40], color:'#f0d8a8', accent:'#b8405a', icon:'food' },
+    { id:'pumpkin_pie',  type:'food', hunger:40, satruation:18, instantHealth:8, tags:['fine_food'], regen:[1.0, 30], color:'#e8862a', accent:'#b87838', icon:'food' },
+    { id:'berry_pie',    type:'food', hunger:38, satruation:16, instantHealth:8, tags:['fine_food'], regen:[1.0, 30], color:'#8a2a4a', accent:'#b87838', icon:'food' },
+    { id:'dumplings',    type:'food', hunger:28, satruation:12, instantHealth:5, tags:['fine_food'], regen:[0.6, 20], color:'#efe6d0', accent:'#b87838', icon:'food' },
+
+    // cooking pot: soups and stews
+    { id:'tomato_soup',  type:'food', hunger:24, satruation:10, thirst:18, instantHealth:5, tags:['fine_food'],                  color:'#d03a2a', accent:'#f3efe2', icon:'food' },
+    { id:'pumpkin_soup', type:'food', hunger:30, satruation:13, thirst:15, instantHealth:6, tags:['fine_food'], regen:[0.5, 20], color:'#e8862a', accent:'#f3efe2', icon:'food' },
+    { id:'fish_stew',    type:'food', hunger:36, satruation:15, thirst:12, instantHealth:6, tags:['fine_food'], regen:[0.8, 25], color:'#c98a5a', accent:'#e98a6c', icon:'food' },
+    { id:'corn_chowder', type:'food', hunger:40, satruation:17, thirst:10, instantHealth:6, tags:['fine_food'], regen:[0.9, 28], color:'#e8c850', accent:'#f3efe2', icon:'food' },
+    { id:'curry_rice',   type:'food', hunger:56, satruation:26, instantHealth:10, tags:['fine_food'], regen:[1.6, 45], color:'#c98a2a', accent:'#f3efe2', icon:'food' },
+]);
+
+/**
+ * Eggs. Chickens lay them where they stand (a creature's `lays`, see Mobs.layTick): an 'egg' block you walk
+ * over (like a fern) holding up to EGGS.perCell eggs, picked up by hand (left click, or the wheel's "Pick up").
+ * A raw egg is edible but can make you sick; cooked, they go into breakfasts, baking and egg dishes.
+ */
+defineElements([
+    { id:'egg',         type:'food', hunger:3,  satruation:1, poison:{ chance:0.25 }, tags:['egg'], color:'#f1e6cf', accent:'#d8c8a8', icon:'food',
+      // where a chicken laid it: walk-over, like a fern, picked up by hand. b.count = eggs in the cell (1..EGGS.perCell)
+      block:{
+          kind:'pickup', tags:['#plant'], cellBehavior:'passable', replaceable:false, hardness:-1,
+          dropsFor: b => [['egg', Math.max(1, b.count || 1)]],
+          init(b){ if(!b.count) b.count = 1; },
+          draw(g, def, b, c){   // a little clutch on a tuft of straw
+              g.noStroke(); g.fill(0, 0, 0, 40); g.ellipse(c.x + 1, c.y + 7, 24, 9);
+              g.stroke('#b89a58'); g.strokeWeight(1.2);
+              for(let k = -3; k <= 3; k++) g.line(c.x + k * 3, c.y + 8, c.x + k * 3.6 + (k % 2 ? 2 : -2), c.y + 3);
+              const spots = [[0, 0], [-6, 2], [6, 1]];
+              for(let k = 0; k < Math.min(EGGS.perCell, b.count || 1); k++){
+                  const [dx, dy] = spots[k];
+                  g.stroke(shade(def.color, -0.35)); g.strokeWeight(1); g.fill(def.color);
+                  g.ellipse(c.x + dx, c.y + dy, 8, 10);
+                  g.noStroke(); g.fill(255, 255, 255, 140); g.ellipse(c.x + dx - 1.5, c.y + dy - 2, 2.5, 3.5);
+              }
+          },
+      } },
+    { id:'boiled_egg',  type:'food', hunger:9,  satruation:4, tags:['egg_dish'], color:'#f6f3ea', accent:'#f0c040', icon:'food', cooked:true },
+    { id:'fried_egg',   type:'food', hunger:12, satruation:5, instantHealth:1, tags:['egg_dish'], color:'#f6f3ea', accent:'#f0b030', icon:'food', cooked:true },
+    { id:'omelette',    type:'food', hunger:26, satruation:11, instantHealth:4, tags:['fine_food', 'egg_dish'], regen:[0.4, 15], color:'#f0d060', accent:'#d84a3a', icon:'food' },
+    { id:'egg_fried_rice', type:'food', hunger:32, satruation:15, instantHealth:5, tags:['fine_food'], regen:[0.7, 25], color:'#f0d890', accent:'#f0c040', icon:'food' },
+    { id:'egg_drop_soup',  type:'food', hunger:16, satruation:7, thirst:18, instantHealth:3, color:'#f0d890', accent:'#6fae4a', icon:'food' },
+    { id:'quiche',      type:'food', hunger:34, satruation:15, instantHealth:6, tags:['fine_food'], regen:[0.8, 20], color:'#e8c060', accent:'#b87838', icon:'food' },
+    { id:'muffin',      type:'food', hunger:16, satruation:7, instantHealth:2, color:'#c98a45', accent:'#8a2a4a', icon:'food' },
+    // kitchen table
+    { id:'egg_sandwich',  type:'food', hunger:24, satruation:10, instantHealth:3, color:'#c98a45', accent:'#f0c040', icon:'food' },
+    { id:'deviled_eggs',  type:'food', hunger:18, satruation:8, instantHealth:3, tags:['fine_food'], regen:[0.3, 15], color:'#f6f3ea', accent:'#e8a040', icon:'food' },
+    { id:'potato_salad',  type:'food', hunger:26, satruation:11, instantHealth:4, tags:['fine_food'], regen:[0.4, 15], color:'#efe6b8', accent:'#6fae4a', icon:'food' },
+    // more pot food without eggs
+    { id:'roasted_corn',  type:'food', hunger:10, satruation:4, color:'#e8b040', accent:'#7a9a40', icon:'food', cooked:true },
+    { id:'popcorn',       type:'food', hunger:8,  satruation:3, color:'#fbf3d8', accent:'#c0402a', icon:'food' },
+    { id:'stuffed_pepper',type:'food', hunger:30, satruation:13, instantHealth:5, tags:['fine_food'], regen:[0.5, 20], color:'#c0402a', accent:'#f3efe2', icon:'food' },
+]);
+
+/**
+ * Drinks (tag 'drink'): mostly thirst, a little food. Smoothies and juices are made cold at the kitchen
+ * table, teas are brewed in the cooking pot. Both need water from a canteen / bucket ('@water').
+ * Foods with a `thirst` field but no 'drink' tag (soups, stews, fruit salad) are eaten, and quench a bit too.
+ */
+defineElements([
+    { id:'berry_smoothie', type:'food', hunger:6, satruation:3, thirst:30, instantHealth:2, tags:['drink', 'smoothie'], color:'#b8405a', accent:'#f3efe2', icon:'food', art:'smoothie' },
+    { id:'green_smoothie', type:'food', hunger:7, satruation:3, thirst:30, instantHealth:3, tags:['drink', 'smoothie', 'fine_food'], regen:[0.3, 15], color:'#7fae4a', accent:'#f3efe2', icon:'food', art:'smoothie' },
+    { id:'pumpkin_smoothie', type:'food', hunger:9, satruation:4, thirst:26, instantHealth:3, tags:['drink', 'smoothie'], color:'#e8862a', accent:'#f3efe2', icon:'food', art:'smoothie' },
+    { id:'tomato_juice',   type:'food', hunger:4, satruation:2, thirst:28, instantHealth:1, tags:['drink', 'juice'], color:'#d03a2a', accent:'#6fae4a', icon:'food', art:'juice' },
+    { id:'carrot_juice',   type:'food', hunger:4, satruation:2, thirst:28, instantHealth:1, tags:['drink', 'juice'], color:'#e87a2a', accent:'#6fae4a', icon:'food', art:'juice' },
+    { id:'sugar_cane_juice', type:'food', hunger:3, satruation:1, thirst:32, tags:['drink', 'juice'], color:'#c8e0a0', accent:'#7fbf5a', icon:'food', art:'juice' },
+    { id:'ginger_tea',     type:'food', hunger:2, satruation:1, thirst:34, instantHealth:3, tags:['drink', 'tea'], color:'#c8a050', accent:'#f3efe2', icon:'food', art:'tea' },
+    { id:'berry_tea',      type:'food', hunger:2, satruation:1, thirst:34, instantHealth:2, tags:['drink', 'tea'], color:'#8a2a4a', accent:'#f3efe2', icon:'food', art:'tea' },
+    { id:'corn_tea',       type:'food', hunger:3, satruation:1, thirst:34, tags:['drink', 'tea'], color:'#c89a40', accent:'#f3efe2', icon:'food', art:'tea' },
+    { id:'spiced_tea',     type:'food', hunger:4, satruation:2, thirst:40, instantHealth:4, tags:['drink', 'tea', 'fine_food'], regen:[0.5, 20], color:'#a8602a', accent:'#f3efe2', icon:'food', art:'tea' },
+]);
+
+defineElements([
+    // Biotics: hemp + rotten flesh brewed in the cooking pot. Not food, it's what bandages are made with.
+    { id:'biotics', type:'item', tier:2, tags:['biotic'], color:'#7fae5a', icon:'grease', accent:'#3f6a3a' },
+    // Bandage (loom): heals 15 at once. One cooldown is shared by every bandage, so you can't chain them.
+    { id:'bandage', type:'item', stack:16, tags:['bandage'], color:'#efe6d0', accent:'#c0402a', icon:'bandage',
+      build: id => new Material(id, 16, 2).package(new Bandage(BANDAGE.heal, BANDAGE.cooldown)) },
+]);
+
+/* ----- Weapons and arrows (crafted at the workbench) ----- */
+// Melee weapons: one cell of reach (you must stand next to the target, like mining). Metal swords and arrows are
+// made for every weapon metal in section 6.
+defineElements([
+    { id:'wooden_sword', type:'weapon', weapon:'sword', damage:7, speed:4, reach:1, knockback:0, durability:80, tags:['sword', 'melee'], color:'#b98d55', icon:'sword',
+      recipe:{ input:{ '#planks':2, stick:1, flint:1, ...bind(1) } } },
+]);
+
+// Ranged weapons: shoot arrows from a distance (range in cells).
+defineElements([
+    { id:'bow',      type:'weapon', weapon:'bow', range:5, cooldown:1.0, power:1.0, durability:150, color:'#9a6b3a', icon:'bow',
+      recipe:{ input:{ stick:3, ...bind(1, 3) } } },
+    { id:'crossbow', type:'weapon', weapon:'bow', range:7, cooldown:1.6, power:1.6, durability:260, tags:['crossbow'], color:'#7a5a3a', icon:'crossbow',
+      recipe:{ input:{ '#planks':3, tin_ingot:2, ...bind(3, 3) } } },
+    { id:'flint_arrow', type:'ammo', ammo:'arrow', damage:5, tags:['arrow'], color:'#4a4a55', icon:'arrow',
+      recipe:{ input:{ flint:1, stick:1, ...bind(1, 1) }, count:4 } },
+]);
+
+/* ----- Water: a canteen to drink from, a bucket to water farmland (and milk cows) ----- */
+defineElements([
+    { id:'canteen', type:'tool', tool:'canteen', capacity:3,  color:'#7a8f9a', icon:'canteen', recipe:{ input:{ '#planks':3 } } },
+    { id:'bucket',  type:'tool', tool:'bucket',  capacity:10, color:'#9b6b3d', icon:'bucket',  recipe:{ input:{ '#planks':5, plant_fiber:3 } } },
+]);
+
+
+/* ----- Blocks: farmland, stations, building, lights, the goblin camp ----- */
+defineElements([
+    // Farmland: tilled grass that holds water (FARM.waterMax) and works like a container (open it with E or the wheel):
+    // FARM.slots seedling slots (one seed each, all the same crop, each grows on its own) and a water slot that pours
+    // a bucket / canteen into the soil. Solid for the player only, so the crops don't get trampled. You make it with a
+    // hoe (no item). State: b.water, b.seeds (Box), b.intake (Box, 1 slot), b.plants[k] = { crop, age, dry, item } for seed slot k.
+    {
+        id:'farmland', type:'block', item:false, kind:'farmland', tags:['#farmland'], station:'farmland',
+        cellBehavior:'entityPass', tool:'hoe', hardness:0.3, color:'#6b4a2e', drop:'none',
+        dropsFor: b => {   // the seeds in its slots come back
+            const n = {};
+            for(const it of (b.seeds ? b.seeds.items : [])) if(it) n[it.id] = (n[it.id] || 0) + it.count;
+            return Object.entries(n);
+        },
+        init(b){ initFarmland(b); },
+    },
+]);
+
+// Stations, containers, base building and the boat. Each spec makes the item, the block and the recipe that crafts it;
+// a station's spec also lists what the station makes (`recipes`). Zombies shamble through workbenches / looms / kitchen
+// tables / cooking pots / drying racks / chests (but not doors or the forge).
+defineElements([
+    // ----- stations -----
+    // the stations' texts (verbs, idle text, blurbs...) are in THEAYA_TEXT: 'station.<station>.<field>'
+    {   // a recipe menu: tools, weapons, armor and building pieces (their own specs say what they cost), plus the hand recipes
+        id:'workbench', type:'workbench', tags:['#wood'], icon:'workbench', color:'#9b6b3d', also:['hand'],
+        recipe:{ at:'hand', input:{ '#planks':4 } },
+    },
+    {   // refines fibers and fabric (cloth and silk armor are sewn here too: see their specs)
+        id:'loom', type:'workbench', tags:['#wood'], icon:'loom', color:'#a8834f', search:false,
+        recipe:{ input:{ plant_fiber:5, oak_log:4, stone:2 } },
+        recipes:[
+            { input:{ plant_fiber:3 },        output:{ thread:1 } },
+            { input:{ hemp:3 },               output:{ cloth:1 } },
+            { input:{ cloth:2, thread:2 },    output:{ silk:1 } },
+            { input:{ leather:2, grease:1 },  output:{ rubber:2 } },    // boats are sealed with it
+            { input:{ cloth:3, biotics:1 },   output:{ bandage:1 } },   // heals, with a cooldown (see BANDAGE)
+        ],
+    },
+    {   // a recipe menu for food that needs no heat. The ingredients come from your inventory and a dish is made at
+        // once; cooked ingredients (rice, bread, meat) still come from the pot
+        id:'kitchen_table', type:'workbench', workbenchTag:'kitchen', tags:['#wood'], icon:'kitchen', color:'#c9a878', accent:'#e8e2d0',
+        draw(g, def, b, c){   // a counter with a cutting board, a knife and a bowl
+            g.noStroke(); g.fill(shade(def.color, -0.35)); g.rect(c.x - 13, c.y + 5, 4, 8); g.rect(c.x + 9, c.y + 5, 4, 8);
+            g.fill(def.color); g.stroke(shade(def.color, -0.4)); g.strokeWeight(1.2); g.rect(c.x - 16, c.y - 9, 32, 15, 2);
+            g.noStroke(); g.fill('#8a6a3a'); g.rect(c.x - 12, c.y - 7, 14, 9, 2);                     // cutting board
+            g.fill('#d8dde2'); g.rect(c.x - 9, c.y - 3, 8, 2); g.fill('#6b4a2a'); g.rect(c.x - 1, c.y - 3, 4, 2);   // knife
+            g.fill('#e8e2d0'); g.ellipse(c.x + 8, c.y - 2, 10, 6);                                     // bowl
+            g.fill('#6fae4a'); g.ellipse(c.x + 8, c.y - 3, 6, 3);
+        },
+        recipe:{ input:{ ash_planks:6, stick:2, stone:1 } },
+        recipes:[
+            { input:{ wheat:2 },                                   output:{ flour:3 } },
+            { input:{ sugar_cane:2 },                              output:{ sugar:3 } },
+            { input:{ nuts:3, berries:2 },                         output:{ trail_mix:2 } },
+            { input:{ nuts:2, sugar:1 },                           output:{ nut_bar:2 } },
+            { input:{ berries:4, sugar:2 },                        output:{ berry_jam:2 } },
+            { input:{ bread:1, berry_jam:1 },                      output:{ jam_sandwich:1 } },
+            { input:{ cooked_rice:2, '#cooked_fish':1 },           output:{ onigiri:2 } },
+            { input:{ lettuce:2, tomato:1, carrot:1, onion:1 },    output:{ garden_salad:1 } },
+            { input:{ berries:4, nuts:1, sugar:1 },                output:{ fruit_salad:1 } },
+            { input:{ corn:2, tomato:1, onion:1, pepper:1 },       output:{ corn_salad:1 } },
+            { input:{ bread:1, lettuce:1, tomato:1, '#cooked_meat':1 }, output:{ meat_sandwich:1 } },
+            { input:{ bread:1, lettuce:1, onion:1, '#cooked_fish':1 },  output:{ fish_sandwich:1 } },
+            // Sushi: cooked rice + a raw fish (the sushi itself is safe to eat). Three of them with ginger make a platter.
+            ...Object.keys(FISH).map(k => ({ input:{ cooked_rice:1, [rawFishId(k)]:1 }, output:{ [`${k}_sushi`]:2 } })),
+            { input:{ cod_sushi:1, salmon_sushi:1, trout_sushi:1, ginger:1 }, output:{ sushi_platter:1 } },
+            { input:{ bread:2, berry_jam:2, nut_bar:1, sugar:2 },  output:{ no_bake_cake:1 } },
+            // Egg dishes (boil the eggs in the pot first)
+            { input:{ bread:1, boiled_egg:1, lettuce:1 },          output:{ egg_sandwich:1 } },
+            { input:{ boiled_egg:2, pepper:1 },                    output:{ deviled_eggs:2 } },
+            { input:{ baked_potato:2, boiled_egg:1, onion:1 },     output:{ potato_salad:1 } },
+            // Smoothies and juices (drinks): blended cold with water from a canteen / bucket
+            { input:{ berries:3, sugar:1, '@water':1 },            output:{ berry_smoothie:1 } },
+            { input:{ lettuce:1, berries:2, nuts:1, '@water':1 },  output:{ green_smoothie:1 } },
+            { input:{ pumpkin:1, sugar:1, '@water':1 },            output:{ pumpkin_smoothie:1 } },
+            { input:{ tomato:2, '@water':1 },                      output:{ tomato_juice:1 } },
+            { input:{ carrot:2, '@water':1 },                      output:{ carrot_juice:1 } },
+            { input:{ sugar_cane:2, '@water':1 },                  output:{ sugar_cane_juice:1 } },
+        ],
+    },
+    {   // a machine: slots + one recipe at a time + fuel. It only cooks food (see isCookable): '@water' comes from a canteen /
+        // bucket put in its input slots, and meat can leave grease behind. A pot has 4 input slots and each kind of
+        // ingredient takes one (the canteen of water included), so a recipe here never has more than 4 kinds, and no two
+        // may use exactly the same kinds (a load-time check in section 6 says so)
+        id:'cooking_pot', type:'workbench', workbenchTag:'pot', tags:['#stone'], icon:'pot', color:'#5a5f66', hardness:0.8, tool:'pickaxe',
+        slots:{ input:4, fuel:1, output:2 },
+        machine:{ fuelSeconds:12, fancyFirst:true, light:70, accepts: isCookable },
+        recipe:{ input:{ clay:3, stone:2, stick:2 } },
+        recipes:[
+            // cooked meat and fish: one raw piece each (MEATS / FISH); grease is left over by the meat's `grease` chance
+            ...Object.entries(MEATS).filter(([, m]) => m.cooked).map(([k, m]) => ({ input:{ [rawMeatId(k)]:1 }, output:{ [cookedMeatId(k)]:1, ...(m.grease ? { grease:1 } : {}) }, chance: m.grease, time:10 })),
+            ...Object.entries(FISH).map(([k, f]) => ({ input:{ [rawFishId(k)]:1 }, output:{ [cookedFishId(k)]:1, ...(f.grease ? { grease:1 } : {}) }, chance: f.grease, time:8 })),
+            { input:{ flour:3 },                                   output:{ bread:1 },          time:12 },   // flour from the kitchen table (2 wheat -> 3 flour)
+            { input:{ rice:2, '@water':1 },                        output:{ cooked_rice:1 },    time:12 },
+            { input:{ potato:1 },                                  output:{ baked_potato:1 },   time:8 },
+            { input:{ carrot:1, potato:1, onion:1, '@water':1 },   output:{ vegetable_stew:1 }, time:16 },
+            // Better food, cooked with grease (heals and / or regenerates health, see the `fine_food` dishes)
+            { input:{ potato:2, grease:1 },                        output:{ fried_potatoes:1 }, time:10 },
+            { input:{ bread:1, garlic:1, grease:1 },               output:{ garlic_bread:1 },   time:10 },
+            { input:{ cooked_rice:1, onion:1, grease:1 },          output:{ fried_rice:1 },     time:12 },
+            { input:{ flour:2, '#cooked_meat':1, grease:1 },       output:{ meat_pie:1 },       time:18 },
+            { input:{ '#cooked_meat':1, carrot:1, grease:1, '@water':1 }, output:{ hearty_stew:1 }, time:20 },   // was 5 kinds, which never fit
+            // Baking (flour and sugar come from the kitchen table; grease stands in for butter)
+            { input:{ flour:2, sugar:1, nuts:1 },                  output:{ cookie:3 },         time:12 },
+            { input:{ flour:2, egg:1, sugar:1, grease:1 },         output:{ pancakes:1 },       time:14 },
+            { input:{ flour:2, '#cooked_meat':1, onion:1, '@water':1 }, output:{ dumplings:2 }, time:18 },
+            { input:{ flour:3, tomato:2, '#cooked_meat':1, grease:1 },  output:{ pizza:1 },     time:24 },
+            { input:{ flour:3, sugar:2, egg:2, berries:2 },        output:{ cake:1 },           time:26 },
+            { input:{ flour:2, pumpkin:1, sugar:1, egg:1 },        output:{ pumpkin_pie:1 },    time:22 },
+            { input:{ flour:2, berries:4, sugar:1, grease:1 },     output:{ berry_pie:1 },      time:22 },
+            // Soups and stews
+            { input:{ tomato:3, garlic:1, '@water':1 },            output:{ tomato_soup:1 },    time:14 },
+            { input:{ pumpkin:1, onion:1, garlic:1, '@water':1 },  output:{ pumpkin_soup:1 },   time:16 },
+            { input:{ '#raw_fish':1, potato:1, onion:1, '@water':1 },   output:{ fish_stew:1 },     time:18 },
+            { input:{ corn:2, potato:1, '#cooked_meat':1, '@water':1 }, output:{ corn_chowder:1 },  time:20 },
+            { input:{ cooked_rice:2, '#cooked_meat':2, pepper:2, '@water':2 }, output:{ curry_rice:1 }, time:30 },
+            // Eggs (chickens lay them, see EGGS): an egg with water boils, with grease fries, and with onion + pepper
+            // + grease makes an omelette
+            { input:{ egg:1, '@water':1 },                         output:{ boiled_egg:1 },     time:8 },
+            { input:{ egg:1, grease:1 },                           output:{ fried_egg:1 },      time:6 },
+            { input:{ egg:2, onion:1, pepper:1, grease:1 },        output:{ omelette:1 },       time:14 },
+            { input:{ cooked_rice:1, egg:1, onion:1, grease:1 },   output:{ egg_fried_rice:1 }, time:14 },
+            { input:{ egg:1, onion:1, '@water':1 },                output:{ egg_drop_soup:1 },  time:12 },
+            { input:{ flour:2, egg:2, onion:1, grease:1 },         output:{ quiche:1 },         time:22 },
+            { input:{ flour:2, egg:1, berries:2 },                 output:{ muffin:2 },         time:16 },
+            // More from the pot
+            { input:{ corn:1 },                                    output:{ roasted_corn:1 },   time:8 },
+            { input:{ corn:2, grease:1 },                          output:{ popcorn:3 },        time:8 },
+            { input:{ pepper:2, cooked_rice:1, '#cooked_meat':1, tomato:1 }, output:{ stuffed_pepper:1 }, time:20 },
+            // Teas (drinks): brewed with water
+            { input:{ ginger:1, '@water':1 },                      output:{ ginger_tea:2 },     time:8 },
+            { input:{ corn:1, '@water':1 },                        output:{ corn_tea:2 },       time:8 },
+            { input:{ berries:2, sugar:1, '@water':1 },            output:{ berry_tea:2 },      time:8 },
+            { input:{ ginger:1, pepper:1, sugar:1, '@water':1 },   output:{ spiced_tea:2 },     time:10 },
+            { input:{ hemp:2, rotten_flesh:1 },                    output:{ biotics:1 },        time:45 },   // not food: the one thing the pot makes for bandages
+        ],
+    },
+    {   // a machine that runs ONE recipe at a time, picked from what's in its input slots (see machineRecipe)
+        id:'forge', type:'workbench', tags:['#stone'], icon:'furnace', color:'#8a6656', hardness:1, tool:'pickaxe',
+        passableFor:[],   // nothing walks through it, not even zombies
+        slots:{ input:4, fuel:1, output:2 },
+        machine:{ fuelSeconds:12, light:95, accepts: isSmeltable },
+        recipe:{ input:{ stone:6, clay:4 } },
+        recipes:[
+            // smelt every raw ore (higher tiers take longer)...
+            ...oreMaterials.filter(m => !DIRECT_ORE_DROPS.includes(m)).map(m => ({ input:{ [`raw_${m}`]:1 }, output:{ [`${m}_ingot`]:1 }, time: 10 + 2 * materialTier(m) })),
+            // ...forge every materialList alloy from its ingredients' ingots...
+            ...Object.entries(materialList).filter(([, info]) => info.recipe).map(([m, info]) => ({
+                input: Object.fromEntries(Object.entries(info.recipe).map(([k, n]) => [ingotOf(k), n])),
+                output:{ [`${m}_ingot`]:1 }, time: 16 + 2 * materialTier(m), recipeId:`forge:${m}_alloy`,
+            })),
+            // ...and burn natural resources down to carbon waste (coal). (It fires sand into glass too: see the glass spec.)
+            { input:{ '#log':1 },      output:{ coal:1 }, time:8, recipeId:'forge:coal_from_log' },
+            { input:{ '#planks':3 },   output:{ coal:1 }, time:8, recipeId:'forge:coal_from_planks' },
+            { input:{ plant_fiber:4 }, output:{ coal:1 }, time:6, recipeId:'forge:coal_from_fiber' },
+            { input:{ '#sapling':2 },  output:{ coal:1 }, time:6, recipeId:'forge:coal_from_saplings' },
+        ],
+    },
+    {   // works like the cooking pot but burns nothing (no fuel slot = needs no fuel). Pork + beef make jerky while
+        // pork alone makes raw bacon (cook it in the pot)
+        id:'drying_rack', type:'workbench', workbenchTag:'rack', tags:['#wood'], icon:'rack', color:'#a8834f',
+        slots:{ input:4, output:2 },
+        machine:{ fancyFirst:true, accepts: isDryable },
+        draw(g, def, b, c){   // a wooden frame with strips of meat and hide hanging on it
+            g.stroke(shade(def.color, -0.5)); g.strokeWeight(3);
+            g.line(c.x - 14, c.y + 13, c.x - 14, c.y - 12); g.line(c.x + 14, c.y + 13, c.x + 14, c.y - 12); g.line(c.x - 16, c.y - 10, c.x + 16, c.y - 10);
+            g.line(c.x - 14, c.y + 13, c.x - 18, c.y + 14); g.line(c.x + 14, c.y + 13, c.x + 18, c.y + 14);
+            g.noStroke();
+            const full = !!b._full;
+            g.fill('#9a4a3a'); g.rect(c.x - 10, c.y - 8, 5, full ? 14 : 10, 2);
+            g.fill('#b07a45'); g.rect(c.x - 2, c.y - 8, 7, full ? 17 : 12, 2);
+            g.fill('#7a3a32'); g.rect(c.x + 8, c.y - 8, 4, full ? 12 : 9, 2);
+        },
+        recipe:{ input:{ pine_planks:4, stick:4, plant_fiber:2 } },
+        recipes:[
+            { input:{ raw_leather:1 },          output:{ leather:1 },       time:20 },
+            { input:{ rotten_flesh:5 },         output:{ leather:1 },       time:40, recipeId:'rack:leather_from_flesh' },   // dried-out rotten flesh cures into leather
+            { input:{ raw_pork:1, raw_beef:1 }, output:{ jerky:1 },         time:30 },
+            { input:{ raw_pork:1 },             output:{ raw_bacon:1 },     time:24 },
+            { input:{ raw_beef:1 },             output:{ dried_beef:1 },    time:24 },
+            { input:{ raw_venison:1 },          output:{ venison_jerky:1 }, time:24 },
+            { input:{ raw_bear_meat:1 },        output:{ bear_jerky:1 },    time:28 },
+        ],
+    },
+    { id:'chest', type:'container', tags:['#wood'], icon:'chest', color:'#a0703a', slots: CHEST_SLOTS, recipe:{ input:{ '#planks':8 } } },
+    {   // spawn point + slow repairs around it (see HEART_STONE, tickHeartStones, drawHeartStonePanel)
+        id:'heart_stone', type:'workbench', tags:['#stone'], icon:'heart_stone', color:'#7d7a86', accent:'#e0506e', hardness:1.2, tool:'pickaxe',
+        block:{ passableFor:[], light:40 },
+        panel:{ w:470, h:300, draw: (s, b, L) => drawHeartStonePanel(s, b, L) },
+        init(b){ if(b.radiusLvl == null) b.radiusLvl = 1; if(b.rateLvl == null) b.rateLvl = 1; },
+        onPlace(x, y){ setHeartSpawn(cellIndex(x, y)); },
+        draw(g, def, b, c){   // a stone plinth with a glowing heart-shaped crystal on top
+            g.fill(shade(def.color, -0.15)); g.stroke(shade(def.color, -0.5)); g.strokeWeight(1.5);
+            g.rect(c.x - 14, c.y + 2, 28, 11, 3);
+            g.fill(def.color); g.rect(c.x - 10, c.y - 2, 20, 6, 2);
+            g.noStroke(); g.fill(224, 80, 110, 70); g.ellipse(c.x, c.y - 9, 26, 24);   // glow
+            g.fill(def.accent); g.stroke(shade(def.accent, -0.45)); g.strokeWeight(1.2);
+            g.beginShape();
+            g.vertex(c.x, c.y - 1);
+            g.bezierVertex(c.x - 13, c.y - 9, c.x - 8, c.y - 20, c.x, c.y - 14);
+            g.bezierVertex(c.x + 8, c.y - 20, c.x + 13, c.y - 9, c.x, c.y - 1);
+            g.endShape(CLOSE);
+            g.noStroke(); g.fill(255, 255, 255, 150); g.ellipse(c.x - 4, c.y - 12, 4, 3);
+        },
+        recipe:{ input:{ stone:12, clay:4, tin_ingot:2 } },
+    },
+
+    // ----- the boat: sits on a water cell. Step onto it from the shore and you're aboard: every water cell is walkable for you
+    //       and the boat sails along with you. Step onto land and you leave it where it is. Break it (axe, by hand) to get it back.
+    {
+        id:'boat', type:'block', kind:'boat', tags:['boat', '#wood'], tool:'axe', hardness:0.5, cellBehavior:'passable', color:'#a77b4a', icon:'boat', accent:'#3f3f46',
+        recipe:{ input:{ '#planks':8, rubber:4 } },
+    },
+
+    // ----- base building -----
+    { id:'wooden_wall', type:'block', kind:'wall', tags:['wall', '#wood'], tool:'axe', siege:'wood', hardness:0.8, color:'#a77b4a', icon:'wall',
+      recipe:{ input:{ '#planks':3 }, count:2 } },
+    { id:'stone_wall', type:'block', kind:'wall', tags:['wall', '#stone'], tool:'pickaxe', tier:1, siege:'stone', hardness:1.4, color:'#8d8d8d', icon:'wall',
+      recipe:{ input:{ stone:3 }, count:2 } },
+    { id:'wooden_door', type:'block', kind:'door', tags:['door', '#wood'], tool:'axe', siege:'wood', hardness:0.6, passableFor:['player'], color:'#93683c', icon:'door',
+      recipe:{ input:{ '#planks':4, stick:2 } } },
+    // stone door: monsters break it like a stone wall (siege 'stone'); only the player walks through
+    { id:'stone_door', type:'block', kind:'door', tags:['door', '#stone'], tool:'pickaxe', tier:1, siege:'stone', hardness:1.2, passableFor:['player'], color:'#8d8d8d', icon:'door',
+      recipe:{ input:{ stone:5, stick:2 } } },
+    { id:'glass', type:'block', kind:'glass', tags:['#stone'], siege:'glass', hardness:0.3, color:'#bfe3ea', icon:'glass', stack:16,
+      recipe:{ at:'forge', input:{ sand:1 }, time:8 } },
+
+    // ----- lights -----
+    // Torch: lights the area around it and stops hostile creatures spawning nearby. You walk over it.
+    { id:'torch', type:'block', kind:'torch', tags:['torch', 'light', '#wood'], hardness:-1, cellBehavior:'passable', emitLight: TORCH.light, safe: TORCH.safe,
+      color:'#ffb347', icon:'torch', stack:50,
+      recipe:[ { at:'hand', input:{ stick:1, coal:1 }, count:4 },
+               { at:'hand', input:{ stick:2, plant_fiber:2 }, count:2, recipeId:'hand:torch_fiber' } ] },   // before you have coal
+    // Better lights made with grease: a brighter torch, and an oil lamp (brightest, keeps monsters furthest away)
+    { id:'grease_torch', type:'block', kind:'torch', tags:['torch', 'light', '#wood'], hardness:-1, cellBehavior:'passable', emitLight: TORCH.greaseLight, safe: TORCH.greaseSafe,
+      color:'#ffd27a', icon:'torch', accent:'#e8d38a', stack:50,
+      recipe:{ at:'hand', input:{ stick:2, grease:1, plant_fiber:1 }, count:4 } },   // brighter, keeps monsters further away
+    { id:'oil_lamp', type:'block', kind:'lamp', tags:['lamp', 'light', '#stone'], hardness:-1, cellBehavior:'passable', emitLight: TORCH.lampLight, safe: TORCH.lampSafe,
+      color:'#b0745a', icon:'lamp',
+      recipe:{ input:{ clay:2, grease:2, thread:1 } } },   // the brightest light
+]);
+
+/* ----- Goblin camp (a structure, see Structures and the 'goblin' creature) -----
+ * Only found in forests: a clearing with a campfire, the camp's banner, hide tents and a stash, inside a
+ * broken ring of palisade stakes. Its goblins live there and come back over time while the banner stands;
+ * cut the banner down and the camp is abandoned. None of these blocks can be crafted or placed (item:false),
+ * except the stash: break it once it's empty and you keep it as a chest.
+ */
+defineElements([
+    { id:'goblin_tent', type:'block', kind:'tent', tags:['#wood'], tool:'axe', hardness:0.6, cellBehavior:'blocked', built:false, item:false,
+      color:'#9a7a50', drop:[ { id:'leather', amount:[1, 2] }, { id:'stick', amount:[1, 2] } ],
+      draw(g, def, b, c){   // a hide tent on crossed poles, a dark flap in front
+          g.noStroke(); g.fill(0, 0, 0, 50); g.ellipse(c.x + 3, c.y + 11, 36, 10);
+          g.fill(shade(def.color, -0.2)); g.stroke(shade(def.color, -0.5)); g.strokeWeight(1.4);
+          g.triangle(c.x - 17, c.y + 11, c.x + 17, c.y + 11, c.x, c.y - 15);
+          g.noStroke(); g.fill(def.color); g.triangle(c.x - 16, c.y + 10, c.x - 2, c.y + 10, c.x, c.y - 13);   // the sunlit side
+          g.fill('#2a1d12'); g.triangle(c.x - 5, c.y + 11, c.x + 6, c.y + 11, c.x + 1, c.y - 3);                 // the way in
+          g.stroke('#5a3d26'); g.strokeWeight(2); g.line(c.x - 2, c.y - 12, c.x - 6, c.y - 19); g.line(c.x + 2, c.y - 12, c.x + 6, c.y - 19);
+      } },
+    { id:'goblin_banner', type:'block', kind:'banner', tags:['#wood'], tool:'axe', hardness:0.7, cellBehavior:'blocked', built:false, item:false,
+      color:'#4f7a2a', accent:'#c0392b', drop:[ { id:'stick', amount:[2, 3] }, { id:'leather', amount:1 } ],
+      draw(g, def, b, c){   // a pole with a ragged war banner, a bone on top
+          g.noStroke(); g.fill(0, 0, 0, 45); g.ellipse(c.x + 2, c.y + 11, 16, 6);
+          g.stroke('#4a3220'); g.strokeWeight(3); g.line(c.x - 6, c.y + 11, c.x - 6, c.y - 18);
+          g.noStroke(); g.fill(def.color);
+          g.beginShape(); g.vertex(c.x - 5, c.y - 17); g.vertex(c.x + 13, c.y - 15); g.vertex(c.x + 9, c.y - 10); g.vertex(c.x + 14, c.y - 4); g.vertex(c.x - 5, c.y - 3); g.endShape(CLOSE);
+          g.fill(def.accent); g.circle(c.x + 4, c.y - 10, 6);
+          g.fill('#e8dcc0'); g.ellipse(c.x - 6, c.y - 20, 9, 4);
+      } },
+    { id:'goblin_campfire', type:'block', kind:'campfire', tags:['#dirt'], tool:'shovel', hardness:0.4, cellBehavior:'blocked', built:false, item:false,
+      emitLight: 170, color:'#8d8a85', drop:[ { id:'coal', amount:[1, 2] }, { id:'stick', amount:1, chance:0.5 } ],
+      draw(g, def, b, c){   // a ring of stones around crossed logs (the flames are drawn live, see worldOverlay)
+          g.noStroke(); g.fill(0, 0, 0, 50); g.ellipse(c.x + 2, c.y + 6, 32, 14);
+          g.fill('#2b2420'); g.ellipse(c.x, c.y + 2, 22, 13);
+          g.stroke('#4a3220'); g.strokeWeight(4); g.line(c.x - 9, c.y + 6, c.x + 8, c.y - 2); g.line(c.x - 8, c.y - 2, c.x + 9, c.y + 6);
+          g.stroke(shade(def.color, -0.4)); g.strokeWeight(1.2); g.fill(def.color);
+          for(let k = 0; k < 8; k++){ const a = k * Math.PI / 4; g.circle(c.x + Math.cos(a) * 14, c.y + 2 + Math.sin(a) * 8, 6); }
+      } },
+    // a fence of stakes: it stops you, creatures and arrows, but not eyes (kind 'fence', not 'wall': see blocksSight).
+    // Monsters hack through it like wood (siege 'wood'); it's the camp's, so it doesn't count as built by you
+    { id:'goblin_palisade', type:'block', kind:'fence', tags:['#wood'], tool:'axe', siege:'wood', hardness:0.9, built:false, item:false,
+      color:'#8a6238', drop:[ { id:'stick', amount:[1, 2] } ],
+      draw(g, def, b, c){   // sharpened stakes lashed together
+          g.noStroke(); g.fill(0, 0, 0, 45); g.ellipse(c.x + 2, c.y + 12, 34, 9);
+          g.stroke(shade(def.color, -0.45)); g.strokeWeight(1.2);
+          for(let k = -2; k <= 2; k++){
+              const x0 = c.x + k * 6.5, top = c.y - 15 + Math.abs(k) * 1.5 - (k & 1 ? 2 : 0);
+              g.fill(k & 1 ? shade(def.color, -0.12) : def.color);
+              g.beginShape(); g.vertex(x0 - 3, c.y + 12); g.vertex(x0 - 3, top + 5); g.vertex(x0, top); g.vertex(x0 + 3, top + 5); g.vertex(x0 + 3, c.y + 12); g.endShape(CLOSE);
+          }
+          g.stroke('#5a4a2a'); g.strokeWeight(2); g.line(c.x - 15, c.y - 1, c.x + 15, c.y - 1);
+      } },
+    // the camp's loot (filled when the world is made, see the structure's `loot`)
+    { id:'goblin_stash', type:'container', tags:['#wood'], icon:'chest', color:'#6b5032', slots: 6 },
+]);
+defineElements([
+    {   // goblins live here (see the 'goblin' creature): only in forests, a few per world, away from your camp
+        id:'goblin_camp', type:'structure', biomes:['forest'], count:[2, 3], radius:4, minDist:14, spacing:14,
+        hostile:true,                          // the difficulty sets how many there are and how fast they come back
+        heart:'goblin_banner',
+        notice:'camp.near', noticeDist:10,     // said once, the first time you come this close
+        abandonedNotice:'camp.abandoned',      // said when its banner is cut down
+        respawn:{ days:7, count:1, dist:24 },  // every camp's banner down for 7 game days: goblins build a new one, out of sight
+        respawnNotice:'camp.returned',
+        parts:[
+            { at:[0, 0], block:'goblin_campfire' },
+            { ring:4, block:'goblin_palisade', gaps:3, gapWidth:2, chance:0.85 },   // three ways in, and a few stakes down
+            { scatter:1, block:'goblin_banner', ring:1 },
+            { scatter:[2, 3], block:'goblin_tent', ring:[2, 3], apart:2 },
+            { scatter:1, block:'goblin_stash', ring:[1, 2], loot:[
+                { choose: ingotsUpToTier(3), amount:[2, 5] }, { id:'leather', amount:[1, 3] },
+                { id:'flint_arrow', amount:[4, 10], chance:0.7 }, { id:'bandage', chance:0.35 },
+            ] },
+        ],
+        creatures:[ { id:'goblin', count:[3, 5], respawn:240, respawnDist:14 } ],
+    },
+]);
+
+
+/* ----- Skills and upgrades ----- */
+
+/*
+    * Skills
+    Active Runner
+      increases movement speed+
+      decrease hunger from moving-
+
+    Steel Stomach
+      decrease poison duration and damage
+      decreases hunger decay
+
+    Hunter
+      can sneak by holding "shift"
+      makes player less detectable and noticeable to other entities
+
+
+
+*/
+
+/* ---------------------------------------------------------------------
+ * Skills + upgrades. Every level up offers 3 random picks (skills and stat upgrades) that
+ * aren't maxed yet. Picking one raises it a level (new ones start at level 1), so the same
+ * pick can come back and get stronger. K shows what you have.
+ *   Skills.defs[id] = { name, kind:'skill'|'upgrade', max, color, desc(level), info }
+ *   `desc(level)` says what the skill does AT that level (the card shows the next one).
+ * --------------------------------------------------------------------- */
+const Skills = {
+    levels: {},
+    defs: {},   // filled by the defineElements([...]) list below
+    level(id){ return this.levels[id] || 0; },
+    maxed(id){ return this.level(id) >= this.defs[id].max; },
+    /** Raise a skill one level. */
+    take(id){
+        const d = this.defs[id];
+        if(!d || this.maxed(id)) return false;
+        this.levels[id] = this.level(id) + 1;
+        if(d.onPick) d.onPick(this.levels[id]);
+        return true;
+    },
+    /** Lower a skill one level (never below 1). `onLose(level)` undoes what onPick did. */
+    lose(id){
+        const d = this.defs[id];
+        if(!d || this.level(id) <= 1) return false;
+        this.levels[id]--;
+        if(d.onLose) d.onLose(this.levels[id]);
+        return true;
+    },
+    /** Up to n random picks that aren't maxed. */
+    roll(n = 3){
+        const pool = Object.keys(this.defs).filter(id => !this.maxed(id));
+        for(let i = pool.length - 1; i > 0; i--){ const j = Math.floor(Math.random() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
+        return pool.slice(0, n);
+    },
+};
+
+// The skills and upgrades offered at every level up (desc(level) says what it does AT that level).
+defineElements([
+    // ----- skills -----
+    { id:'active_runner', type:'skill', max:5, color:'#ffd75e',
+      desc: l => T('skill.active_runner.desc', { a: pct(0.1 * l), b: pct(0.2 * l) }) },
+    { id:'steel_stomach', type:'skill', max:5, color:'#9ad84a',
+      desc: l => T('skill.steel_stomach.desc', { a: pct(0.12 * l), b: pct(0.05 * l) }) },
+    { id:'hunter', type:'skill', max:3, color:'#c98a45',
+      desc: l => T('skill.hunter.desc', { a: pct(1 - sneakSpeed(l)), b: pct(1 - stealthSight(l)) }) },
+    { id:'green_thumb', type:'skill', max:5, color:'#5fc46a',
+      desc: l => T('skill.green_thumb.desc', { a: pct(0.08 * l), b: pct(0.1 * l) }) },
+    { id:'prospector', type:'skill', max:5, color:'#9aa3b8',
+      desc: l => T('skill.prospector.desc', { a: pct(0.08 * l), b: pct(0.08 * l) }) },
+    { id:'skinner', type:'skill', max:3, color:'#b07a45',
+      desc: l => T('skill.skinner.desc', { a: pct(0.15 * l) }) },
+    { id:'thick_skin', type:'skill', max:5, color:'#d9786e',
+      desc: l => T('skill.thick_skin.desc', { a: pct(0.05 * l) }) },
+    { id:'brawler', type:'skill', max:5, color:'#e05555',
+      desc: l => T('skill.brawler.desc', { a: pct(0.08 * l) }) },
+    { id:'regenerator', type:'skill', max:5, color:'#ff9ac0',
+      desc: l => T('skill.regenerator.desc', { a: pct(0.2 * l) }) },
+    { id:'weatherproof', type:'skill', max:3, color:'#7fc8e8',
+      desc: l => T('skill.weatherproof.desc', { a: pct(0.25 * l) }) },
+    { id:'quick_learner', type:'skill', max:3, color:'#d8ff9a',
+      desc: l => T('skill.quick_learner.desc', { a: pct(0.1 * l) }) },
+    // ----- stat upgrades -----
+    { id:'vitality', type:'upgrade', max:10, color:'#e05555',
+      desc: l => T('skill.vitality.desc', { a: 10 * l }), onPick(){ player.maxHealth += 10; player.health += 10; },
+      onLose(){ player.maxHealth -= 10; player.health = Math.min(player.health, player.maxHealth); } },
+    { id:'hydration', type:'upgrade', max:8, color:'#4aa3ff',
+      desc: l => T('skill.hydration.desc', { a: pct(0.06 * l) }) },
+    { id:'big_appetite', type:'upgrade', max:8, color:'#e0a040',
+      desc: l => T('skill.big_appetite.desc', { a: pct(0.06 * l) }) },
+]);
+
+
+/* ----- Creatures ----- */
+
+/**
+ * Creature types.
+ *   hp, speed (cells per second), size (px), mover ('animal' | 'zombie' | 'bird')
+ *   behaviour  'hostile': wanders, chases the player within `sight` cells and
+ *                         hits for `damage` every `cooldown` seconds
+ *              'passive': wanders, runs when hurt (or when the player comes
+ *                         within `skittish` cells)
+ *   biomes / count  where they live and how many (topped up over time)
+ *   dark       only spawns in dark places (caves, or anywhere at night), burns in the sun out on the surface
+ *              (HOSTILE.sunBurn) and keeps to its cave in daylight, except while rain clouds hide the sun
+ *              (a weather with `shade`, see Mobs.sunOut): then it comes out and doesn't burn
+ *   breaks     seconds it takes to break a block by its `siege` class ('wood' walls / doors /
+ *              planks, 'stone' walls, 'glass') when it's chasing you and that's the way through.
+ *              Walls (kind 'wall') take SIEGE.wallMult times that. `natural` = seconds per point
+ *              of hardness for natural terrain (stone, dirt, gravel, clay, ores, dunes, custom
+ *              terrain): stone (hardness 1) takes `natural` seconds, dirt (0.1) a tenth of it.
+ *   drops      [[itemId, min, max = min, chance = 1], ...]
+ *   teamwork   'selfish' (the default): it fights on its own; its AI level (MOB_AI) decides how it looks after itself.
+ *              'group': it fights alongside the others (see GROUP): it calls its group when it spots you, the
+ *              fighters wait for each other and then surround you, archers keep their distance, and a hurt one
+ *              falls back to heal while another enemy (any enemy) keeps you busy.
+ *   roles      the gear it carries (see ARMED): { role:{ count | share, weapon:{ itemId: weight },
+ *              armor:{ ARMOR_SETS id: weight }, pieces (chance per armor slot) } }. A structure's creatures get
+ *              `count` of a role first (a chief), then `share` of them (archers); a role with neither fills the rest.
+ *              Its armor soaks your hits like yours does; a bow makes it an archer. gearDrop = chance per piece
+ *              that you get it when it dies (worn, see ARMED.gearWear).
+ * Hostiles that spot you keep chasing: they remember you for HOSTILE.memory
+ * seconds after they lose sight of you (walls block sight).
+ */
+const CREATURES = {};   // filled by the defineElements list below (type:'creature')
+defineElements([
+    { id:'zombie', type:'creature', hp:30, speed:2, size:15, mover:'zombie', behaviour:'hostile', teamwork:'selfish', sight:4, damage:5, cooldown:1.2, color:'#5d7a4c', dark:true, xp:30,
+      ai:{ dumb:70, smart:25, genius:5 },
+      breaks:{ wood:15, stone:60, glass:10, natural:30 }, drops:[ { id:'rotten_flesh', chance:1, amount:[0, 2] } ] },
+    // rare, daytime only (HOSTILE.orcChance): slower than a zombie, hits much harder but slowly
+    { id:'orc', type:'creature', hp:100, speed:1.25, size:19, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:7, damage:22, cooldown:2.5, color:'#56733a', xp:120,
+      ai:{ smart:20, genius:80 },
+      breaks:{ wood:7, stone:35, glass:5, natural:18 },
+      drops:[ { id:'tin_ingot', chance:0.5, amount:[3, 5] }, { id:'coal', amount:[1, 3] }, { id:'flint', chance:0.5, amount:[1, 2] } ] },
+    // lives in forest camps (the goblin_camp structure: that's the only place goblins come from) and fights as a group,
+    // in armor, with swords and bows (see roles, GROUP, ARMED). `damage` = a punch; a sword adds to it.
+    { id:'goblin', type:'creature', hp:30, speed:2, size:13, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:7, damage:5, cooldown:1.7,
+      color:'#7fa53f', biomes:['forest'], xp:40,
+      ai:{ smart:65, genius:35 },
+      breaks:{ wood:18, glass:6 },   // they hack through wooden walls / doors, never stone or rock
+      roles:{
+          chief:   { count:1,    weapon:{ copper_sword:3, zinc_sword:4, tin_sword:2 }, armor:{ copper:3, zinc:4, tin:2 }, pieces:0.9 },
+          archer:  { share:0.35, weapon:{ bow:6, crossbow:1 }, armor:{ cloth:6, tin:2 }, pieces:0.35 },
+          warrior: {             weapon:{ wooden_sword:4, tin_sword:4, zinc_sword:2, copper_sword:1 }, armor:{ cloth:5, tin:3, zinc:1.5, copper:0.5 }, pieces:0.5 },
+      },
+      gearDrop:0.15,   // a small chance for each piece of its armor / its weapon
+      drops:[ { id:'leather', amount:[1, 2] }, { choose: ingotsUpToTier(3), amount:[1, 4] } ] },
+    // neutral: leaves you alone until you hit it, then fights back (and calms down once it loses track of you)
+    { id:'bear', type:'creature', hp:60, speed:1.8, size:20, mover:'animal', behaviour:'neutral', sight:4, damage:14, cooldown:1.8, color:'#5a3e2b', biomes:['forest'], count:4, xp:60,
+      drops:[ { id:'raw_bear_meat', amount:[2, 4] }, { id:'raw_leather', amount:[1, 2] } ] },
+    { id:'deer', type:'creature', hp:24, speed:2.8, size:15, mover:'animal', behaviour:'passive', skittish:4, color:'#a8743f', biomes:['forest', 'plains'], count:8, xp:5,
+      drops:[ { id:'raw_venison', amount:[2, 3] }, { id:'raw_leather', chance:0.8 } ] },
+    { id:'rabbit', type:'creature', hp:6, speed:3, size:8, mover:'animal', behaviour:'passive', skittish:3, color:'#c9bfb2', biomes:['plains', 'desert', 'forest'], count:8, xp:3,
+      drops:[ { id:'raw_rabbit' }, { id:'raw_leather', chance:0.35 } ] },
+    { id:'cow', type:'creature', hp:30, speed:1.7, size:18, mover:'animal', behaviour:'passive', color:'#f2efe8', biomes:['plains'], count:6, xp:5,
+      drops:[ { id:'raw_beef', amount:[2, 4] }, { id:'raw_leather', amount:[1, 2] } ],
+      actions:{ milk:{ display:'Milk @', require:{ item:'bucket', empty:true }, result:{ item:'milk_bucket', count:1 }, cooldown:60 } } },
+    // neutral like the bear: tusks for when you start a fight
+    { id:'boar', type:'creature', hp:22, speed:2.1, size:14, mover:'animal', behaviour:'neutral', sight:4, damage:6, cooldown:1.4, color:'#6b4a33', biomes:['plains', 'forest'], count:6, xp:8,
+      drops:[ { id:'raw_pork', amount:[2, 3] }, { id:'raw_leather', chance:0.6 } ] },
+    // lays an egg where it stands every 4-8 minutes (a game day is 15), see Mobs.layTick
+    { id:'chicken', type:'creature', hp:6, speed:2.1, size:8, mover:'animal', behaviour:'passive', color:'#f6f3ea', biomes:['plains'], count:7,
+      lays:{ block:'egg', every:[240, 480], radius:3, max:4 },
+      drops:[ { id:'raw_chicken', amount:[1, 2] } ] },
+    { id:'bird', type:'creature', hp:4, speed:3.6, size:7, mover:'bird', behaviour:'passive', skittish:3, color:'#3f5a8a', biomes:['plains', 'forest', 'desert'], count:8,
+      drops:[ { id:'raw_bird_meat' } ] },
+]);
+
+
+
+/* ---------------------------------------------------------------------
+ * 6. Item / game element generation
+ *   The elements made from the tables of section 4: a log, planks, sapling and tree per wood, a block per natural
+ *   material, an ore block, ore heart, raw ore and ingot per metal, metal pickaxes, fishing rods, swords and arrows, raw
+ *   and cooked meat and fish, and the armor sets. Then the recipes every spec wrote are added (Content.flush). The rest
+ *   is elements appearing in the world: drops and loot, world generation from the seed (structures like the goblin
+ *   camps included), and the world growing back (ore hearts, regrowth).
+ * --------------------------------------------------------------------- */
+
+
+/* ----- Element families made from the tables ----- */
+
+/* ----- Wood: a log, planks, a sapling and a tree for every naturalMaterials.logs type (looks: LOG_LOOKS) ----- */
+for(const t of logTypes){
+    const L = logLook(t), log = naturalMaterials.logs[t], hardness = log.hardness ?? 0.6;
+    defineElements([
+        { id:`${t}_log`, type:'item', tier:1, fuel:2, tags:['log', 'fuel', 'wood'], color:L.bark, accent:L.planks, icon:'log' },
+        {   // a building block, and fuel. Four from a log, by hand
+            id:`${t}_planks`, type:'block', kind:'planks', tags:['planks', 'fuel', 'wood', '#wood'], fuel:1,
+            tool:'axe', hardness, siege:'wood', color:L.planks, icon:'block',
+            recipe:{ at:'hand', input:{ [`${t}_log`]:1 }, count:4 },
+        },
+        {   // planted, it grows into the tree
+            id:`${t}_sapling`, type:'block', kind:'sapling', tags:['sapling', '#plant'], tree:t,
+            tool:'axe', hardness:-1, grow:{ into:`${t}_tree`, seconds:90 }, color:L.leaves, icon:'sapling',
+        },
+        {   // the tree: no item of its own, it gives logs (and often a sapling). Zombies shamble through the trees
+            id:`${t}_tree`, type:'terrain', item:false, kind:'tree', tags:['#wood'], tree:t, conifer:!!L.conifer,
+            tool: toolClass(log.tool ?? 'axe'), tier: log.tier ?? 0, hardness, passableFor:['zombie'],
+            color:L.bark, accent:L.leaves,
+            drop:[ { id:`${t}_log`, amount:[3, 5] }, { id:`${t}_sapling`, chance:0.6 } ],
+        },
+    ]);
+}
+
+/* ----- Natural blocks: one per naturalMaterials.nature entry that isn't a floor (its hardness / tier / tool are there) ----- */
+/** What a single natural block adds to the spec made from naturalMaterials.nature. */
+const NATURE_EXTRA = {
+    gravel: { drop:[ { id:'self', linked:true, priority:0 }, { id:'flint', chance:0.5, linked:true, priority:1 } ] },   // flint half the time, otherwise the gravel itself
+    clay:   { recipe:{ at:'hand', input:{ dirt:1, gravel:1, '@water':1 }, count:2 } },   // wet dirt + gravel = clay
+};
+for(const [id, n] of Object.entries(naturalMaterials.nature)){
+    if(n.passable) continue;   // a floor (grass), see groundTypes
+    const tool = toolClass(n.tool), stone = tool === 'pickaxe';
+    defineElement(Object.assign({
+        id, type:'terrain', kind: stone ? 'stone' : 'soil',
+        tags:[stone ? 'stone' : 'soil', '#' + (stone ? 'stone' : id)],   // the item's tag, then the block's type
+        tool, tier: n.tier ?? 0, hardness: n.hardness ?? 1, solid: !WALKABLE_SOIL.includes(id),
+        color: NATURE_COLORS[id] ?? '#888888', icon:'block',
+    }, NATURE_EXTRA[id]));
+}
+
+/* ----- Ores and metals (from materialList) ----- */
+// An ore block and an ore heart for every material found as ore (hardness: materialList[m].hardness, default 1 = stone)
+for(const m of oreMaterials){
+    const tier = materialTier(m);
+    defineElements([
+        {   // in the cave walls: gives the raw ore to smelt (coal and sulfer: the material itself, DIRECT_ORE_DROPS)
+            id:`${m}_ore`, type:'terrain', item:false, kind:'ore', tags:['#ore'], material:m,
+            tool:'pickaxe', tier, hardness: materialList[m].hardness ?? 1, color:'#6c6c6c', accent:MATERIAL_COLORS[m],
+            drop:[ { id: oreDropOf(m), amount:[1, tier <= 2 ? 2 : 1] } ],
+        },
+        {   // ore heart: can't be mined, slowly grows its ore back around it (see tickOreHearts)
+            id:`${m}_ore_heart`, type:'terrain', item:false, kind:'ore_heart', tags:['#ore'], material:m,
+            tool:'pickaxe', tier, hardness:10, emitLight:45, drop:'none', color:'#4e4e56', accent:MATERIAL_COLORS[m],
+        },
+    ]);
+}
+// Raw ores (smelted in the forge, see its recipes) and an ingot for every metal. Coal and sulfer are used as they are
+// (DIRECT_ORE_DROPS: their specs are in section 5).
+for(const m of oreMaterials) if(!DIRECT_ORE_DROPS.includes(m))
+    defineElement({ id:`raw_${m}`, type:'item', material:m, tags:['raw_ore'], color:MATERIAL_COLORS[m], icon:'raw' });
+for(const m of Object.keys(materialList)) if(!DIRECT_ORE_DROPS.includes(m))
+    defineElement({ id:`${m}_ingot`, type:'item', material:m, tags:['ingot'], color:MATERIAL_COLORS[m], icon:'ingot' });
+
+// Metal pickaxes: one per tool metal. Its mining tier is the metal's + 1, so it mines the next ore up (see sPickaxe).
+for(const m of materialsFor('tool')){
+    defineElement({ id:`${m}_pickaxe`, type:'tool', tool:'pickaxe', material:m, color:MATERIAL_COLORS[m], icon:'pickaxe',
+        recipe:{ input:{ [ingotOf(m)]:3, stick:2, ...bind(gearTier(m)) } } });
+}
+// Fishing rods: one per tool metal (the hook). The metal's tier sets the lure and catch chance (see FISHING).
+// One ingot for the hook, sticks for the rod, the tier's binding for the line.
+for(const m of materialsFor('tool')){
+    defineElement({ id:`${m}_fishing_rod`, type:'tool', tool:'fishing_rod', material:m, color:MATERIAL_COLORS[m], accent:'#e8e2d0', icon:'rod',
+        recipe:{ input:{ [ingotOf(m)]:1, stick:3, ...bind(gearTier(m), 2) } } });
+}
+
+// Raw and cooked meat for every MEATS entry. Raw meat can poison you (the default poison: 1.5 damage/s for 12 s).
+// The cooking pot cooks them (its recipes).
+for(const [k, m] of Object.entries(MEATS)){
+    defineElement({ id: rawMeatId(k), type:'food', hunger: m.raw[0], satruation: m.raw[1], poison:{ chance: m.poison }, tags:['meat', 'raw_meat'], color: m.color, icon:'meat', art: m.art ?? 'steak' });
+    if(m.cooked) defineElement({ id: cookedMeatId(k), type:'food', hunger: m.cooked[0], satruation: m.cooked[1], tags:['meat', 'cooked_meat'], color:'#8a5232', icon:'meat', accent: m.color, art: m.art ?? 'steak', cooked:true });
+}
+
+// Raw and cooked fish for every FISH entry (the cooking pot cooks them: its recipes).
+for(const [k, f] of Object.entries(FISH)){
+    defineElement({ id: rawFishId(k), type:'food', hunger: f.raw[0], satruation: f.raw[1], poison:{ chance: f.poison }, tags:['fish', 'raw_fish'], color: f.color, accent: f.accent, icon:'fish', art:`fish_${k}` });
+    defineElement({ id: cookedFishId(k), type:'food', hunger: f.cooked[0], satruation: f.cooked[1], instantHealth: f.heal ?? 0, tags:['fish', 'cooked_fish'], color:'#b07a45', accent: f.color, icon:'fish', art:`fish_${k}`, cooked:true });
+}
+
+// The metals weapons (swords, arrows) and armor sets are made of
+const WEAPON_METALS = materialsFor('weapon');
+const ARMOR_METALS  = materialsFor('armor');
+
+// Metal swords: one per weapon metal (WEAPON_METALS).
+for(const m of WEAPON_METALS){
+    const t = gearTier(m);
+    defineElement({ id:`${m}_sword`, type:'weapon', weapon:'sword', material:m, damage: 4 + 3 * t, speed:4, reach:1, knockback:0, durability: 90 + 45 * t,
+        tags:['sword', 'melee'], color:MATERIAL_COLORS[m], icon:'sword',
+        recipe:{ input:{ [ingotOf(m)]:2, stick:1, ...bind(t) } } });
+}
+
+// Metal arrows: one per weapon metal.
+for(const m of WEAPON_METALS){
+    defineElement({ id:`${m}_arrow`, type:'ammo', ammo:'arrow', damage: 5 + 2 * gearTier(m), tags:['arrow'], color:MATERIAL_COLORS[m], icon:'arrow',
+        recipe:{ input:{ [ingotOf(m)]:1, stick:2, ...bind(gearTier(m), 1) }, count:6 } });
+}
+
+/* ----- Armor sets: a piece per ARMOR_PIECES slot for cloth, silk and every armor metal (see ARMOR_PIECES, section 4) ----- */
+const ARMOR_SETS = {};   // set id -> { pieces: [itemId per ARMOR_PIECES], tier, ... }
+for(const [fab, mult, dur, tier] of [['cloth', 0.5, 60, 1], ['silk', 1, 120, 4]]){
+    ARMOR_SETS[fab] = { tier, pieces: ARMOR_PIECES.map(p => defineElement({
+        id:`${fab}_${p.fabric}`, type:'armor', slot:p.slot, defense: defenseOf(p.share, mult), durability: dur,
+        color: fab === 'silk' ? '#e9e0fb' : '#cdb88e', icon:'armor',
+        recipe:{ at:'loom', input:{ [fab]: p.cost, thread: 1 } },
+    }).id) };
+}
+for(const m of ARMOR_METALS){
+    const t = gearTier(m), mult = 0.6 + 0.35 * t, lining = t <= 3 ? 'cloth' : 'silk';
+    ARMOR_SETS[m] = { tier: t, pieces: ARMOR_PIECES.map(p => defineElement({
+        id:`${m}_${p.key}`, type:'armor', slot:p.slot, material:m, defense: defenseOf(p.share, mult), durability: 100 + 40 * t,
+        color:MATERIAL_COLORS[m], icon:'armor',
+        recipe:{ input:{ [ingotOf(m)]: p.cost, [lining]: Math.ceil(p.cost / 2) } },
+    }).id) };
+}
+
+
+/* ----- Recipes ----- */
+Content.flush();   // every recipe the specs of sections 5 and 6 queued, now that every element exists
+
+// Checks on what the stations make (they only warn, at load)
+{   // two pot recipes with the same kinds of ingredients: only the first could ever be made
+    const seen = new Map();
+    for(const r of Recipe.for('pot')){
+        const k = Object.keys(r.inputs).sort().join('+');
+        if(seen.has(k)) console.warn(`Cooking pot recipes '${seen.get(k)}' and '${r.id}' use the same ingredients: '${r.id}' can never be made.`);
+        else seen.set(k, r.id);
+    }
+}
+for(const r of Recipe.for('pot')) if(r.output.id !== 'biotics' && !Items.create(r.output.id).has('consume')) console.warn(`Cooking pot recipe '${r.id}' doesn't make food: the pot only cooks food.`);
+for(const r of Recipe.for('kitchen')) if(!Items.create(r.output.id).has('consume') && !['flour', 'sugar'].includes(r.output.id)) console.warn(`Kitchen recipe '${r.id}' doesn't make food.`);
+
+
+/* ----- Drops and loot ----- */
+function rollDrops(def, b = null){
+    const out = rollDropList(def.dropsFor && b ? def.dropsFor(b) : def.drops), k = GameRules.num('world.drops');
+    if(k !== 1) for(const d of out){ const v = d[1] * k; d[1] = Math.floor(v) + (Math.random() < v % 1 ? 1 : 0); }   // (gamerule world.drops; a part is a chance at one more)
+    return out;
+}
+/**
+ * Rolls a drop list. A row is [id, min, max = min, chance = 1, insteadId] or an object
+ * { id, chance = 1, amount: [min, max] | n, linked, priority } (see defineElement). `linked` rows ( true, or a group name) can't drop together:
+ * of the ones whose chance hit, only the highest `priority` drops (gravel: itself at priority 0, flint at 50% priority 1).
+ * { choose:[ids], amount, chance } drops `amount` items, each a random one of the ids (they can't be linked).
+ * `rand` = the random numbers to use (world generation passes its seeded one, so a seed always rolls the same).
+ * Chances below 1 follow the difficulty (Difficulty.luck: rare drops are likelier on easy, rarer on hard).
+ */
+function rollDropList(list, rand = Math.random){
+    const out = [], groups = new Map();
+    for(const e of list){
+        if(Array.isArray(e)){
+            const [id, min, max = min, chance = 1, instead = null] = e;
+            if(chance < 1 && rand() >= Difficulty.luck(chance)){ if(instead) out.push([instead, 1]); continue; }
+            out.push([id, randInt(min, max, rand)]);
+            continue;
+        }
+        const [min, max] = Array.isArray(e.amount) ? [e.amount[0], e.amount[1] ?? e.amount[0]] : [e.amount ?? 1, e.amount ?? 1];
+        const hit = (e.chance ?? 1) >= 1 || rand() < Difficulty.luck(e.chance);
+        if(e.choose){   // every unit a random one of the ids: 3 of [tin, zinc, copper] ingots -> 2 tin + 1 copper
+            const ids = [].concat(e.choose).filter(Boolean);
+            if(!hit || !ids.length) continue;
+            const counts = new Map();
+            for(let k = randInt(min, max, rand); k > 0; k--){ const id = ids[Math.floor(rand() * ids.length)]; counts.set(id, (counts.get(id) || 0) + 1); }
+            for(const [id, n] of counts) out.push([id, n]);
+            continue;
+        }
+        if(e.linked){
+            const g = e.linked === true ? '' : String(e.linked);
+            if(!groups.has(g)) groups.set(g, []);
+            groups.get(g).push({ e, hit, min, max });
+        } else if(hit) out.push([e.id, randInt(min, max, rand)]);
+    }
+    for(const rows of groups.values()){
+        const hits = rows.filter(r => r.hit).sort((p, q) => (q.e.priority ?? 0) - (p.e.priority ?? 0));
+        if(hits.length) out.push([hits[0].e.id, randInt(hits[0].min, hits[0].max, rand)]);
+    }
+    return out;
+}
+
+/** A random fish id (raw) for a rod of this tier. */
+function rollFish(tier = 1){
+    const w = Object.entries(FISH).map(([k, f]) => [k, Math.max(0, f.weight + (f.perTier ?? 0) * (tier - 1))]);
+    let roll = Math.random() * w.reduce((a, [, n]) => a + n, 0);
+    for(const [k, n] of w){ roll -= n; if(roll <= 0) return rawFishId(k); }
+    return rawFishId(w[0][0]);
+}
+
+/** A non-fish catch: [itemId, count] from FISHING.junk. */
+function rollFishingJunk(){
+    const list = FISHING.junk.filter(j => j.id.startsWith('#') || Items.has(j.id));
+    let roll = Math.random() * list.reduce((a, j) => a + j.weight, 0), pick = list[list.length - 1];
+    for(const j of list){ roll -= j.weight; if(roll <= 0){ pick = j; break; } }
+    const any = ids => ids[Math.floor(Math.random() * ids.length)];
+    let id = pick.id;
+    if(id === '#log') id = any(logTypes.map(t => `${t}_log`));
+    else if(id === '#seeds') id = any(Crops.ids().map(c => Crops.get(c).seed).filter(s => Items.has(s)));
+    const [min, max] = Array.isArray(pick.amount) ? pick.amount : [pick.amount ?? 1, pick.amount ?? 1];
+    return [id, randInt(min, max)];
+}
+
+
+/* ----- World generation ----- */
+
+/** Highest ore tier allowed at this distance (cells) from spawn. */
+function oreTierAt(dist){ return Math.max(1, Math.min(8, 1 + Math.floor((dist - 4) / 2.4))); }
+/** Weighted ore pick: the newest allowed tier is most common, coal a bit more. */
+function pickOre(dist, r){
+    const maxTier = oreTierAt(dist);
+    const cands = oreMaterials.filter(m => materialTier(m) <= maxTier);
+    const weights = cands.map(m => (1 / (1 + 0.35 * (maxTier - materialTier(m)))) * (m === 'coal' ? 1.6 : 1));
+    let total = weights.reduce((a, b) => a + b, 0), roll = r * total;
+    for(let k = 0; k < cands.length; k++){ roll -= weights[k]; if(roll <= 0) return cands[k]; }
+    return cands[cands.length - 1];
+}
+
+/**
+ * Structures: things built into the world when it's generated (defineElement type:'structure', section 5).
  * generate() places each type `count` times where EVERY cell it covers (`radius`) is dry land of one of
  * its `biomes` with nothing on it but plants / trees / loose soil, at least `minDist` cells from your camp
  * and `spacing` cells from other structures. It clears that ground and builds the `parts`.
@@ -4349,18 +4939,6 @@ const Structures = {
     },
 };
 
-/** Highest ore tier allowed at this distance (cells) from spawn. */
-function oreTierAt(dist){ return Math.max(1, Math.min(8, 1 + Math.floor((dist - 4) / 2.4))); }
-/** Weighted ore pick: the newest allowed tier is most common, coal a bit more. */
-function pickOre(dist, r){
-    const maxTier = oreTierAt(dist);
-    const cands = oreMaterials.filter(m => materialTier(m) <= maxTier);
-    const weights = cands.map(m => (1 / (1 + 0.35 * (maxTier - materialTier(m)))) * (m === 'coal' ? 1.6 : 1));
-    let total = weights.reduce((a, b) => a + b, 0), roll = r * total;
-    for(let k = 0; k < cands.length; k++){ roll -= weights[k]; if(roll <= 0) return cands[k]; }
-    return cands[cands.length - 1];
-}
-
 function generateWorld(seed = WORLD_SEED){
     const T = Theaya, N = MAP_COLS * MAP_ROWS;
     const rng = makeRng(seed);
@@ -4568,197 +5146,131 @@ function generateWorld(seed = WORLD_SEED){
 }
 
 
-/* ---------------------------------------------------------------------
- * 8. Player + survival
- * --------------------------------------------------------------------- */
-const theayaScene = new Scene(SCENE_ID, '#1f4f80', { exe: (dt) => gameTick(dt) }, () => { Pad.frame(); drawTerrain(); });   // (Pad.frame: the controller's cursor moves every frame, before the world and HUD draw)
-generateWorld(LAUNCH.seed);
+/* ----- The world growing back ----- */
 
-const _spawnPos = areaZones.home.toWorld(Theaya.spawn.x, Theaya.spawn.y);
-const player = new Player(_spawnPos.x, _spawnPos.y, 18, 18, 'survival_player', SCENE_ID);
-player.package(Entity.Packages.living(), Entity.Packages.speed(), {
-    interact:{
-        range:50,
-        bind:'default@interact',
-    },
-    inventory: new SurvivalInventory(47, 7, 5),
-    hunger: 100,
-    satruation: 10,
-    thirst: 50,
-    nutritionDamage: 5,      // health per second at weight 1 and full severity
-    /**
-     * Each stat starts hurting below its threshold. Its severity goes from
-     * `minSeverity` (just under the threshold) to 1 (at 0), times its weight,
-     * so thirst (weight 0.6) hurts twice as much as hunger (0.3).
-     * When BOTH are below their thresholds, the sum is multiplied by `stack`.
-     */
-    nutritionRules: {
-        thirst: { threshold: 35, weight: 0.6 },
-        hunger: { threshold: 40, weight: 0.3 },
-        minSeverity: 0.25,
-        stack: 1.5,
-    },
-    /** 0 (fine) .. 1 (stat at 0) for 'thirst' or 'hunger'. */
-    _deficit(stat){
-        const rule = this.nutritionRules[stat], v = this[stat];
-        if(v >= rule.threshold) return 0;
-        const d = (rule.threshold - Math.max(0, v)) / rule.threshold;
-        return this.nutritionRules.minSeverity + (1 - this.nutritionRules.minSeverity) * d;
-    },
-    /** Health lost per second from thirst + hunger right now. */
-    nutritionDamageRate(){
-        const R = this.nutritionRules;
-        const t = this._deficit('thirst'), h = this._deficit('hunger');
-        let rate = this.nutritionDamage * (t * R.thirst.weight + h * R.hunger.weight);
-        if(t > 0 && h > 0) rate *= R.stack;
-        return rate;
-    },
-    /** 1 = no nutrition damage, 0 = the worst it gets (both stats at 0). */
-    nutrition(){
-        const R = this.nutritionRules;
-        const worst = this.nutritionDamage * (R.thirst.weight + R.hunger.weight) * R.stack;
-        return 1 - this.nutritionDamageRate() / worst;
-    },
-    _damageOnNutrition(dt = World.tickLength/1000){
-        const dmg = this.nutritionDamageRate() * dt;
-        this.health -= dmg;
-        return dmg;
-    }
-});
-if(player.rendering) player.rendering.color = '#f3d9a4';
 /**
- * The player model: a small top-down adventurer drawn like the creatures (see drawMob), so it fits the world.
- * It faces where it walks, or what it's working on / fighting, and shows what it wears (armor colors) and holds.
- * A pale ring on the ground and a blue tunic keep it easy to spot on grass, sand and in caves.
- * The 'player' texture (see 3a. Textures) replaces it (or is drawn over it with `over`), in a box twice the player's size.
+ * Ore hearts: every ORE_HEART.days (in game days) each heart turns one cave
+ * wall (stone / calcite) or bare cave floor near it into its ore, unless
+ * ORE_HEART.max of that ore are already around it.
  */
-const PLAYER_LOOK = {
-    skin: '#f3d9a4', hair: '#5a3a22', tunic: '#3f7fb5', belt: '#6b4a2a', boots: '#5a4030', pants: '#4a3e34',
-    scarf: '#d8603a',   // a scarf trailing behind: the player's bright color
-    ring: [255, 246, 214],
-};
-function drawPlayerModel(p, angle, moving){
-    const L = PLAYER_LOOK, s = Math.max(player.transform.scale.x, player.transform.scale.y) * 1.05, t = performance.now() / 1000;
-    const fx = Math.cos(angle), fy = Math.sin(angle), px = -fy, py = fx;   // forward / sideways (+px = its left)
-    const sneak = isSneaking(), at = (f, sd, ox = p.x, oy = p.y) => [ox + fx * s * f + px * s * sd, oy + fy * s * f + py * s * sd];
-    const tint = slot => { const it = player.gear[slot] && player.gear[slot].getSlot(0); return it ? Items.look(it).color : null; };
-    const step = moving ? Math.sin(t * 11) : 0;
-    // working / fighting: the right hand swings toward the target
-    let swing = 0;
-    if(Act.job) swing = Math.max(0, Math.sin(t * 9));
-    else if(Act.combat){ const w = weaponInfo(heldItem()), since = w.cooldown - (Act.attackCd || 0); if(Act.attackCd > 0 && since < 0.25) swing = Math.sin(since / 0.25 * Math.PI); }
-    push();
-    // ground: shadow + a soft ring so the player stands out
-    noStroke(); fill(0, 0, 0, 60); ellipse(p.x + 2, p.y + s * 0.45, s * 1.6, s * 0.6);
-    noFill(); stroke(...L.ring, sneak ? 40 : 90); strokeWeight(1.5); circle(p.x, p.y, s * 1.9);
-    // feet: step in turn while walking (boots show their color)
-    const boots = tint('feet') || L.boots;
-    stroke(shade(boots, -0.35)); strokeWeight(1.2); fill(boots);
-    for(const side of [-1, 1]){ const [x, y] = at(-0.05 + 0.28 * step * side, 0.26 * side); circle(x, y, s * 0.32); }
-    // scarf tails behind, fluttering a little
-    const flutter = Math.sin(t * (moving ? 9 : 3)) * 0.12;
-    noStroke(); fill(L.scarf);
-    { const [ax, ay] = at(-0.18, 0.1), [bx, by] = at(-0.18, -0.12), [cx, cy] = at(-0.78, 0.1 + flutter); triangle(ax, ay, bx, by, cx, cy); }
-    // legs (leggings show) + tunic / chestplate, broad across the shoulders
-    const legs = tint('legs'), body = tint('chest') || L.tunic;
-    if(legs){ stroke(shade(legs, -0.4)); strokeWeight(1.2); fill(legs); const [x, y] = at(-0.12, 0); ellipse(x, y, s * 1.0, s * 1.0); }
-    push(); translate(p.x, p.y); rotate(angle);
-    stroke(shade(body, -0.45)); strokeWeight(1.3); fill(body); ellipse(0, 0, s * (sneak ? 0.7 : 0.8), s * 1.3);
-    stroke(tint('chest') ? shade(body, -0.3) : L.belt); strokeWeight(s * 0.13); line(-s * 0.2, s * 0.5, s * 0.2, -s * 0.5);   // satchel strap across the chest
-    pop();
-    // hands: the left swings with the step, the right holds the item and swings at work
-    const lh = at(0.25 - 0.15 * step, 0.58), rh = at(0.25 + 0.15 * step + 0.35 * swing, -0.58 + 0.18 * swing);
-    drawHeldItem(heldItem(), rh[0], rh[1], s, fx, fy, px, py, angle);
-    stroke(shade(L.skin, -0.35)); strokeWeight(1.1); fill(L.skin);
-    circle(lh[0], lh[1], s * 0.28); circle(rh[0], rh[1], s * 0.28);
-    // head: hair (or a helmet) over the back, eyes to the front
-    const [kx, ky] = at(0.1, 0), helm = tint('head'), hr = s * 0.58;
-    stroke(shade(L.skin, -0.35)); strokeWeight(1.2); fill(L.skin); circle(kx, ky, hr);
-    fill(helm || L.hair); stroke(shade(helm || L.hair, -0.4));
-    arc(kx, ky, hr * 1.06, hr * 1.06, angle + Math.PI * 0.6, angle + Math.PI * 1.4, CHORD);
-    if(helm){ noStroke(); fill(shade(helm, 0.25)); const [hx, hy] = at(0.02, 0); circle(hx, hy, s * 0.14); }   // a shine on the helmet
-    noStroke(); fill('#2a2a2a');
-    for(const side of [-1, 1]){ const [ex, ey] = at(0.3, 0.11 * side); circle(ex, ey, 2); }
-    // hurt flash, like the creatures
-    const since = performance.now() - (GameUI.hurtAt || 0);
-    if(since < 160){ noStroke(); fill(255, 40, 40, 140 * (1 - since / 160)); circle(p.x, p.y, s * 1.5); }
-    pop();
-}
-/** The held item in the player's right hand at (hx, hy), pointing forward. Drawn from the item's icon kind. */
-function drawHeldItem(item, hx, hy, s, fx, fy, px, py, angle){
-    if(!item) return;
-    const look = Items.look(item), col = look.color, dk = shade(col, -0.4), handle = '#7a5532';
-    const tip = (f, sd = 0) => [hx + fx * s * f + px * s * sd, hy + fy * s * f + py * s * sd];
-    switch(look.icon){
-        case 'sword': {
-            const [ex, ey] = tip(0.95);
-            stroke(dk); strokeWeight(3.4); line(hx, hy, ex, ey);
-            stroke(col); strokeWeight(2.2); line(hx, hy, ex, ey);
-            const [a1, b1] = tip(0.08, 0.16), [a2, b2] = tip(0.08, -0.16);
-            stroke('#4a4a4a'); strokeWeight(2.5); line(a1, b1, a2, b2);   // the guard
-            break;
-        }
-        case 'pickaxe': case 'axe': case 'hoe': case 'shovel': {
-            const [ex, ey] = tip(0.75);
-            stroke(handle); strokeWeight(2.6); line(hx, hy, ex, ey);
-            stroke(dk); strokeWeight(1.1); fill(col);
-            if(look.icon === 'pickaxe'){ const [a, b] = tip(0.62, 0.32), [c, d] = tip(0.62, -0.32); noFill(); stroke(col); strokeWeight(2.8); line(a, b, ex, ey); line(ex, ey, c, d); }
-            else if(look.icon === 'axe'){ const [a, b] = tip(0.55, 0), [c, d] = tip(0.62, -0.3), [e, f] = tip(0.82, -0.28); triangle(a, b, c, d, e, f); }
-            else if(look.icon === 'hoe'){ const [a, b] = tip(0.75, -0.25); stroke(col); strokeWeight(2.8); line(ex, ey, a, b); }
-            else { const [a, b] = tip(0.88); ellipse(a, b, s * 0.3, s * 0.3); }
-            break;
-        }
-        case 'bow': case 'crossbow': {
-            const [bx, by] = tip(0.1);
-            noFill(); stroke(shade(col, -0.2)); strokeWeight(2.2);
-            arc(bx, by, s * 1.1, s * 1.1, angle - 1.1, angle + 1.1);
-            stroke(230, 225, 210, 200); strokeWeight(1);
-            line(bx + Math.cos(angle - 1.1) * s * 0.55, by + Math.sin(angle - 1.1) * s * 0.55, bx + Math.cos(angle + 1.1) * s * 0.55, by + Math.sin(angle + 1.1) * s * 0.55);
-            break;
-        }
-        default: {   // anything else: a small lump of its color in the hand
-            const [cx, cy] = tip(0.2);
-            stroke(dk); strokeWeight(1); fill(col); circle(cx, cy, s * 0.32);
-        }
+function tickOreHearts(){
+    const T = Theaya, now = Clock.elapsed, pc = playerCell();
+    for(const i of T.hearts){
+        const b = T.blocks[i], def = b && Blocks.get(b.id);
+        if(!def || def.kind !== 'ore_heart'){ T.hearts.delete(i); continue; }
+        if(b.next == null){ b.next = now + ORE_HEART.days * Clock.day * (0.7 + 0.6 * Math.random()); continue; }
+        if(now < b.next) continue;
+        b.next = now + ORE_HEART.days * Clock.day * (0.7 + 0.6 * Math.random());
+        const ore = `${def.material}_ore`, near = cellsWithin(cellXY(i), ORE_HEART.radius);
+        if(near.filter(c => (blockAt(c.x, c.y) || {}).id === ore).length >= ORE_HEART.max) continue;
+        const spots = near.filter(c => {
+            const j = cellIndex(c.x, c.y), d = blockDefAt(c.x, c.y);
+            if(d) return d.kind === 'stone';                                        // cave wall
+            return T.biome[j] === 'cave' && T.ground[j] === FLOOR && !Mobs.occ.has(j) && !(pc && pc.x === c.x && pc.y === c.y);
+        });
+        if(!spots.length) continue;
+        spots.sort((a, b2) => (blockAt(b2.x, b2.y) ? 1 : 0) - (blockAt(a.x, a.y) ? 1 : 0) + (Math.random() - 0.5) * 0.5);   // walls first
+        const c = spots[0];
+        setBlock(c.x, c.y, ore);
     }
 }
-{
-    const engineRender = player.render;
-    player.render = function(...args){
-        const p = this.effectivePosition, mot = Textures.motion(this, p.x, p.y);
-        // face the job / the creature being fought when standing still, else where it walks; turn smoothly
-        let want = mot.angle;
-        if(!mot.moving){
-            if(Act.job){ const c = Theaya.zone.toWorld(Act.job.x, Act.job.y); want = Math.atan2(c.y - p.y, c.x - p.x); }
-            else if(Act.combat && Act.combat.mob && Act.combat.mob.alive){ const m = Act.combat.mob; want = Math.atan2(m.py - p.y, m.px - p.x); }
+
+/**
+ * Natural regrowth (see REGROW): emptied cells slowly get back the natural
+ * block they had when the world was made (trees as saplings, mined ore as
+ * cave wall: the ore hearts turn that back into ore). Forests spread a
+ * little and desert wind piles up sand and rebuilds dunes. Nothing grows
+ * near the player, near torches or near anything the player built.
+ */
+const Regrowth = {
+    timer: REGROW.every,
+    treeCap: 0,          // forests don't spread past this many trees (the world's start count + 10%)
+    kindOf(id){
+        const d = Blocks.get(id);
+        if(!d) return null;
+        if(id === 'sand_dune') return 'dune';
+        if(d.kind === 'sapling' || d.kind === 'tree') return 'tree';
+        if(d.kind === 'stone' || d.kind === 'ore' || d.kind === 'ore_heart') return 'stone';
+        return d.kind;   // 'fern' | 'plant' | 'soil'
+    },
+    /** What grows back on cell i (it started with Theaya.origin[i]). */
+    regrowId(i){
+        const o = Theaya.origin[i], d = o && Blocks.get(o);
+        if(!d) return null;
+        if(d.kind === 'ore' || d.kind === 'ore_heart') return biomes.cave.wall;
+        if(d.kind === 'tree') return `${d.tree}_sapling`;
+        if(o === 'sand_dune') return 'sand';   // the sand comes back first, then the dune (step)
+        return o;
+    },
+    /** Far enough from the player, torches and everything built? */
+    quiet(i){
+        const c = cellXY(i), pc = playerCell();
+        if(pc && hexDist(c, pc) < REGROW.playerDist) return false;
+        if(Mobs.occ.has(i) || isFoundation(i)) return false;   // nothing grows through a foundation
+        if(Structures.cells.has(i)) return false;               // ...or inside a structure (a camp stays a clearing)
+        for(const j of Theaya.built) if(hexDist(c, cellXY(j)) <= REGROW.builtDist) return false;
+        return true;
+    },
+    tick(dt){
+        if(!GameRules.on('world.regrowth')) return;   // (gamerule world.regrowth off: nothing grows back)
+        this.timer -= dt;
+        if(this.timer > 0) return;
+        this.timer = REGROW.every;
+        this.step();
+    },
+    step(){
+        const T = Theaya, N = MAP_COLS * MAP_ROWS;
+        const warm = i => { const { x, y } = cellXY(i); return temperatureAt(x, y) > 0; };
+        const put = (i, id) => { const { x, y } = cellXY(i); setBlock(x, y, id); };
+        for(let k = 0; k < REGROW.tries; k++){
+            const i = Math.floor(Math.random() * N), b = T.blocks[i];
+            if(b){
+                // loose sand where a dune was piles back up into a dune
+                if(b.id === 'sand' && T.origin[i] === 'sand_dune' && Math.random() < REGROW.chance.dune && this.quiet(i)) put(i, 'sand_dune');
+                continue;
+            }
+            if(T.ground[i] !== FLOOR) continue;
+            const id = this.regrowId(i);
+            if(id){
+                const kind = this.kindOf(id);
+                if(Math.random() >= (REGROW.chance[kind] ?? 0.3)) continue;
+                if(['tree', 'fern', 'plant'].includes(kind) && !warm(i)) continue;
+                if(this.quiet(i)) put(i, id);
+            } else if(T.biome[i] === 'desert' && !T.origin[i] && Math.random() < REGROW.sandDrift * 0.25 && this.quiet(i)){
+                put(i, 'sand');   // wind-blown sand on bare desert floor
+            }
         }
-        const now = performance.now(), dt = Math.min(100, now - (this._faceAt || now));
-        this._faceAt = now;
-        if(this._face === undefined) this._face = want;
-        const TAU = Math.PI * 2, wrap = a => ((a % TAU) + TAU * 1.5) % TAU - Math.PI;   // into -PI..PI
-        this._face = wrap(this._face + wrap(want - this._face) * Math.min(1, 0.016 * dt));
-        const tex = Textures.pick('player', 'main', [mot.moving && 'moving']);
-        if(this.active && (!tex || tex.s.over)) drawPlayerModel(p, this._face, mot.moving);
-        else if(!this.active && (!tex || tex.s.over)) engineRender.apply(this, args);
-        if(tex && this.active){
-            const sc = this.transform.scale, size = Math.max(sc.x, sc.y) * 2;
-            Textures.draw(null, tex, p.x, p.y, size, size, { angle: this._face, animate: true });
+        // forests spread: a tree drops a sapling next to it
+        if(T.trees.size && T.trees.size < this.treeCap){
+            const trees = [...T.trees];
+            for(let k = 0; k < REGROW.tries; k++){
+                if(Math.random() >= REGROW.treeSeed) continue;
+                const t = trees[Math.floor(Math.random() * trees.length)], def = Blocks.get(T.blocks[t].id);
+                const spots = neighborIdx(t).filter(j => !T.blocks[j] && T.ground[j] === FLOOR && T.biome[j] !== 'cave' && warm(j) && this.quiet(j));
+                if(spots.length) put(spots[Math.floor(Math.random() * spots.length)], `${def.tree}_sapling`);
+            }
         }
-    };
-}
-areaZones.home.link(player);
+    },
+};
+
+
+
+/* ---------------------------------------------------------------------
+ * 7. Game logic
+ *   What happens while the game runs: the player (survival, gear, xp and levels, skills, boating, the heart stone
+ *   spawn), actions (walking, mining, tilling, digging, foundations, farming, fishing, using items, inspecting, the
+ *   action wheel), stations and machines, the clock, seasons, temperature and weather, creatures and combat, and
+ *   gameTick, which runs it all every tick.
+ * --------------------------------------------------------------------- */
+
+
+/* ----- The player: survival, gear, levels and skills ----- */
 
 /** Which armor slot an item goes in ('head' | 'chest' | 'legs' | 'feet'), or null. */
-const ARMOR_SLOTS = ['head', 'chest', 'legs', 'feet'];
 function armorSlotOf(item){
     const e = item && typeof item.get === 'function' ? item.get('equippable') : null;
     return e && ARMOR_SLOTS.includes(e.slot) ? e.slot : null;
 }
-/** Worn armor: one 1-slot Box per armor slot (drag / shift-click armor in the backpack). */
-player.gear = {};
-for(const s of ARMOR_SLOTS) player.gear[s] = new Box(1, item => armorSlotOf(item) === s);
-player.poison = null;   // { left (s), dps }
-const ARMOR_SCALE = 25;  // damage taken = damage * 25 / (25 + defense)
 function playerDefense(){
     let d = 0;
     for(const s of ARMOR_SLOTS){ const it = player.gear[s].getSlot(0); if(it && it.getDefense) d += it.getDefense(); }
@@ -4781,16 +5293,6 @@ function damagePlayer(amount, source = '', how = null){
     if(source) GameUI.lastHurt = source;
     return dmg;
 }
-
-// Starting kit: a full canteen and a few berries on the hotbar.
-// (() => {
-//     const inv = player.inventory;
-//     const canteen = Items.create('canteen');
-//     canteen.water.value = canteen.water.capacity;
-//     inv[inv.hotbarSlot(1)] = canteen;
-//     inv[inv.hotbarSlot(2)] = Items.create('berries', 4);
-//     inv._changed({ event:'kit' });
-// })();
 
 /** Add `count` of an item id, in max-size stacks. Returns how many didn't fit. */
 function giveItems(id, count = 1, hotbarFirst = false){
@@ -4836,86 +5338,17 @@ function gainXp(amount, what = '', exact = false){
     }
 }
 
-/* ---------------------------------------------------------------------
- * Skills + upgrades. Every level up offers 3 random picks (skills and stat upgrades) that
- * aren't maxed yet. Picking one raises it a level (new ones start at level 1), so the same
- * pick can come back and get stronger. K shows what you have.
- *   Skills.defs[id] = { name, kind:'skill'|'upgrade', max, color, desc(level), info }
- *   `desc(level)` says what the skill does AT that level (the card shows the next one).
- * --------------------------------------------------------------------- */
+/** 0.25 -> '25%' (the skill texts). */
 const pct = v => `${Math.round(v * 100)}%`;
-const Skills = {
-    levels: {},
-    defs: {},   // filled by the defineElements([...]) list after the helpers below
-    level(id){ return this.levels[id] || 0; },
-    maxed(id){ return this.level(id) >= this.defs[id].max; },
-    /** Raise a skill one level. */
-    take(id){
-        const d = this.defs[id];
-        if(!d || this.maxed(id)) return false;
-        this.levels[id] = this.level(id) + 1;
-        if(d.onPick) d.onPick(this.levels[id]);
-        return true;
-    },
-    /** Lower a skill one level (never below 1). `onLose(level)` undoes what onPick did. */
-    lose(id){
-        const d = this.defs[id];
-        if(!d || this.level(id) <= 1) return false;
-        this.levels[id]--;
-        if(d.onLose) d.onLose(this.levels[id]);
-        return true;
-    },
-    /** Up to n random picks that aren't maxed. */
-    roll(n = 3){
-        const pool = Object.keys(this.defs).filter(id => !this.maxed(id));
-        for(let i = pool.length - 1; i > 0; i--){ const j = Math.floor(Math.random() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
-        return pool.slice(0, n);
-    },
-};
 const skillLevel = id => Skills.level(id);
 // Hunter: sneaking (hold Shift) slows you down and makes creatures notice you later
 const sneakSpeed   = l => [1, 0.55, 0.65, 0.75][l] ?? 0.75;
 const stealthSight = l => [1, 0.7, 0.5, 0.3][l] ?? 0.3;
 
-// The skills and upgrades offered at every level up (desc(level) says what it does AT that level).
-defineElements([
-    // ----- skills -----
-    { id:'active_runner', type:'skill', max:5, color:'#ffd75e',
-      desc: l => T('skill.active_runner.desc', { a: pct(0.1 * l), b: pct(0.2 * l) }) },
-    { id:'steel_stomach', type:'skill', max:5, color:'#9ad84a',
-      desc: l => T('skill.steel_stomach.desc', { a: pct(0.12 * l), b: pct(0.05 * l) }) },
-    { id:'hunter', type:'skill', max:3, color:'#c98a45',
-      desc: l => T('skill.hunter.desc', { a: pct(1 - sneakSpeed(l)), b: pct(1 - stealthSight(l)) }) },
-    { id:'green_thumb', type:'skill', max:5, color:'#5fc46a',
-      desc: l => T('skill.green_thumb.desc', { a: pct(0.08 * l), b: pct(0.1 * l) }) },
-    { id:'prospector', type:'skill', max:5, color:'#9aa3b8',
-      desc: l => T('skill.prospector.desc', { a: pct(0.08 * l), b: pct(0.08 * l) }) },
-    { id:'skinner', type:'skill', max:3, color:'#b07a45',
-      desc: l => T('skill.skinner.desc', { a: pct(0.15 * l) }) },
-    { id:'thick_skin', type:'skill', max:5, color:'#d9786e',
-      desc: l => T('skill.thick_skin.desc', { a: pct(0.05 * l) }) },
-    { id:'brawler', type:'skill', max:5, color:'#e05555',
-      desc: l => T('skill.brawler.desc', { a: pct(0.08 * l) }) },
-    { id:'regenerator', type:'skill', max:5, color:'#ff9ac0',
-      desc: l => T('skill.regenerator.desc', { a: pct(0.2 * l) }) },
-    { id:'weatherproof', type:'skill', max:3, color:'#7fc8e8',
-      desc: l => T('skill.weatherproof.desc', { a: pct(0.25 * l) }) },
-    { id:'quick_learner', type:'skill', max:3, color:'#d8ff9a',
-      desc: l => T('skill.quick_learner.desc', { a: pct(0.1 * l) }) },
-    // ----- stat upgrades -----
-    { id:'vitality', type:'upgrade', max:10, color:'#e05555',
-      desc: l => T('skill.vitality.desc', { a: 10 * l }), onPick(){ player.maxHealth += 10; player.health += 10; },
-      onLose(){ player.maxHealth -= 10; player.health = Math.min(player.health, player.maxHealth); } },
-    { id:'hydration', type:'upgrade', max:8, color:'#4aa3ff',
-      desc: l => T('skill.hydration.desc', { a: pct(0.06 * l) }) },
-    { id:'big_appetite', type:'upgrade', max:8, color:'#e0a040',
-      desc: l => T('skill.big_appetite.desc', { a: pct(0.06 * l) }) },
-]);
 /** Hold the keyboard's sneak key, or toggle it with the controller's (Pad.sneak). */
 function isSneaking(){ return skillLevel('hunter') > 0 && (Keys.down('default@sneak') || Pad.sneak) && !GameUI.inventoryOpen && !GameUI.station; }
 /** Multiplier on how far creatures notice you (1 = normal). */
 const stealthMult = () => isSneaking() ? stealthSight(skillLevel('hunter')) : 1;
-const BASE_WALK_SPEED = 150;   // px / s (the tileMatrix's PathingAI speed)
 function playerSpeed(){
     let s = BASE_WALK_SPEED * (1 + 0.1 * skillLevel('active_runner')) * GameRules.num('player.speed');   // (gamerule player.speed)
     if(isSneaking()) s *= sneakSpeed(skillLevel('hunter'));
@@ -4954,6 +5387,9 @@ function pickChoice(id){
     notify(T(Skills.level(id) === 1 && d.kind === 'skill' ? 'skill.learned' : 'skill.raised', { name: d.name, level: Skills.level(id) }), d.color);
     openChoice();   // another level waiting? offer the next pick
 }
+
+/** Boating state: `aboard` = the player is in a boat (every water cell is walkable), `cell` = the cell index the boat floats in. */
+const Boat = { aboard: false, cell: -1 };
 
 /**
  * Boating. Step onto a placed boat (a 'boat' block on a water cell) to get in: every water cell
@@ -5152,9 +5588,7 @@ function tickHeartStones(dt){
 }
 
 
-/* ---------------------------------------------------------------------
- * 9. Actions
- * --------------------------------------------------------------------- */
+/* ----- Actions ----- */
 const Act = {
     job: null,     // { x, y, id, time, elapsed, tool, verb } while mining
     combat: null,  // { mob, plan, key } while fighting (see tickCombat)
@@ -5245,52 +5679,7 @@ function miningInfo(def, item){
     const prospect = ['stone', 'ore', 'tree', 'ore_heart'].includes(def.kind) ? 1 - 0.08 * skillLevel('prospector') : 1;
     return { ok:true, fits, time: Math.max(0.08, MINE_TIME_SCALE * def.hardness * (1 + 0.15 * def.tier) / speed * prospect) };
 }
-/** A whole number from min to max (both included). A function declaration: world generation uses it before this line runs. */
-function randInt(min, max, rand = Math.random){ return min + Math.floor(rand() * (max - min + 1)); }
-function rollDrops(def, b = null){
-    const out = rollDropList(def.dropsFor && b ? def.dropsFor(b) : def.drops), k = GameRules.num('world.drops');
-    if(k !== 1) for(const d of out){ const v = d[1] * k; d[1] = Math.floor(v) + (Math.random() < v % 1 ? 1 : 0); }   // (gamerule world.drops; a part is a chance at one more)
-    return out;
-}
-/**
- * Rolls a drop list. A row is [id, min, max = min, chance = 1, insteadId] or an object
- * { id, chance = 1, amount: [min, max] | n, linked, priority } (see defineElement). `linked` rows ( true, or a group name) can't drop together:
- * of the ones whose chance hit, only the highest `priority` drops (gravel: itself at priority 0, flint at 50% priority 1).
- * { choose:[ids], amount, chance } drops `amount` items, each a random one of the ids (they can't be linked).
- * `rand` = the random numbers to use (world generation passes its seeded one, so a seed always rolls the same).
- * Chances below 1 follow the difficulty (Difficulty.luck: rare drops are likelier on easy, rarer on hard).
- */
-function rollDropList(list, rand = Math.random){
-    const out = [], groups = new Map();
-    for(const e of list){
-        if(Array.isArray(e)){
-            const [id, min, max = min, chance = 1, instead = null] = e;
-            if(chance < 1 && rand() >= Difficulty.luck(chance)){ if(instead) out.push([instead, 1]); continue; }
-            out.push([id, randInt(min, max, rand)]);
-            continue;
-        }
-        const [min, max] = Array.isArray(e.amount) ? [e.amount[0], e.amount[1] ?? e.amount[0]] : [e.amount ?? 1, e.amount ?? 1];
-        const hit = (e.chance ?? 1) >= 1 || rand() < Difficulty.luck(e.chance);
-        if(e.choose){   // every unit a random one of the ids: 3 of [tin, zinc, copper] ingots -> 2 tin + 1 copper
-            const ids = [].concat(e.choose).filter(Boolean);
-            if(!hit || !ids.length) continue;
-            const counts = new Map();
-            for(let k = randInt(min, max, rand); k > 0; k--){ const id = ids[Math.floor(rand() * ids.length)]; counts.set(id, (counts.get(id) || 0) + 1); }
-            for(const [id, n] of counts) out.push([id, n]);
-            continue;
-        }
-        if(e.linked){
-            const g = e.linked === true ? '' : String(e.linked);
-            if(!groups.has(g)) groups.set(g, []);
-            groups.get(g).push({ e, hit, min, max });
-        } else if(hit) out.push([e.id, randInt(min, max, rand)]);
-    }
-    for(const rows of groups.values()){
-        const hits = rows.filter(r => r.hit).sort((p, q) => (q.e.priority ?? 0) - (p.e.priority ?? 0));
-        if(hits.length) out.push([hits[0].e.id, randInt(hits[0].min, hits[0].max, rand)]);
-    }
-    return out;
-}
+
 /** One use of a tool on `tag` (wears it). Removes it when it breaks. */
 function wearTool(tool, tag){
     if(!tool || typeof tool.mine !== 'function') return;
@@ -5374,14 +5763,6 @@ function finishTill(j){
     gainXp(XP.till, 'farming');
 }
 
-/* Digging bare floor: the floor stays, but each cell only holds FLOOR_STOCK.max of its resource.
- * A dug cell regrows 1 resource every FLOOR_STOCK.regenDays in game days.
- * What you get depends on the biome:
- * cave floor -> stone (pickaxe), desert floor -> sand, everything else -> dirt (shovel or bare hands). */
-const FLOOR_STOCK = {
-    max: 5,          // resource a floor cell holds
-    regenDays: 1,    // in game days for a dug cell to regrow 1 resource
-};
 /** Resource left in a floor cell. It regrows lazily: 1 per FLOOR_STOCK.regenDays since `since`. */
 function floorStockAt(i){
     const s = Theaya.floorDug.get(i);
@@ -5400,11 +5781,6 @@ function takeFloorStock(i){
     if(s) s.left = Math.max(0, left - 1);
     else Theaya.floorDug.set(i, { left: Math.max(0, left - 1), since: Clock.elapsed });
 }
-const FLOOR_DIGS = {
-    cave:   { item:'stone', tool:'pickaxe', tag:'stone', byHand:false, scale:1,   what:'stone' },
-    desert: { item:'sand',  tool:'shovel',  tag:'sand',  byHand:true,  scale:0.6, what:'sand' },
-    other:  { item:'dirt',  tool:'shovel',  tag:'dirt',  byHand:true,  scale:0.6, what:'dirt' },
-};
 const hasToolClass = (item, cls) => !!(item && item.get && item.get('mining') && item.get('mining').classes.includes(cls) && !item.isBroken);
 const isShovel = item => hasToolClass(item, 'shovel');
 /** The dig rule for a cell's floor (or null when it isn't diggable floor). */
@@ -5464,19 +5840,6 @@ function finishDigGrass(j){
  * A pickaxe breaks it up again (some of the materials come back; the floor is left dug out).
  * Theaya.foundations: cell index -> kind id.
  */
-const FOUNDATION = {
-    dirt: 2,                         // dirt either kind uses
-    mineral: 2,                      // plus this many of the kind's mineral
-    kinds: {
-        marble: { mineral: 'calcite' },
-        stone:  { mineral: 'stone' },
-    },
-    work: 2.5,                       // dig-time units (like a block's hardness) it takes to lay / break one
-    breakMult: 1.25,                 // walls / doors on a foundation: monsters take this much longer to break them
-    repairMult: 1.25,                // ...and a heart stone repairs them this much faster
-    refund: { dirt: 1, mineral: 1 }, // what breaking one up gives back (mineral = the kind's own)
-    last: 'stone',                   // the kind a plain shovel click lays (the last one picked on the wheel)
-};
 const isFoundation = i => Theaya.foundations.has(i);
 const foundationKind = i => Theaya.foundations.get(i) || null;
 const foundationMineral = kind => (FOUNDATION.kinds[kind] || FOUNDATION.kinds.stone).mineral;
@@ -6097,18 +6460,7 @@ function castLabel(rod, x = null, y = null){
     if(!f) return '';
     return T('fish.castLabel', { lure: fishPct(f.lure), success: fishPct(x == null ? f.success : fishSuccess(f, x, y)) });
 }
-/** A non-fish catch: [itemId, count] from FISHING.junk. */
-function rollFishingJunk(){
-    const list = FISHING.junk.filter(j => j.id.startsWith('#') || Items.has(j.id));
-    let roll = Math.random() * list.reduce((a, j) => a + j.weight, 0), pick = list[list.length - 1];
-    for(const j of list){ roll -= j.weight; if(roll <= 0){ pick = j; break; } }
-    const any = ids => ids[Math.floor(Math.random() * ids.length)];
-    let id = pick.id;
-    if(id === '#log') id = any(logTypes.map(t => `${t}_log`));
-    else if(id === '#seeds') id = any(Crops.ids().map(c => Crops.get(c).seed).filter(s => Items.has(s)));
-    const [min, max] = Array.isArray(pick.amount) ? pick.amount : [pick.amount ?? 1, pick.amount ?? 1];
-    return [id, randInt(min, max)];
-}
+
 /** Cast the held rod at (x, y). Walks next to it first when it's out of reach. */
 function castLine(x, y){
     const rod = heldItem(), f = rodStats(rod);
@@ -6183,31 +6535,6 @@ function tickFishing(dt){
     }
     if(L.wait > 0){ L.wait -= dt; return; }
     if(Math.random() < rodStats(L.rod).lure * dt){ L.bite = FISHING.biteTime; L.biteAt = performance.now(); TheayaAudio.emit('bite', 'player', { x: L.x, y: L.y }); }
-}
-/** World space: the line from the player's rod tip to the bobbing float. */
-function drawFishingLine(){
-    const L = Fishing.line;
-    if(!L) return;
-    const pp = player.transform.position, at = Theaya.zone.toWorld(L.x, L.y), t = performance.now() / 1000;
-    const a = Math.atan2(at.y - pp.y, at.x - pp.x);
-    const tipX = pp.x + Math.cos(a) * 16, tipY = pp.y + Math.sin(a) * 16 - 18;   // the rod points toward the water, raised
-    const biting = L.bite > 0;
-    const bx = at.x + (biting ? Math.sin(t * 40) * 1.5 : 0), by = at.y + (biting ? 3 : Math.sin(t * 2.4) * 1.5);
-    // the rod
-    stroke('#7a5532'); strokeWeight(2.5); line(pp.x + Math.cos(a) * 4, pp.y + Math.sin(a) * 4 - 4, tipX, tipY);
-    // the line, sagging a little (taut while something bites)
-    const sag = biting ? 0 : 14;
-    noFill(); stroke(235, 235, 225, 210); strokeWeight(1);
-    bezier(tipX, tipY, tipX + (bx - tipX) * 0.35, tipY + sag, tipX + (bx - tipX) * 0.7, by + sag * 0.6, bx, by);
-    // ripples around the float
-    const ring = (t * 0.8) % 1;
-    stroke(220, 240, 255, 150 * (1 - ring)); ellipse(at.x, at.y + 4, 10 + 22 * ring, (10 + 22 * ring) * 0.45);
-    if(biting){ const k = ((performance.now() - (L.biteAt || 0)) / 250) % 1; stroke(255, 255, 255, 220 * (1 - k)); ellipse(at.x, at.y + 4, 8 + 30 * k, (8 + 30 * k) * 0.45); }
-    // the float: red over white (only the red top shows while it's pulled under)
-    noStroke();
-    if(!biting){ fill('#f4f1e8'); circle(bx, by + 2, 7); }
-    fill('#e0483a'); circle(bx, by - 1, biting ? 5 : 7);
-    if(biting){ fill(255, 230, 120); textSize(16); textStyle(BOLD); textAlign(CENTER, BOTTOM); text('!', at.x, at.y - 10); textStyle(NORMAL); }
 }
 
 function useLabel(item){
@@ -6572,12 +6899,11 @@ function buildActions(x, y){
 }
 
 
-/* ---------------------------------------------------------------------
- * 10. Stations + containers
+/* ----- Stations and containers -----
  *   workbench: crafting menu.  forge: input (4) / fuel (1) / output (2)
  *   slots, smelts one recipe at a time.  chest: CHEST_SLOTS slots.
  *   Forges and chests open the backpack next to them for moving items.
- * --------------------------------------------------------------------- */
+ */
 function openStation(x, y){
     const def = blockDefAt(x, y);
     if(!def || !def.station) return;
@@ -6807,130 +7133,14 @@ function tickWorld(){
     tickOreHearts();
 }
 
-/** Cells within r (hex distance) of cell c, c excluded. */
-function cellsWithin(c, r){
-    const out = [];
-    for(let y = c.y - r; y <= c.y + r; y++) for(let x = c.x - r - 1; x <= c.x + r + 1; x++){
-        if(!Theaya.zone.inBounds(x, y) || (x === c.x && y === c.y)) continue;
-        if(hexDist(c, { x, y }) <= r) out.push({ x, y });
-    }
-    return out;
-}
-/**
- * Ore hearts: every ORE_HEART.days (in game days) each heart turns one cave
- * wall (stone / calcite) or bare cave floor near it into its ore, unless
- * ORE_HEART.max of that ore are already around it.
- */
-function tickOreHearts(){
-    const T = Theaya, now = Clock.elapsed, pc = playerCell();
-    for(const i of T.hearts){
-        const b = T.blocks[i], def = b && Blocks.get(b.id);
-        if(!def || def.kind !== 'ore_heart'){ T.hearts.delete(i); continue; }
-        if(b.next == null){ b.next = now + ORE_HEART.days * Clock.day * (0.7 + 0.6 * Math.random()); continue; }
-        if(now < b.next) continue;
-        b.next = now + ORE_HEART.days * Clock.day * (0.7 + 0.6 * Math.random());
-        const ore = `${def.material}_ore`, near = cellsWithin(cellXY(i), ORE_HEART.radius);
-        if(near.filter(c => (blockAt(c.x, c.y) || {}).id === ore).length >= ORE_HEART.max) continue;
-        const spots = near.filter(c => {
-            const j = cellIndex(c.x, c.y), d = blockDefAt(c.x, c.y);
-            if(d) return d.kind === 'stone';                                        // cave wall
-            return T.biome[j] === 'cave' && T.ground[j] === FLOOR && !Mobs.occ.has(j) && !(pc && pc.x === c.x && pc.y === c.y);
-        });
-        if(!spots.length) continue;
-        spots.sort((a, b2) => (blockAt(b2.x, b2.y) ? 1 : 0) - (blockAt(a.x, a.y) ? 1 : 0) + (Math.random() - 0.5) * 0.5);   // walls first
-        const c = spots[0];
-        setBlock(c.x, c.y, ore);
-    }
-}
 
-/**
- * Natural regrowth (see REGROW): emptied cells slowly get back the natural
- * block they had when the world was made (trees as saplings, mined ore as
- * cave wall: the ore hearts turn that back into ore). Forests spread a
- * little and desert wind piles up sand and rebuilds dunes. Nothing grows
- * near the player, near torches or near anything the player built.
- */
-const Regrowth = {
-    timer: REGROW.every,
-    treeCap: 0,          // forests don't spread past this many trees (the world's start count + 10%)
-    kindOf(id){
-        const d = Blocks.get(id);
-        if(!d) return null;
-        if(id === 'sand_dune') return 'dune';
-        if(d.kind === 'sapling' || d.kind === 'tree') return 'tree';
-        if(d.kind === 'stone' || d.kind === 'ore' || d.kind === 'ore_heart') return 'stone';
-        return d.kind;   // 'fern' | 'plant' | 'soil'
-    },
-    /** What grows back on cell i (it started with Theaya.origin[i]). */
-    regrowId(i){
-        const o = Theaya.origin[i], d = o && Blocks.get(o);
-        if(!d) return null;
-        if(d.kind === 'ore' || d.kind === 'ore_heart') return biomes.cave.wall;
-        if(d.kind === 'tree') return `${d.tree}_sapling`;
-        if(o === 'sand_dune') return 'sand';   // the sand comes back first, then the dune (step)
-        return o;
-    },
-    /** Far enough from the player, torches and everything built? */
-    quiet(i){
-        const c = cellXY(i), pc = playerCell();
-        if(pc && hexDist(c, pc) < REGROW.playerDist) return false;
-        if(Mobs.occ.has(i) || isFoundation(i)) return false;   // nothing grows through a foundation
-        if(Structures.cells.has(i)) return false;               // ...or inside a structure (a camp stays a clearing)
-        for(const j of Theaya.built) if(hexDist(c, cellXY(j)) <= REGROW.builtDist) return false;
-        return true;
-    },
-    tick(dt){
-        if(!GameRules.on('world.regrowth')) return;   // (gamerule world.regrowth off: nothing grows back)
-        this.timer -= dt;
-        if(this.timer > 0) return;
-        this.timer = REGROW.every;
-        this.step();
-    },
-    step(){
-        const T = Theaya, N = MAP_COLS * MAP_ROWS;
-        const warm = i => { const { x, y } = cellXY(i); return temperatureAt(x, y) > 0; };
-        const put = (i, id) => { const { x, y } = cellXY(i); setBlock(x, y, id); };
-        for(let k = 0; k < REGROW.tries; k++){
-            const i = Math.floor(Math.random() * N), b = T.blocks[i];
-            if(b){
-                // loose sand where a dune was piles back up into a dune
-                if(b.id === 'sand' && T.origin[i] === 'sand_dune' && Math.random() < REGROW.chance.dune && this.quiet(i)) put(i, 'sand_dune');
-                continue;
-            }
-            if(T.ground[i] !== FLOOR) continue;
-            const id = this.regrowId(i);
-            if(id){
-                const kind = this.kindOf(id);
-                if(Math.random() >= (REGROW.chance[kind] ?? 0.3)) continue;
-                if(['tree', 'fern', 'plant'].includes(kind) && !warm(i)) continue;
-                if(this.quiet(i)) put(i, id);
-            } else if(T.biome[i] === 'desert' && !T.origin[i] && Math.random() < REGROW.sandDrift * 0.25 && this.quiet(i)){
-                put(i, 'sand');   // wind-blown sand on bare desert floor
-            }
-        }
-        // forests spread: a tree drops a sapling next to it
-        if(T.trees.size && T.trees.size < this.treeCap){
-            const trees = [...T.trees];
-            for(let k = 0; k < REGROW.tries; k++){
-                if(Math.random() >= REGROW.treeSeed) continue;
-                const t = trees[Math.floor(Math.random() * trees.length)], def = Blocks.get(T.blocks[t].id);
-                const spots = neighborIdx(t).filter(j => !T.blocks[j] && T.ground[j] === FLOOR && T.biome[j] !== 'cave' && warm(j) && this.quiet(j));
-                if(spots.length) put(spots[Math.floor(Math.random() * spots.length)], `${def.tree}_sapling`);
-            }
-        }
-    },
-};
-Regrowth.treeCap = Math.round(Theaya.trees.size * 1.1);
-
-
-/* ---------------------------------------------------------------------
- * 10b. Time, seasons, temperature and weather
+/* ----- Time, seasons, temperature and weather -----
  *   Clock reads _worldTimeCycle (day length, sun / moon time, months,
  *   seasons, start). Day 0 of a year is the new year day, then the months.
  *   A day starts at sunrise (06:00); the sun is up for `sunTime` seconds.
  *   Weather reads each season's `weather` list (rolled once a day) and the
  *   effect values in _weatherControl.
- * --------------------------------------------------------------------- */
+ */
 const Clock = {
     cfg: _worldTimeCycle,
     elapsed: 0,    // game seconds since year 1 day 0 sunrise
@@ -7002,7 +7212,6 @@ const Clock = {
         this.elapsed = day * this.day + (((hour - 6) % 24 + 24) % 24) / 24 * this.day;
     },
 };
-(() => { const s = _worldTimeCycle.start || {}; Clock.set(s.hour ?? 7, { month: s.month ?? 0, day: s.day ?? 1, year: s.year ?? 1 }); Clock.startDay = Clock.dayIndex; })();
 
 /**
  * Biome heat map: each cell's base temperature is a blend of the biome temperatures around it,
@@ -7040,8 +7249,6 @@ function temperatureAt(x, y){
     const daily = (1 - cave) * (t < sun ? 3 * Math.sin(Math.PI * t / sun) : -4 * Math.sin(Math.PI * (t - sun) / (Clock.day - sun)));
     return base + seasonal + daily + Weather.param('temprature', 0);   // weather reaches every biome, caves included
 }
-/** °C the player loses standing on snow / next to it (not used for the cell's own temperature, so snow doesn't keep itself frozen). */
-const SNOW_CHILL = { on: 6, near: 3 };
 function snowChillAt(x, y){
     const i = cellIndex(x, y);
     if(Theaya.snow.has(i)) return SNOW_CHILL.on;
@@ -7226,50 +7433,14 @@ function setWeather(type, days = 0.2){
 function setTime(hour, date = null){ Clock.set(hour, date); Weather.lastDay = Clock.dayIndex; }
 
 
-/* ---------------------------------------------------------------------
- * 10c. Creatures (animals + zombies) and combat
+/* ----- Creatures and combat -----
  *   Creatures live on the hex grid, one per cell, and walk cell to cell.
  *   Who can walk where is the block's `passableFor` (movers 'animal',
  *   'zombie'; birds fly over everything). Combat: see startAttack().
- * --------------------------------------------------------------------- */
-
-/**
- * Creature types.
- *   hp, speed (cells per second), size (px), mover ('animal' | 'zombie' | 'bird')
- *   behaviour  'hostile': wanders, chases the player within `sight` cells and
- *                         hits for `damage` every `cooldown` seconds
- *              'passive': wanders, runs when hurt (or when the player comes
- *                         within `skittish` cells)
- *   biomes / count  where they live and how many (topped up over time)
- *   dark       only spawns in dark places (caves, or anywhere at night), burns in the sun out on the surface
- *              (HOSTILE.sunBurn) and keeps to its cave in daylight, except while rain clouds hide the sun
- *              (a weather with `shade`, see Mobs.sunOut): then it comes out and doesn't burn
- *   breaks     seconds it takes to break a block by its `siege` class ('wood' walls / doors /
- *              planks, 'stone' walls, 'glass') when it's chasing you and that's the way through.
- *              Walls (kind 'wall') take SIEGE.wallMult times that. `natural` = seconds per point
- *              of hardness for natural terrain (stone, dirt, gravel, clay, ores, dunes, custom
- *              terrain): stone (hardness 1) takes `natural` seconds, dirt (0.1) a tenth of it.
- *   drops      [[itemId, min, max = min, chance = 1], ...]
- *   teamwork   'selfish' (the default): it fights on its own; its AI level (MOB_AI) decides how it looks after itself.
- *              'group': it fights alongside the others (see GROUP): it calls its group when it spots you, the
- *              fighters wait for each other and then surround you, archers keep their distance, and a hurt one
- *              falls back to heal while another enemy (any enemy) keeps you busy.
- *   roles      the gear it carries (see ARMED): { role:{ count | share, weapon:{ itemId: weight },
- *              armor:{ ARMOR_SETS id: weight }, pieces (chance per armor slot) } }. A structure's creatures get
- *              `count` of a role first (a chief), then `share` of them (archers); a role with neither fills the rest.
- *              Its armor soaks your hits like yours does; a bow makes it an archer. gearDrop = chance per piece
- *              that you get it when it dies (worn, see ARMED.gearWear).
- * Hostiles that spot you keep chasing: they remember you for HOSTILE.memory
- * seconds after they lose sight of you (walls block sight).
+ *   The creature types are CREATURES (section 5); how they fight is tuned in section 4 (SIEGE, HOSTILE, MOB_AI,
+ *   GENIUS, GROUP, ARMED).
  */
-const CREATURES = {};   // filled by the defineElements list below (type:'creature')
-const SIEGE = {
-    wallMult: 4,                                    // walls take this many times a creature's `breaks` time
-    naturalKinds: ['stone', 'soil', 'ore', 'tree'], // block kinds that count as natural terrain (plus type:'terrain' blocks)
-    minSeconds: 1,                                  // the softest natural block still takes this long
-};
-/** Natural terrain a creature can dig through (not ore hearts or anything unbreakable). */
-const isNaturalBlock = def => !!def && !def.built && !def.station && def.hardness < 10 && (def.natural || SIEGE.naturalKinds.includes(def.kind));
+
 /**
  * Seconds creature type `c` (a CREATURES entry) needs to break a fresh block `def`, or null when it can't.
  * Siege blocks use its `breaks[siege]` (walls x SIEGE.wallMult); natural terrain uses `breaks.natural` x hardness.
@@ -7280,191 +7451,6 @@ function siegeSeconds(c, def){
     if(def.siege) return br[def.siege] == null ? null : br[def.siege] * (def.kind === 'wall' ? SIEGE.wallMult : 1);
     if(br.natural != null && isNaturalBlock(def)) return Math.max(SIEGE.minSeconds, br.natural * def.hardness);
     return null;
-}
-defineElements([
-    { id:'zombie', type:'creature', hp:30, speed:2, size:15, mover:'zombie', behaviour:'hostile', teamwork:'selfish', sight:4, damage:5, cooldown:1.2, color:'#5d7a4c', dark:true, xp:30,
-      ai:{ dumb:70, smart:25, genius:5 },
-      breaks:{ wood:15, stone:60, glass:10, natural:30 }, drops:[ { id:'rotten_flesh', chance:1, amount:[0, 2] } ] },
-    // rare, daytime only (HOSTILE.orcChance): slower than a zombie, hits much harder but slowly
-    { id:'orc', type:'creature', hp:100, speed:1.25, size:19, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:7, damage:22, cooldown:2.5, color:'#56733a', xp:120,
-      ai:{ smart:20, genius:80 },
-      breaks:{ wood:7, stone:35, glass:5, natural:18 },
-      drops:[ { id:'tin_ingot', chance:0.5, amount:[3, 5] }, { id:'coal', amount:[1, 3] }, { id:'flint', chance:0.5, amount:[1, 2] } ] },
-    // lives in forest camps (the goblin_camp structure: that's the only place goblins come from) and fights as a group,
-    // in armor, with swords and bows (see roles, GROUP, ARMED). `damage` = a punch; a sword adds to it.
-    { id:'goblin', type:'creature', hp:30, speed:2, size:13, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:7, damage:5, cooldown:1.7,
-      color:'#7fa53f', biomes:['forest'], xp:40,
-      ai:{ smart:65, genius:35 },
-      breaks:{ wood:18, glass:6 },   // they hack through wooden walls / doors, never stone or rock
-      roles:{
-          chief:   { count:1,    weapon:{ copper_sword:3, zinc_sword:4, tin_sword:2 }, armor:{ copper:3, zinc:4, tin:2 }, pieces:0.9 },
-          archer:  { share:0.35, weapon:{ bow:6, crossbow:1 }, armor:{ cloth:6, tin:2 }, pieces:0.35 },
-          warrior: {             weapon:{ wooden_sword:4, tin_sword:4, zinc_sword:2, copper_sword:1 }, armor:{ cloth:5, tin:3, zinc:1.5, copper:0.5 }, pieces:0.5 },
-      },
-      gearDrop:0.15,   // a small chance for each piece of its armor / its weapon
-      drops:[ { id:'leather', amount:[1, 2] }, { choose: ingotsUpToTier(3), amount:[1, 4] } ] },
-    // neutral: leaves you alone until you hit it, then fights back (and calms down once it loses track of you)
-    { id:'bear', type:'creature', hp:60, speed:1.8, size:20, mover:'animal', behaviour:'neutral', sight:4, damage:14, cooldown:1.8, color:'#5a3e2b', biomes:['forest'], count:4, xp:60,
-      drops:[ { id:'raw_bear_meat', amount:[2, 4] }, { id:'raw_leather', amount:[1, 2] } ] },
-    { id:'deer', type:'creature', hp:24, speed:2.8, size:15, mover:'animal', behaviour:'passive', skittish:4, color:'#a8743f', biomes:['forest', 'plains'], count:8, xp:5,
-      drops:[ { id:'raw_venison', amount:[2, 3] }, { id:'raw_leather', chance:0.8 } ] },
-    { id:'rabbit', type:'creature', hp:6, speed:3, size:8, mover:'animal', behaviour:'passive', skittish:3, color:'#c9bfb2', biomes:['plains', 'desert', 'forest'], count:8, xp:3,
-      drops:[ { id:'raw_rabbit' }, { id:'raw_leather', chance:0.35 } ] },
-    { id:'cow', type:'creature', hp:30, speed:1.7, size:18, mover:'animal', behaviour:'passive', color:'#f2efe8', biomes:['plains'], count:6, xp:5,
-      drops:[ { id:'raw_beef', amount:[2, 4] }, { id:'raw_leather', amount:[1, 2] } ],
-      actions:{ milk:{ display:'Milk @', require:{ item:'bucket', empty:true }, result:{ item:'milk_bucket', count:1 }, cooldown:60 } } },
-    // neutral like the bear: tusks for when you start a fight
-    { id:'boar', type:'creature', hp:22, speed:2.1, size:14, mover:'animal', behaviour:'neutral', sight:4, damage:6, cooldown:1.4, color:'#6b4a33', biomes:['plains', 'forest'], count:6, xp:8,
-      drops:[ { id:'raw_pork', amount:[2, 3] }, { id:'raw_leather', chance:0.6 } ] },
-    // lays an egg where it stands every 4-8 minutes (a game day is 15), see Mobs.layTick
-    { id:'chicken', type:'creature', hp:6, speed:2.1, size:8, mover:'animal', behaviour:'passive', color:'#f6f3ea', biomes:['plains'], count:7,
-      lays:{ block:'egg', every:[240, 480], radius:3, max:4 },
-      drops:[ { id:'raw_chicken', amount:[1, 2] } ] },
-    { id:'bird', type:'creature', hp:4, speed:3.6, size:7, mover:'bird', behaviour:'passive', skittish:3, color:'#3f5a8a', biomes:['plains', 'forest', 'desert'], count:8,
-      drops:[ { id:'raw_bird_meat' } ] },
-]);
-/**
- * Hostile spawning: caps, seconds between spawn tries, min / max cells from the player, light
- * level that counts as dark, sun damage. `memory` = seconds a hostile keeps chasing after it
- * loses sight of you, `giveUp` = it stops when you're further than this many cells.
- * Orcs: `orcChance` per spawn try in daylight (every spawnEvery s), at most `maxOrcs` at once.
- * Nothing hostile spawns near a torch (TORCH.safe cells) or a lit forge (3 cells).
- */
-const HOSTILE = { maxNight: 10, maxCave: 5, spawnEvery: 4, minDist: 8, maxDist: 16, darkLight: 0.35, sunBurn: 4,
-                  memory: 30, giveUp: 6, orcChance: 0.006, maxOrcs: 5,
-                  regenDelay: 10,    // every enemy (hostile / neutral) heals after this many seconds without taking damage (hits or sunburn)...
-                  regenRate: 0.05 }; // ...this share of their max hp per second (sunburn stops it too)
-/**
- * Enemy AI levels (a creature's `ai`, rolled at spawn and kept in m.ai):
- *   dumb    chases while it remembers you, gives up when you're too far, a dark creature
- *           follows you into daylight and only heads home once it loses you.
- *   smart   puts its own life first: it tracks the damage per second it's taking (hits and
- *           sunburn) and backs off (a dark one hides in its cave) when that rate would kill it within
- *           a few seconds or two more of your hits would, sprinting away faster than you walk
- *           (escapeSpeed), until the damage has stopped and it has healed. In daylight a dark one
- *           only comes out of its cave after you when you're within `sunChase` cells, and gives up
- *           and runs back in as soon as you back away or get further than that. It also only stays
- *           out while it has the health to reach you, fight and walk back to a cave, heads for a cave
- *           before the sun comes out (dawn, or the end of the rain hiding it) and won't step out of
- *           one when the sun is close. It re-plans its path far more often (stuck / walls) and can
- *           hit you mid-step.
- *   genius  decides like a player would (see GENIUS): it sizes up every fight (your weapon, armor and
- *           health against its own, the enemies already on you), waits for an opening when you're the
- *           stronger one, heads you off instead of following you, never pulls out of a kill, gets out
- *           of a fight it's losing while it still can (behind another enemy, to its cave, or away), and
- *           only comes back once it has healed to FULL health. It minds the sun like a smart one.
- */
-const MOB_AI = {
-    levels: ['dumb', 'smart', 'genius'],
-    dpsWindow: 3,        // smart+: seconds of damage the damage-per-second estimate averages over
-    fleeWithin: 4,       // smart: backs off when its damage per second would kill it within this many seconds,
-    fleeHits: 2,         // ...or when this many hits like your last one would kill it (it backs off with a hit to spare;
-                         //    group creatures fall back at this too, see GROUP.retreatAt)...
-    hurtWary: 7,         // smart: while it's hurt and backing off it keeps at least this many cells from you (more than its sight:
-                         //    it doesn't wait for you to walk up to it)
-    escapeSpeed: 1.3,    // smart+: while getting away from you it sprints at least this share of your walking speed,
-                         //    so a creature that runs isn't simply caught and cut down (cornered, it still fights)
-    calmWithin: 2.5,     // ...and comes back once the rate has dropped so dying would take this many times longer...
-    recoverAt: 0.7,      // ...and it has healed back to this share of its hp (a genius: all of it, see GENIUS)
-    sunChase: 3,         // dark smart+: in daylight it only leaves its cave after you when you're this many cells away or closer
-    sunGiveUpFor: 5,     // ...and after giving up it won't come out again for this many seconds
-    awaySpeed: 0.3,      // ...you "run away" when you move away from it faster than this share of its speed
-    allyRange: 8,        // genius: cells it looks for friends in
-    sunReserve: 0.25,    // dark smart+: hp share it keeps in hand when working out how long it can stay in the sun
-    fightTime: 2,        // ...cooldowns' worth of time it plans to spend hitting you
-    dawnMargin: 20,      // ...extra seconds it gives itself to get home before sunrise
-    stayIn: 45,          // ...doesn't leave a cave (unless chasing) when sunrise is closer than this many seconds
-    maxLead: 2.5,        // genius: seconds ahead of you it aims at most
-    restep: 0.25,        // smart+: seconds before it looks for a way again when it's stuck (dumb: 1)
-    recheckWall: 0.5,    // smart+: seconds between "is there a better way than this wall" checks (dumb: 2)
-};
-/**
- * Genius creatures make their choices the way a player would (Mobs.geniusThink; group ones keep GROUP's
- * tactics, see there). It sizes the fight up from what it can see (Mobs.readFight): the weapon in your hand,
- * your armor and health, its own health and armor, the enemies already on you. It takes `reaction` seconds
- * to notice a change and make up its mind, and keeps to a plan (m.plan) until something makes it change:
- *   fight    it comes at you (heading you off) when it has the upper hand, when it gets an opening (you're
- *            busy: mining, fishing, in a menu, fighting something else; you're below `weakAt` of your health;
- *            another enemy is within `busyRange` cells of you), when you come for it, when you hold a bow
- *            (standing off in your line of fire is worse than going in) or when its `patience` runs out. It
- *            hurries for an opening or a kill. Once in it stays in while it's healthy, and it never pulls out
- *            of a kill: when it would outlast you, or you're `finishHits` of its hits from dying.
- *   wait     you're the stronger one and there's no opening: it keeps `stalkDist` cells from you, just out of
- *            your reach, ready to pounce (for `patience` seconds at most, each creature its own).
- *   recover  it's losing and it's hurt (below `bailAt` of its health, or `bailHits` of your hits from dying),
- *            or it's that hurt when it finds you: it gets away while it still can (out of the sun first, then
- *            behind another enemy, to its cave within `caveRange` cells, or just away), never toward you.
- *            Once it's `safeDist` cells from you (and out of your bow's range or behind cover) it waits there,
- *            watching you, until it's back to FULL health (HOSTILE.regenDelay / regenRate); only then does it
- *            hunt you again, waiting for an opening first. While it gets away it sprints (MOB_AI.escapeSpeed).
- *            It hits back only when it's cornered next to you (`caughtHits` hits without letting up for
- *            `shakeOff` seconds with no way out, or simply no step away).
- */
-const GENIUS = {
-    reaction: [0.2, 0.4],
-    bailAt: 0.6, bailHits: 2.5, finishHits: 2,
-    patience: [5, 12], stalkDist: 3, weakAt: 0.5, busyRange: 2,
-    safeDist: 5, caveRange: 12, caughtHits: 2, shakeOff: 2.5,
-};
-/**
- * Group tactics: creatures with teamwork:'group' (goblins, orcs; see Mobs.groupThink). They replace a creature's
- * own self-preservation (MOB_AI's backing off); its AI level still decides how well it finds its way.
- *   call      one that's after you tells every friend of its group within `callRange` cells where you are
- *   cover     at `retreatAt` of its hp (or MOB_AI.fleeHits of your hits from dying) it wants to heal. It only
- *             starts falling back (to `safeDist` cells away, toward its home, sprinting: MOB_AI.escapeSpeed) while
- *             ANOTHER enemy, of any kind, is fighting you: within `coverRange` cells of you, or shooting at you.
- *             Once it has fallen back it stays back even when the cover is gone, heals (HOSTILE.regenDelay /
- *             regenRate) up to `returnAt` and comes back. With nobody to cover it, it fights on. A genius (see
- *             GENIUS) comes back only at FULL health; it hits back only when you corner it, and it never falls
- *             back from a kill (you're GENIUS.finishHits of its hits from dying).
- *   muster    fighters don't come at you one by one: each waits `holdDist` cells away until `musterSize` of
- *             the group (itself included) are within `musterRange` cells of it or next to you, for at most
- *             `musterTime` seconds (or until you come within 2 cells)
- *   surround  then each one goes for its own side of you, as far as it can from where the others stand
- *   archers   keep ARMED.archerMin..their bow's range cells away with a clear shot, and back off when you close in
- *   home      when it isn't fighting it stays within `leash` cells of its home (its camp), and walks back there
- */
-const GROUP = {
-    callRange: 10, callEvery: 3,
-    retreatAt: 0.4, returnAt: 0.8, coverRange: 2, safeDist: 6,
-    musterSize: 3, musterRange: 3, musterTime: 6, holdDist: 4,
-    leash: 3,
-};
-/**
- * Creatures that carry gear (a `roles` table, see CREATURES): goblins.
- *   melee damage = its `damage` + its sword's damage x weaponScale, every `cooldown` seconds
- *   archers (holding a bow / crossbow) shoot every bow cooldown x shotEvery seconds: arrowDamage x the bow's
- *   power, missing missChance of the time; they keep at least archerMin cells from you
- *   gear the player gets from one keeps gearWear [min, max] of its durability (it's been used)
- */
-const ARMED = {
-    weaponScale: 0.3,
-    shotEvery: 1.8, arrow: 'flint_arrow', arrowDamage: 5, missChance: 0.2, archerMin: 3,
-    gearWear: [0.3, 0.8],
-};
-
-/** A tiny binary min-heap for the chase pathing. */
-class MinHeap {
-    constructor(){ this.a = []; }
-    get size(){ return this.a.length; }
-    push(key, pri){
-        const a = this.a; a.push({ key, pri });
-        for(let i = a.length - 1; i > 0;){ const p = (i - 1) >> 1; if(a[p].pri <= a[i].pri) break; [a[p], a[i]] = [a[i], a[p]]; i = p; }
-    }
-    pop(){
-        const a = this.a, top = a[0], last = a.pop();
-        if(a.length){
-            a[0] = last;
-            for(let i = 0;;){
-                const l = 2 * i + 1, r = l + 1; let m = i;
-                if(l < a.length && a[l].pri < a[m].pri) m = l;
-                if(r < a.length && a[r].pri < a[m].pri) m = r;
-                if(m === i) break;
-                [a[m], a[i]] = [a[i], a[m]]; i = m;
-            }
-        }
-        return top;
-    }
 }
 
 const Mobs = {
@@ -8506,7 +8492,6 @@ const Mobs = {
     },
 };
 
-
 /* ----- Combat -----
  * Left click (or the wheel's Attack) on a creature: if it's in range, attack;
  * otherwise walk to the closest cell that is in range, then attack. Swords,
@@ -8557,12 +8542,7 @@ function inAttackRange(from, m, w){
     if(w.kind === 'melee') return d <= 1;
     return d <= w.range && hasLineOfSight(from, m);
 }
-/**
- * How far a melee swing reaches a creature that's mid-step (px between you and it): the same reach creatures
- * hit you with mid-step (Mobs.tick). A creature only changes cell when it arrives in the next one, so the cell
- * check alone (inAttackRange) would let you keep hitting one that is already running away from the cell next to you.
- */
-const MELEE_REACH = HEX_W * 1.15;
+
 /** Is the creature within MELEE_REACH of the center of the player's cell? (the cell, not the exact spot: a walk that stops a little off-center doesn't shorten your arm) */
 function meleeReaches(m){
     const pc = playerCell();
@@ -8654,200 +8634,1249 @@ function attackActionFor(m){
 }
 
 
-/* ----- Drawing creatures (world space, under the tree canopies) ----- */
-function drawMob(m){
-    const d = m.def, s = d.size * 1.3, t = performance.now() / 1000;
-    const fx = Math.cos(m.facing), fy = Math.sin(m.facing), px = -fy, py = fx;   // forward / sideways
-    const lift = d.mover === 'bird' ? 10 + 2 * Math.sin(t * 6 + m.bob) : 0;
-    const x = m.px, y = m.py - lift;
-    noStroke(); fill(0, 0, 0, d.mover === 'bird' ? 30 : 55); ellipse(m.px + 2, m.py + s * 0.45, s * 1.6, s * 0.6);
-    const col = d.color, dark = shade(col, -0.35);
-    stroke(dark); strokeWeight(1.2);
-    const head = (k, r, c = col) => { fill(c); circle(x + fx * s * k, y + fy * s * k, r); };
-    const mot = Textures.motion(m, m.px, m.py);
-    const tex = Textures.pick(m.type, 'main', [mot.moving && 'moving']);
-    if(!tex || tex.s.over) switch(m.type){
-        case 'zombie': {
-            stroke('#2f3f26'); strokeWeight(3);
-            for(const side of [-1, 1]) line(x + px * s * 0.45 * side, y + py * s * 0.45 * side, x + px * s * 0.4 * side + fx * s * 0.95, y + py * s * 0.4 * side + fy * s * 0.95);
-            strokeWeight(1.2); fill('#4a5f3a'); circle(x, y, s * 1.15);
-            head(0.25, s * 0.75, '#8aa874');
-            noStroke(); fill('#ff4030');
-            for(const side of [-1, 1]) circle(x + fx * s * 0.45 + px * s * 0.13 * side, y + fy * s * 0.45 + py * s * 0.13 * side, 2.4);
-            break;
-        }
-        case 'orc': {
-            // a club in the right hand, broad shoulders, tusks
-            const hx = x - px * s * 0.62 + fx * s * 0.35, hy = y - py * s * 0.62 + fy * s * 0.35;
-            stroke('#4a3220'); strokeWeight(4); line(hx, hy, hx + fx * s * 0.9 - px * s * 0.2, hy + fy * s * 0.9 - py * s * 0.2);
-            noStroke(); fill('#5a3d26'); circle(hx + fx * s * 0.95 - px * s * 0.22, hy + fy * s * 0.95 - py * s * 0.22, s * 0.38);
-            stroke('#2e3f20'); strokeWeight(1.4); fill('#6b5a3a'); ellipse(x, y, s * 1.55, s * 1.25);   // leather
-            fill(col); for(const side of [-1, 1]) circle(x + px * s * 0.62 * side, y + py * s * 0.62 * side, s * 0.48);   // shoulders
-            head(0.3, s * 0.72, '#6f8f4a');
-            noStroke(); fill('#f2ead2');
-            for(const side of [-1, 1]) triangle(x + fx * s * 0.6 + px * s * 0.14 * side, y + fy * s * 0.6 + py * s * 0.14 * side,
-                                                x + fx * s * 0.6 + px * s * 0.24 * side, y + fy * s * 0.6 + py * s * 0.24 * side,
-                                                x + fx * s * 0.82 + px * s * 0.2 * side, y + fy * s * 0.82 + py * s * 0.2 * side);
-            fill('#ffcf3a'); for(const side of [-1, 1]) circle(x + fx * s * 0.42 + px * s * 0.13 * side, y + fy * s * 0.42 + py * s * 0.13 * side, 2.6);
-            break;
-        }
-        case 'goblin': {
-            // what it wears and holds shows: its armor's colors, a sword or a bow; the chief has a red plume
-            const gear = m.gear || {}, tint = it => it ? Items.look(it).color : null, w = gear.weapon;
-            const bow = !!(w && w.get && w.get('launcher'));
-            const hx = x - px * s * 0.58 + fx * s * 0.28, hy = y - py * s * 0.58 + fy * s * 0.28;   // its right hand
-            for(const side of [-1, 1]){   // feet (boots show their color)
-                stroke(shade(tint(gear.feet) || '#4a3a24', -0.35)); strokeWeight(1.2); fill(tint(gear.feet) || '#4a3a24');
-                circle(x - fx * s * 0.32 + px * s * 0.3 * side, y - fy * s * 0.32 + py * s * 0.3 * side, s * 0.34);
-            }
-            if(w && !bow){
-                const blade = tint(w) || '#b98d55';
-                stroke(shade(blade, -0.3)); strokeWeight(3); line(hx, hy, hx + fx * s * 1.05, hy + fy * s * 1.05);
-                stroke('#5a3d26'); strokeWeight(3); line(hx - px * s * 0.18, hy - py * s * 0.18, hx + px * s * 0.18, hy + py * s * 0.18);   // the hilt
-            }
-            const legs = tint(gear.legs), body = tint(gear.chest) || '#7a5a36';   // no chestplate: a leather jerkin
-            stroke(shade(body, -0.4)); strokeWeight(1.2);
-            if(legs){ fill(legs); ellipse(x - fx * s * 0.12, y - fy * s * 0.12, s * 1.05, s * 1.05); }
-            fill(body); ellipse(x, y, s * 1.1, s * 0.95);
-            if(bow){   // held across its front, string toward it
-                const bx = x + fx * s * 0.62, by = y + fy * s * 0.62;
-                noFill(); stroke(shade(tint(w) || '#9a6b3a', -0.2)); strokeWeight(2.4);
-                arc(bx, by, s * 1.3, s * 1.3, m.facing - 1.1, m.facing + 1.1);
-                stroke(230, 225, 210, 200); strokeWeight(1);
-                line(bx + Math.cos(m.facing - 1.1) * s * 0.65, by + Math.sin(m.facing - 1.1) * s * 0.65, bx + Math.cos(m.facing + 1.1) * s * 0.65, by + Math.sin(m.facing + 1.1) * s * 0.65);
-            }
-            const kx = x + fx * s * 0.3, ky = y + fy * s * 0.3, skin = col;   // the head, ears out to the sides
-            stroke(shade(skin, -0.4)); strokeWeight(1.2); fill(skin);
-            for(const side of [-1, 1]) triangle(kx + px * s * 0.2 * side + fx * s * 0.08, ky + py * s * 0.2 * side + fy * s * 0.08,
-                                                kx + px * s * 0.2 * side - fx * s * 0.14, ky + py * s * 0.2 * side - fy * s * 0.14,
-                                                kx + px * s * 0.66 * side - fx * s * 0.12, ky + py * s * 0.66 * side - fy * s * 0.12);
-            circle(kx, ky, s * 0.66);
-            if(gear.head){ fill(tint(gear.head)); stroke(shade(tint(gear.head), -0.4)); arc(kx, ky, s * 0.7, s * 0.7, m.facing + Math.PI / 2, m.facing + Math.PI * 1.5, CHORD); }   // a cap over the back of its head
-            if(m.role === 'chief'){ noStroke(); fill('#d8452f'); triangle(kx - fx * s * 0.2 + px * s * 0.08, ky - fy * s * 0.2 + py * s * 0.08, kx - fx * s * 0.2 - px * s * 0.08, ky - fy * s * 0.2 - py * s * 0.08, kx - fx * s * 0.75, ky - fy * s * 0.75); }
-            noStroke(); fill('#ffe14a');
-            for(const side of [-1, 1]) circle(kx + fx * s * 0.2 + px * s * 0.11 * side, ky + fy * s * 0.2 + py * s * 0.11 * side, 2.4);
-            break;
-        }
-        case 'bear':
-            fill(col); ellipse(x, y, s * 1.5, s * 1.25);
-            head(0.65, s * 0.8);
-            fill(dark); for(const side of [-1, 1]) circle(x + fx * s * 0.85 + px * s * 0.28 * side, y + fy * s * 0.85 + py * s * 0.28 * side, s * 0.25);
-            break;
-        case 'deer':
-            fill(col); ellipse(x, y, s * 1.5, s * 0.95);
-            head(0.75, s * 0.55);
-            stroke('#6b4a2a'); strokeWeight(1.5);
-            for(const side of [-1, 1]){
-                const hx = x + fx * s * 0.85, hy = y + fy * s * 0.85;
-                line(hx, hy, hx + px * s * 0.45 * side + fx * s * 0.2, hy + py * s * 0.45 * side + fy * s * 0.2);
-            }
-            noStroke(); fill('#f3ead8'); circle(x - fx * s * 0.7, y - fy * s * 0.7, s * 0.3);
-            break;
-        case 'rabbit':
-            fill(col); ellipse(x, y, s * 1.4, s * 1.1);
-            head(0.6, s * 0.75);
-            noStroke(); fill(shade(col, -0.15));
-            for(const side of [-1, 1]) ellipse(x + fx * s * 0.6 + px * s * 0.25 * side - fx * s * 0.45, y + fy * s * 0.6 + py * s * 0.25 * side - fy * s * 0.45, s * 0.35, s * 0.35);
-            fill(255); circle(x - fx * s * 0.7, y - fy * s * 0.7, s * 0.4);
-            break;
-        case 'cow':
-            fill(col); ellipse(x, y, s * 1.6, s * 1.05);
-            noStroke(); fill('#2b2b2b'); circle(x - fx * s * 0.2 + px * s * 0.2, y - fy * s * 0.2 + py * s * 0.2, s * 0.4); circle(x + fx * s * 0.25 - px * s * 0.25, y + fy * s * 0.25 - py * s * 0.25, s * 0.3);
-            stroke(dark); head(0.8, s * 0.55, '#e8d8cc');
-            noStroke(); fill('#e5a4a0'); circle(x + fx * s * 1.0, y + fy * s * 1.0, s * 0.3);
-            break;
-        case 'boar':
-            fill(col); ellipse(x, y, s * 1.5, s * 1.1);
-            noStroke(); fill(shade(col, -0.3)); ellipse(x - fx * s * 0.1, y - fy * s * 0.1, s * 0.9, s * 0.35);   // bristly back
-            stroke(dark); head(0.65, s * 0.7);
-            noStroke(); fill('#8a6a5a'); circle(x + fx * s * 0.95, y + fy * s * 0.95, s * 0.32);                 // snout
-            fill('#f2ead2');                                                                                    // tusks
-            for(const side of [-1, 1]) triangle(x + fx * s * 0.85 + px * s * 0.12 * side, y + fy * s * 0.85 + py * s * 0.12 * side,
-                                                x + fx * s * 0.85 + px * s * 0.24 * side, y + fy * s * 0.85 + py * s * 0.24 * side,
-                                                x + fx * s * 1.12 + px * s * 0.22 * side, y + fy * s * 1.12 + py * s * 0.22 * side);
-            break;
-        case 'chicken':
-            fill(col); ellipse(x, y, s * 1.3, s * 1.1);
-            head(0.55, s * 0.7);
-            noStroke(); fill('#e03a2a'); circle(x + fx * s * 0.45, y + fy * s * 0.45 - 2, s * 0.25);
-            fill('#f0b030'); circle(x + fx * s * 0.95, y + fy * s * 0.95, s * 0.25);
-            break;
-        case 'bird': {
-            const BIRD_FLAP = 7;   // wing beat speed (radians / s): ~1 beat per second
-            const flap = Math.sin(t * BIRD_FLAP + m.bob) * 0.6 + 0.6;
-            fill(dark); noStroke();
-            // wings: rooted on the middle of the body (a little in front of and behind its center), tips straight out to the sides
-            for(const side of [-1, 1]){
-                const tipX = x + px * s * (1 + flap) * side, tipY = y + py * s * (1 + flap) * side;
-                triangle(x + fx * s * 0.25, y + fy * s * 0.25, tipX, tipY, x - fx * s * 0.25, y - fy * s * 0.25);
-            }
-            fill(col); ellipse(x, y, s * 1.1, s * 1.1);
-            head(0.5, s * 0.6);
-            fill('#f0b030'); circle(x + fx * s * 0.85, y + fy * s * 0.85, 2.5);
-            break;
-        }
-        default:
-            fill(col); circle(x, y, s);
+/* ----- The game tick ----- */
+
+/** Every game tick (scene script). */
+function gameTick(dt){
+    if(!Theaya.ready) return;
+    TheayaAudio.hold(Menu.active || GameUI.paused);   // the pause menu / start menu: playing sounds wait (TheayaAudio, world_of_theaya_sounds.js)
+    if(Menu.active){ handleMenuInput(); return; }   // the start menu: the world behind it waits
+    DevTools.tick();   // testing switches (_devSecrets): all off for players
+    if(!GameUI.paused) openChoice();   // a level-up is waiting for its skill / upgrade pick
+    handleInput();
+    if(GameUI.paused || GameUI.choice) return;   // the pause menu / level-up pick is open: nothing in the world moves
+    if(Tutorial.active) Tutorial.tick();
+    // walking speed follows Active Runner and sneaking right away (not just when a walk starts)
+    const walk = areaZones.home._linked && areaZones.home._linked.get(player);
+    if(walk && walk.move && walk.move.settings) walk.move.settings.speed = playerSpeed();
+    if(!Tutorial.active && GameRules.on('time.cycle')) Clock.advance(dt);   // the tutorial's clock stands still (no nightfall, no weather changes), and so does it with the gamerule time.cycle off
+    GameNumbers.tick(dt);   // play time and the days going by (WOT_GAME_NUMBERS)
+    AutoSave.tick();   // a new day: auto save (section 8)
+    Weather.tick(dt);
+    if(!Tutorial.active) tickSurvival(dt);   // the tutorial is calm: no hunger, thirst or monsters
+    tickJob(dt);
+    tickFishing(dt);
+    tickBoat();
+    tickWorld();
+    tickPlants(dt);
+    tickForges(dt);
+    tickHeartStones(dt);
+    Regrowth.tick(dt);
+    if(!Tutorial.active){ Mobs.tick(dt); Structures.tick(dt); }   // (the tutorial world is calm: no monsters, and its camps stay empty)
+    tickCombat(dt);
+    // doors are drawn open while the player stands in them
+    const pc = playerCell(), here = pc ? cellIndex(pc.x, pc.y) : -1;
+    if(here !== GameUI.lastCell){
+        if(GameUI.lastCell >= 0 && here >= 0 && hexDist(cellXY(GameUI.lastCell), cellXY(here)) === 1) GameNumbers.add('player.walked');   // (a step, not a teleport)
+        for(const i of [GameUI.lastCell, here]) if(i >= 0 && Theaya.blocks[i] && Blocks.get(Theaya.blocks[i].id).kind === 'door') Theaya.dirty.add(i);
+        const door = here >= 0 && Theaya.blocks[here];
+        if(door && Blocks.get(door.id).kind === 'door') TheayaAudio.emit('door', 'player', { x: pc.x, y: pc.y, id: door.id });   // walks into a door (player.door)
+        GameUI.lastCell = here;
     }
-    if(tex) Textures.draw(null, tex, x, y, s * 2, s * 2, { angle: m.facing, animate: true });
-    const since = performance.now() - m.hitAt;
-    if(since < 160){ noStroke(); fill(255, 40, 40, 140 * (1 - since / 160)); circle(x, y, s * 1.6); }
-    if(m.hp < m.def.hp){
-        const w = Math.max(18, s * 1.6), bx = x - w / 2, by = y - s - 10;
-        noStroke(); fill(0, 0, 0, 150); rect(bx, by, w, 4, 2);
-        fill(Mobs.isHostile(m) ? '#ff6a5a' : '#7ddc6a'); rect(bx, by, w * Math.max(0, m.hp / m.def.hp), 4, 2);
-    }
+    if(GameUI.wheel) refreshWheel();
+    if(GameUI.station) checkStation();
+    TheayaAudio.tick(dt);   // sounds for this tick's moments and states (THEAYA_SOUNDS)
 }
-function drawCombatFx(){
-    const now = performance.now();
-    for(const f of Mobs.fx){
-        const k = (now - f.t0) / f.dur;
-        if(f.kind === 'arrow'){
-            const x = f.x0 + (f.x1 - f.x0) * k, y = f.y0 + (f.y1 - f.y0) * k, a = Math.atan2(f.y1 - f.y0, f.x1 - f.x0);
-            const tex = f.item && Textures.pick(f.item);   // the arrow item's texture (pointing right = angle 0)
-            if(!tex || tex.s.over){
-                stroke('#6b4a2a'); strokeWeight(2); line(x - Math.cos(a) * 12, y - Math.sin(a) * 12, x, y);
-                stroke(f.color); strokeWeight(3); point(x, y);
-            }
-            if(tex) Textures.draw(null, tex, x - Math.cos(a) * 6, y - Math.sin(a) * 6, 16, 16, { angle: a });
-        } else if(f.kind === 'swing'){
-            noFill(); stroke(255, 255, 255, 220 * (1 - k)); strokeWeight(3);
-            arc(f.x, f.y, 34 + 10 * k, 34 + 10 * k, -Math.PI * 0.9 + k * 1.2, -Math.PI * 0.2 + k * 1.2);
-        } else if(f.kind === 'number'){
-            noStroke(); fill(255, 230, 120, 255 * (1 - k)); textSize(13); textStyle(BOLD); textAlign(CENTER, CENTER);
-            text(`-${f.text}`, f.x, f.y - 18 * k); textStyle(NORMAL);
-        } else if(f.kind === 'poof'){
-            noStroke(); const c = color(f.color); c.setAlpha(160 * (1 - k)); fill(c);
-            for(let j = 0; j < 6; j++){ const a = j * Math.PI / 3; circle(f.x + Math.cos(a) * 16 * k, f.y + Math.sin(a) * 16 * k, 8 * (1 - k) + 2); }
-        }
-    }
-}
-const mobLayer = {
-    id: 'theaya_mobs', scenes: [SCENE_ID], layer: 6, deleted: false, tags: [],
-    render(){
-        if(!Theaya.ready) return;
-        push();
-        resetDrawModes();
-        const cam = World.camera.getBounds(40);
-        for(const m of Mobs.list){
-            if(m.px < cam.left || m.px > cam.right || m.py < cam.top || m.py > cam.bottom) continue;
-            drawMob(m);
-        }
-        // the creature you're fighting
-        const c = Act.combat;
-        if(c && c.mob.alive){ noFill(); stroke(255, 90, 74, 200); strokeWeight(2); circle(c.mob.px, c.mob.py, c.mob.def.size * 2.2); }
-        drawCombatFx();
-        drawFishingLine();
-        pop();
-    },
-};
-theayaScene.addObject(mobLayer);
-Mobs.repopulate(true);
+
 
 
 /* ---------------------------------------------------------------------
- * 11. Input + GameUI state
+ * 8. Client / auto game saving
+ *   The game version and the save file format, keeping a save across a page reload (SaveStash, ReloadResume), LAUNCH
+ *   (how the page was opened: the start menu, a new game, the tutorial, a save to load), saved games (SaveGame: capture,
+ *   apply, files), the online account and save slots (TheayaOnline, SaveSlots), and the client save: this browser's
+ *   auto save (AutoSave), made at every in-game midnight and when you leave.
  * --------------------------------------------------------------------- */
+
+
+/* ----- The game version and save files ----- */
+
+/**
+ * Saved games: .malengine files (male/MALEngine_Encryption.js), see "Saved games" below.
+ *   key      seals every save file. A file only opens with the key it was made with, so changing the key
+ *            makes all older saves unreadable. (It has to be in the game's code, so it stops edited
+ *            files, not someone who reads this code.)
+ *   version  the layout of the save data (SaveGame.capture). A save with a newer layout is refused.
+ *
+ * Game version (GAME_VERSION, 'major.minor.patch'): every save is stamped with it (data.gameVersion).
+ *   - A save from any version from SaveVersion.OLDEST up to this one loads. One from an older version is brought
+ *     up to date first: SAVE_PATCHES['x.y.z'] runs for every version after the save's, up to this one, oldest
+ *     first (SaveVersion.upgrade), so a change to the save's contents (a new field, a renamed one) only needs a
+ *     version and its fix. (0.5.x saves load in 1.0.x and 1.1.x; 1.0.x saves in 1.1.x.)
+ *   - A save from a newer version is refused ('newer'), and one older than SaveVersion.OLDEST too ('older'):
+ *     raise OLDEST when a change can't be patched.
+ *   - Saves made before the stamp count as SaveVersion.LEGACY (0.5.0).
+ *   To ship a change: bump GAME_VERSION and, when old saves need fixing up, add
+ *   SAVE_PATCHES['<new version>'] = data => { ...edit data in place... }.
+ */
+const GAME_VERSION = '1.1.51'; //user data patching
+const GAME_VERSION_NAME = 'It comes to Life';   // 1.1.X
+/** Save fix-ups by version: SAVE_PATCHES['1.1.0'] turns an older save into a 1.1.0 one (edits `data` in place). */
+const SAVE_PATCHES = {
+    // 0.5.1: structures are saved as { list, gone } (gone = when each type ran out, so goblin camps can come back)
+    '0.5.1': data => { if(Array.isArray(data.structures) || data.structures == null) data.structures = { list: data.structures ?? [], gone: {} }; },
+    // 0.5.2: saves carry their difficulty (see Difficulty); every older world was played on normal
+    '0.5.2': data => { if(data.difficulty == null) data.difficulty = 'normal'; },
+    // 1.1.0: saves carry the world's gamerules and game numbers (WOT_GAMERULES / WOT_GAME_NUMBERS in
+    // world_of_theaya_console.js); an older world gets the defaults and starts counting from zero
+    '1.1.0': data => { if(data.gamerules == null) data.gamerules = {}; if(data.numbers == null) data.numbers = {}; },
+};
+const SaveVersion = {
+    LEGACY: '0.5.0',
+    OLDEST: '0.5.0',   // the oldest version whose saves still load (the patches after it bring them up to date)
+    /** 'a.b.c' -> [a, b, c], or null when it isn't a version. */
+    parse(v){ const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(typeof v === 'string' ? v.trim() : ''); return m ? m.slice(1).map(Number) : null; },
+    /** -1 / 0 / 1: a is older than / the same as / newer than b (both [a, b, c]). */
+    compare(a, b){ for(let k = 0; k < 3; k++) if(a[k] !== b[k]) return a[k] < b[k] ? -1 : 1; return 0; },
+    /** The version a save was made with (LEGACY when it has no stamp), or null when its stamp is broken. */
+    of(data){ return data.gameVersion == null ? this.parse(this.LEGACY) : this.parse(data.gameVersion); },
+    /** null when this game can load it, else 'newer' | 'older' | 'damaged'. */
+    problem(data){
+        const v = this.of(data);
+        if(!v) return 'damaged';
+        if(this.compare(v, this.parse(GAME_VERSION)) > 0) return 'newer';
+        if(this.compare(v, this.parse(this.OLDEST)) < 0) return 'older';
+        return null;   // an older one is fine: upgrade() brings it up to date
+    },
+    /** Runs the patches the save is missing (oldest first) and stamps it with this version. Returns the version it was made with. */
+    upgrade(data){
+        const from = this.of(data), to = this.parse(GAME_VERSION);
+        const due = Object.keys(SAVE_PATCHES).map(v => [v, this.parse(v)])
+            .filter(([, p]) => p && this.compare(p, from) > 0 && this.compare(p, to) <= 0)
+            .sort((a, b) => this.compare(a[1], b[1]));
+        for(const [v] of due) SAVE_PATCHES[v](data);
+        data.gameVersion = GAME_VERSION;
+        return from.join('.');
+    },
+};
+const SAVE_FILE = {
+    game: 'world_of_theaya',
+    key: 'World of Theaya :: MALE save seal :: 7c1e9a52-f04b-4d3e-a8b6-3e9d21c7f5a0',
+    type: 'world_of_theaya.save',
+    version: 1,
+    maxBytes: 32 * 1024 * 1024,     // anything bigger isn't one of our saves
+    stashKey: 'theaya.load',        // sessionStorage: the file being loaded, while the page reloads into '#load'
+};
+const saveOpts = () => ({ key: SAVE_FILE.key, type: SAVE_FILE.type, maxBytes: SAVE_FILE.maxBytes });
+/** A failed load (MALEncryptionError or any error) -> the code of its 'load.err.<code>' text. */
+function saveErrorCode(e){
+    const codes = { not_malengine:'notSave', wrong_type:'wrongGame', tampered:'tampered', unsupported_version:'newer', too_big:'tooBig' };
+    if(typeof onlineError !== 'undefined' && e instanceof onlineError) return 'cloud';   // a cloud save that couldn't be downloaded (AutoSave)
+    if(e && codes[e.code]) return codes[e.code];
+    return e && e.name === 'MALEncryptionError' ? 'damaged' : 'read';
+}
+/** Why decoded save data can't be loaded ('wrongGame' | 'newer' | 'older' | 'damaged'), or null when it can. */
+function saveProblem(data){
+    if(!data || typeof data !== 'object' || data.game !== SAVE_FILE.game) return 'wrongGame';
+    if(!(Number(data.version) <= SAVE_FILE.version)) return 'newer';
+    const old = SaveVersion.problem(data);
+    if(old) return old;
+    if(!data.world || !Array.isArray(data.world.blocks) || !data.player || !Number.isFinite(Number(data.seed))) return 'damaged';
+    return null;
+}
+
+
+/* ----- Keeping a save across a page reload ----- */
+
+/**
+ * Keeps the save file being loaded across the page reload: sessionStorage (or window.name when storage is
+ * turned off). It holds the sealed file itself, so the file is checked again after the reload.
+ */
+const SaveStash = {
+    put(bytes){
+        const key = SAVE_FILE.stashKey, text = MALEngine_Encryption.toBase64(bytes);
+        try { sessionStorage.setItem(key, text); return true; } catch(e){}
+        try { window.name = key + ':' + text; return true; } catch(e){}
+        return false;
+    },
+    /** The stashed file (base64), removed from the stash; null when there's none. */
+    take(){
+        const key = SAVE_FILE.stashKey;
+        let text = null;
+        try { text = sessionStorage.getItem(key); sessionStorage.removeItem(key); } catch(e){}
+        try {
+            if(typeof window.name === 'string' && window.name.startsWith(key + ':')){
+                if(!text) text = window.name.slice(key.length + 1);
+                window.name = '';
+            }
+        } catch(e){}
+        return text;
+    },
+    /** The stashed save, decoded and checked: { data } or { error: 'load.err.<code>' code }. */
+    open(){
+        const text = this.take();
+        if(!text) return { error: 'missing' };
+        if(typeof MALEngine_Encryption === 'undefined') return { error: 'noTool' };
+        try {
+            const data = MALEngine_Encryption.decode(MALEngine_Encryption.fromBase64(text), saveOpts());
+            const why = saveProblem(data);
+            return why ? { error: why } : { data };
+        } catch(e){ return { error: saveErrorCode(e) }; }
+    },
+    /** A save that broke after the reload (SaveGame.start): the start menu says so after the next one. */
+    setError(code){ try { sessionStorage.setItem(SAVE_FILE.stashKey + '.error', code); } catch(e){} },
+    takeError(){
+        try {
+            const key = SAVE_FILE.stashKey + '.error', code = sessionStorage.getItem(key);
+            sessionStorage.removeItem(key);
+            return code || null;
+        } catch(e){ return null; }
+    },
+};
+/**
+ * Refreshing the page carries on the game: when the page goes away (pagehide) during a game that can be saved, it
+ * is saved into SaveStash with a RESUME marker, and if the next page load is a reload, LAUNCH opens that save just
+ * like '#load'. Any other next load (a link, Back) throws it away. Reloads the game means as a fresh start (Restart,
+ * Main Menu, a new game, loading a file, Return to Home Page) call skip() first, so they never resume.
+ */
+const ReloadResume = {
+    RESUME: SAVE_FILE.stashKey + '.resume',
+    off: false,
+    /** The next page unload is on purpose: don't save it for resuming. */
+    skip(){ this.off = true; },
+    /** pagehide (after AutoSave.onHide): stash the game being played for the reload. */
+    onPageHide(){
+        if(this.off || typeof AutoSave === 'undefined' || !AutoSave.can()) return;
+        let bytes = AutoSave.lastBytes && performance.now() - AutoSave.lastAt < 1000 ? AutoSave.lastBytes : null;   // AutoSave.onHide just made it
+        if(!bytes){
+            try { bytes = MALEngine_Encryption.encode(SaveGame.capture(), saveOpts()); }
+            catch(e){ console.error('Saving for the reload failed:', e); return; }
+        }
+        if(!SaveStash.put(bytes)) return;
+        try { SaveSlots.carry(SaveSlots.current); } catch(e){}   // the online slot the game uses carries on too
+        try { sessionStorage.setItem(this.RESUME, '1'); } catch(e){ try { window.name = ''; } catch(e2){} }   // no marker: don't leave the stash in window.name
+    },
+    /** Back from the browser's page cache (the game kept running): the stash isn't needed. */
+    onPageShow(e){
+        if(!e.persisted) return;
+        this.off = false;
+        try { sessionStorage.removeItem(this.RESUME); } catch(e2){}
+        SaveStash.take();
+    },
+    /** At load (LAUNCH): was the game stashed for this page load? True only for a reload; the marker is always removed. */
+    take(){
+        let marked = false;
+        try { marked = sessionStorage.getItem(this.RESUME) === '1'; sessionStorage.removeItem(this.RESUME); } catch(e){}
+        if(!marked) return false;
+        let type = '';
+        try {
+            const nav = performance.getEntriesByType && performance.getEntriesByType('navigation')[0];
+            type = nav ? nav.type : (performance.navigation && performance.navigation.type === 1 ? 'reload' : '');
+        } catch(e){}
+        if(type === 'reload') return true;
+        SaveStash.take();   // not a reload: throw the stashed game away
+        return false;
+    },
+};
+window.addEventListener('pageshow', e => ReloadResume.onPageShow(e));
+
+
+/* ----- How the page was opened ----- */
+
+/**
+ * How this page was opened (the URL hash), see the start menu in section 9:
+ *   (nothing)      the start menu: Tutorial / New Game / Load Saved Game
+ *   #new           the start menu, already on the New Game screen
+ *   #tutorial      the tutorial (a calm copy of the WORLD_SEED world)
+ *   #seed=<int>    a new game on that seed
+ *   #load          the save file in SaveStash: its seed's world, with the save laid over it (see "Saved games" below)
+ * The world is made once at load, so the menu starts a game by setting the hash and reloading the page
+ * (that also keeps Restart on the same seed, and works from file://).
+ * A plain reload of a game in progress (ReloadResume) loads the game as it was, whatever the hash says.
+ */
+const LAUNCH = (() => {
+    let h = '';
+    try { h = decodeURIComponent((location.hash || '').replace(/^#/, '')); } catch(e){ h = ''; }
+    if(ReloadResume.take()) h = 'load';
+    if(h === 'tutorial') return { mode:'tutorial', seed: WORLD_SEED };
+    if(h === 'load'){
+        const r = SaveStash.open();
+        if(r.data) return { mode:'load', seed: Number(r.data.seed) | 0, save: r.data };
+        return { mode:'menu', view:'main', seed: WORLD_SEED, loadError: r.error };   // the start menu says what went wrong
+    }
+    const loadError = SaveStash.takeError();
+    if(h === 'new') return { mode:'menu', view:'new', seed: WORLD_SEED, loadError };
+    const m = /^seed=(-?\d+)$/.exec(h);
+    if(m) return { mode:'new', seed: Number(m[1]) | 0 };
+    return { mode:'menu', view:'main', seed: WORLD_SEED, loadError };
+})();
+/** Text from the seed box -> a whole number. Blank = random, digits = that number, anything else = a number made from the text. */
+function parseSeed(text){
+    const t = String(text ?? '').trim();
+    if(!t) return Math.floor(Math.random() * 2147483647);
+    if(/^-?\d+$/.test(t)) return Number(t) | 0;
+    let h = 2166136261;
+    for(let k = 0; k < t.length; k++){ h ^= t.charCodeAt(k); h = Math.imul(h, 16777619); }
+    return Math.abs(h | 0);
+}
+
+
+/* ----- Saved games -----
+ *   Save: pause menu > Game Data > Download Data downloads the running game as a .malengine file, made with the engine's
+ *   male/MALEngine_Encryption.js: compressed, encrypted and sealed with SAVE_FILE.key, so a file that was
+ *   edited in any way won't load.
+ *   Load: start menu > Load Saved Game, pause menu > Game Data > Load Save, or dropping a file on the page. The file is
+ *   checked right away (a bad one is refused with a message), kept in SaveStash, and the page reloads into
+ *   '#load': the world is generated from the save's seed, then SaveGame.apply lays the saved state over it
+ *   (the last lines of this file), before the first frame.
+ *   Inside, a save is plain JSON (SaveGame.capture): every cell (ground, water, blocks with their state,
+ *   containers and machines), the clock, weather, player, inventory, armor, levels, skills, creatures, and the
+ *   world's gamerules and game numbers (WOT_GAMERULES / WOT_GAME_NUMBERS, world_of_theaya_console.js).
+ *   Items keep only what differs from a new one (durability, water...), so balance changes reach old saves.
+ *   Every save carries GAME_VERSION (data.gameVersion). A save from an older version is brought up to date
+ *   by SAVE_PATCHES on load (SaveVersion.upgrade, in start), so changes to its contents go there.
+ *   Bump SAVE_FILE.version when the layout changes in a way older code can't read.
+ */
+const SaveGame = {
+    status: null,     // { text, color, until }: the last save / load message (start menu, pause menu)
+    busy: false,      // a save file is being read
+    pendingSub: '',   // the loading screen's second line while the page reloads into a save
+    _fresh: new Map(),
+    _mobSkip: new Set(['id', 'type', 'def', 'x', 'y', 'px', 'py', 'next', 'breaking', 'alive', 'hitAt', 'chasing', 'burning']),
+
+    available(){ return typeof MALEngine_Encryption !== 'undefined'; },
+    canSave(){ return this.available() && !Tutorial.active; },
+    flash(text, color = '#e8e8e8', ms = 8000){ this.status = { text, color, until: performance.now() + ms }; },
+    /** The message to show right now, or null. */
+    shown(){ return this.status && this.status.until > performance.now() ? this.status : null; },
+
+    /* ----- saving ----- */
+    /** Pause menu > Game Data > Download Data: download the running game as a .malengine file. */
+    download(){
+        if(!this.canSave()) return;
+        try {
+            const data = this.capture();
+            const { file } = MALEngine_Encryption.save(data, `world-of-theaya_v${GAME_VERSION}_day-${data.day}_seed-${data.seed}`, saveOpts());
+            this.flash(T('save.done', { file }), '#8fe39a', 10000);
+        } catch(e){
+            console.error('Saving the game failed:', e);
+            this.flash(T('save.failed'), '#ff8a7a', 10000);
+        }
+    },
+    /** Everything that makes up the running game, as plain JSON (see apply). */
+    capture(){
+        const Th = Theaya, N = MAP_COLS * MAP_ROWS, now = sceneTime();
+        this._fresh.clear();
+        const perCell = arr => Array.from({ length: N }, (_, i) => arr[i] ?? null);
+        const left = map => [...map].map(([i, t]) => [i, Math.max(0, t - now)]);   // scene-clock times -> seconds from now (the scene clock restarts with the page)
+        const pc = playerCell(), inv = player.inventory, gear = {};
+        for(const s of ARMOR_SLOTS) gear[s] = this.packItem(player.gear[s].getSlot(0));
+        return {
+            game: SAVE_FILE.game, version: SAVE_FILE.version, gameVersion: GAME_VERSION, savedAt: new Date().toISOString(),
+            seed: LAUNCH.seed, day: Math.max(1, Clock.dayIndex - Clock.startDay + 1), map: [MAP_COLS, MAP_ROWS],
+            difficulty: Difficulty.id,
+            world: {
+                ground: perCell(Th.ground), biome: perCell(Th.biome), parentBiome: perCell(Th.parentBiome),
+                water: perCell(Th.water), origin: perCell(Th.origin),
+                blocks: Array.from({ length: N }, (_, i) => Th.blocks[i] ? this.packBlock(Th.blocks[i]) : null),
+                waterCells: [...Th.waterCells], dried: [...Th.dried], puddles: [...Th.puddles],
+                floorDug: [...Th.floorDug].map(([i, s]) => [i, s.left, s.since]),
+                foundations: [...Th.foundations],   // [[cell, kind], ...]
+                mud: [...Th.mud], snow: [...Th.snow], growing: left(Th.growing), refilling: left(Th.refilling), home: Th.home,
+            },
+            clock: { elapsed: Clock.elapsed, startDay: Clock.startDay },
+            weather: { current: Weather.current, next: Weather.next, lastDay: Weather.lastDay, acc: Weather.acc },
+            player: {
+                cell: pc ? { x: pc.x, y: pc.y } : null,
+                health: player.health, maxHealth: player.maxHealth, hunger: player.hunger, thirst: player.thirst,
+                satruation: player.satruation, poison: player.poison, regenBuff: player.regenBuff,
+                inventory: Array.from({ length: inv.slots }, (_, k) => this.packItem(inv[k + 1])),
+                gear, hotbar: GameUI.hotbar, boat: { aboard: Boat.aboard, cell: Boat.cell },
+            },
+            levels: { level: Levels.level, xp: Levels.xp, pending: Levels.pending },
+            skills: Object.assign({}, Skills.levels),
+            mobs: { now: Mobs.now, spawnTimer: Mobs.spawnTimer, repopTimer: Mobs.repopTimer, list: Mobs.list.filter(m => m.alive).map(m => this.packMob(m)) },
+            structures: Structures.capture(),   // goblin camps: where they are, their creatures' timers, abandoned or not, and when each type ran out
+            regrowth: { timer: Regrowth.timer },
+            gamerules: GameRules.capture(),     // the rules this world plays by (WOT_GAMERULES, world_of_theaya_console.js)
+            numbers: GameNumbers.capture(),     // what has happened in it, counted (WOT_GAME_NUMBERS)
+        };
+    },
+
+    /* ----- items ----- */
+    /** A new item's toJSON(), per id: a saved item keeps only what differs from it. */
+    fresh(id){
+        if(!this._fresh.has(id)) this._fresh.set(id, Items.create(id).toJSON());
+        return this._fresh.get(id);
+    },
+    /**
+     * An item -> its save form, only the parts that differ from a new one: { id, n (count), c: { component:
+     * changed values }, add: { component: values }, rm: [components it lost], tags, meta, name (its own name),
+     * x (extra values) }. An item the game doesn't define keeps the engine's whole toJSON() as { full }.
+     */
+    packItem(it){
+        if(!(it instanceof Item)) return null;
+        const j = it.toJSON();
+        if(!Items.has(j.id)) return { full: j };
+        const f = this.fresh(j.id), out = { id: j.id }, same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+        if(j.count !== 1) out.n = j.count;
+        const c = {}, add = {};
+        for(const [cid, vals] of Object.entries(j.components)){
+            const base = f.components[cid];
+            if(!base){ add[cid] = vals; continue; }
+            const diff = {};
+            for(const [k, v] of Object.entries(vals)) if(!same(v, base[k])) diff[k] = v;
+            if(Object.keys(diff).length) c[cid] = diff;
+        }
+        const rm = Object.keys(f.components).filter(cid => !(cid in j.components));
+        if(Object.keys(c).length) out.c = c;
+        if(Object.keys(add).length) out.add = add;
+        if(rm.length) out.rm = rm;
+        if(!same(j.tags, f.tags)) out.tags = j.tags;
+        if(!same(j.meta, f.meta)) out.meta = j.meta;
+        if(j.displayName) out.name = j.displayName;
+        if(!same(j.extras, f.extras)) out.x = j.extras;
+        return out;
+    },
+    /** packItem() backwards: a new item with the saved changes laid over it. null for an item the game no longer has. */
+    unpackItem(p){
+        if(!p) return null;
+        if(p.full) return Item.fromJSON(p.full);
+        if(!Items.has(p.id)) return null;
+        const it = Items.create(p.id, 1);
+        for(const cid of p.rm || []) it.unpackage(cid);
+        for(const [cid, vals] of Object.entries(p.c || {})) if(it.has(cid)) it.get(cid).load(vals);
+        for(const [cid, vals] of Object.entries(p.add || {})){ const C = ItemComponent.get(cid); if(C) it.package(C.fromJSON(vals)); }
+        if(p.tags) it.tags = new Set(p.tags);
+        if(p.meta) it.meta = p.meta;
+        if(p.name) it.displayName = p.name;
+        for(const [k, v] of Object.entries(p.x || {})){ it[k] = v; it._extras.add(k); }
+        it.count = Math.max(1, Math.floor(Number(p.n ?? 1)) || 1);
+        return it;
+    },
+
+    /* ----- blocks and creatures ----- */
+    /** A block -> its id when it has no state, else { id, s: { field: value } } (see packValue). */
+    packBlock(b){
+        const s = {}, ctx = { items: new Map() };
+        for(const k of Object.keys(b)){
+            if(k === 'id') continue;
+            const v = this.packValue(b[k], ctx);
+            if(v !== undefined) s[k] = v;
+        }
+        return Object.keys(s).length ? { id: b.id, s } : b.id;
+    },
+    /**
+     * A block's state value -> JSON. An item becomes { $item, $k } the first time and { $ref: k } after that, so
+     * two fields holding the same item (a farmland seedling and the seed in its slot) still share it after a
+     * load. A Box becomes { $box: [items] }, a Map / Set { $map } / { $set }, Infinity / NaN { $num }.
+     */
+    packValue(v, ctx){
+        if(v === undefined || typeof v === 'function') return undefined;
+        if(typeof v === 'number') return Number.isFinite(v) ? v : { $num: String(v) };
+        if(v === null || typeof v !== 'object') return v;
+        if(v instanceof Item){
+            if(ctx.items.has(v)) return { $ref: ctx.items.get(v) };
+            const k = ctx.items.size;
+            ctx.items.set(v, k);
+            return { $item: this.packItem(v), $k: k };
+        }
+        if(v instanceof Box) return { $box: v.items.map(it => this.packValue(it, ctx) ?? null) };
+        if(v instanceof Map) return { $map: [...v].map(([k, x]) => [this.packValue(k, ctx) ?? null, this.packValue(x, ctx) ?? null]) };
+        if(v instanceof Set) return { $set: [...v].map(x => this.packValue(x, ctx) ?? null) };
+        if(Array.isArray(v)) return v.map(x => this.packValue(x, ctx) ?? null);
+        const o = {};
+        for(const k of Object.keys(v)){ const p = this.packValue(v[k], ctx); if(p !== undefined) o[k] = p; }
+        return o;
+    },
+    /** packValue() backwards (a $box comes back as a new Box; unpackBlock moves its items into the block's own). */
+    unpackValue(p, ctx){
+        if(p === null || typeof p !== 'object') return p;
+        if(Array.isArray(p)) return p.map(x => this.unpackValue(x, ctx));
+        if('$item' in p){ const it = this.unpackItem(p.$item); ctx.items[p.$k] = it; return it; }
+        if('$ref' in p) return ctx.items[p.$ref] ?? null;
+        if('$num' in p) return Number(p.$num);
+        if('$box' in p){
+            const items = p.$box.map(x => this.unpackValue(x, ctx)), box = new Box(Math.max(1, items.length));
+            items.forEach((it, k) => box.setSlot(k, it instanceof Item ? it : null));
+            return box;
+        }
+        if('$map' in p) return new Map(p.$map.map(([k, x]) => [this.unpackValue(k, ctx), this.unpackValue(x, ctx)]));
+        if('$set' in p) return new Set(p.$set.map(x => this.unpackValue(x, ctx)));
+        const o = {};
+        for(const k of Object.keys(p)) o[k] = this.unpackValue(p[k], ctx);
+        return o;
+    },
+    /** Puts a saved block back in cell (x, y). False when that block no longer exists. */
+    unpackBlock(x, y, p){
+        const id = typeof p === 'string' ? p : p && p.id;
+        if(!id || !Blocks.get(id)) return false;
+        const ctx = { items: [] }, state = {}, boxes = {};
+        for(const [k, v] of Object.entries((p && p.s) || {})){
+            const val = this.unpackValue(v, ctx);
+            if(val instanceof Box) boxes[k] = val; else state[k] = val;
+        }
+        setBlock(x, y, id, state);     // init() makes the boxes the block needs (with their slot rules)...
+        const b = blockAt(x, y);
+        Object.assign(b, state);       // ...and may reset values (a machine starts out cold): the saved ones win
+        for(const [k, box] of Object.entries(boxes)){
+            const live = b[k];
+            if(live instanceof Box) for(let s = 0; s < live.size; s++) live.setSlot(s, box.getSlot(s));
+            else b[k] = box;
+        }
+        // the saved field order (which item comes first decides $item / $ref), so saving it again gives the same file
+        for(const k of Object.keys((p && p.s) || {})){ const v = b[k]; delete b[k]; b[k] = v; }
+        return true;
+    },
+    /** A creature -> { type, x, y, ...its plain values, gear } (its type's definition and its motion aren't saved). */
+    packMob(m){
+        const out = { type: m.type, x: m.x, y: m.y };
+        for(const [k, v] of Object.entries(m)){
+            if(this._mobSkip.has(k)) continue;
+            if(typeof v === 'number' ? Number.isFinite(v) : (v === null || typeof v === 'string' || typeof v === 'boolean')) out[k] = v;
+        }
+        if(m.gear) out.gear = Object.fromEntries(Object.entries(m.gear).map(([slot, it]) => [slot, this.packItem(it)]));   // a goblin's weapon and armor
+        return out;
+    },
+
+    /* ----- loading ----- */
+    /**
+     * Lays saved data over the world that was just generated from its seed (at load, before the first frame).
+     * Returns how many saved blocks / items no longer exist in this version (they're left out).
+     */
+    apply(data){
+        const Th = Theaya, N = MAP_COLS * MAP_ROWS, W = data.world, now = sceneTime();
+        if(!Array.isArray(data.map) || data.map[0] !== MAP_COLS || data.map[1] !== MAP_ROWS || W.blocks.length !== N) throw new Error('the map size is different');
+        const at = (a, i) => Array.isArray(a) ? a[i] ?? null : null;
+        const num = (v, d) => v != null && Number.isFinite(Number(v)) ? Number(v) : d;
+        let lost = 0;
+        // the ground first: whether a cell can be walked on depends on it
+        for(let i = 0; i < N; i++){
+            const g = at(W.ground, i), bio = at(W.biome, i), pb = at(W.parentBiome, i), w = at(W.water, i);
+            if(g && groundTypes[g]) Th.ground[i] = g;
+            if(bio) Th.biome[i] = bio;
+            if(pb) Th.parentBiome[i] = pb; else delete Th.parentBiome[i];
+            if(w == null) delete Th.water[i]; else Th.water[i] = num(w, 0);
+            Th.origin[i] = at(W.origin, i);
+        }
+        BiomeHeat.reset(); CaveDepth.reset();   // the biomes may differ from the freshly generated ones
+        // the blocks: empty every cell and its trackers, then put the saved ones back (setBlock rebuilds the trackers)
+        Th.blocks.fill(null, 0, N);
+        for(const set of [Th.trees, Th.plants, Th.lights, Th.hearts, Th.heartStones, Th.built, ...Object.values(Th.machines)]) set.clear();
+        for(let i = 0; i < N; i++){
+            const p = W.blocks[i];
+            if(p == null) continue;
+            const { x, y } = cellXY(i);
+            try { if(!this.unpackBlock(x, y, p)) lost++; }
+            catch(e){ console.warn(`SaveGame: the block at ${x},${y} couldn't be loaded:`, p, e); Th.blocks[i] = null; lost++; }
+        }
+        // the rest of the cells' state (after the blocks: setBlock clears puddles / snow and starts its own timers)
+        const ints = a => (Array.isArray(a) ? a : []).filter(i => Number.isInteger(i) && i >= 0 && i < N);
+        const pairs = a => (Array.isArray(a) ? a : []).filter(e => Array.isArray(e) && Number.isInteger(e[0]) && e[0] >= 0 && e[0] < N);
+        const refill = (set, list) => { set.clear(); for(const i of list) set.add(i); };
+        Th.waterCells = ints(W.waterCells);
+        refill(Th.dried, ints(W.dried)); refill(Th.mud, ints(W.mud)); refill(Th.snow, ints(W.snow));
+        Th.puddles.clear(); for(const [i, n] of pairs(W.puddles)) Th.puddles.set(i, num(n, 1));
+        Th.floorDug.clear(); for(const [i, l, since] of pairs(W.floorDug)) Th.floorDug.set(i, { left: num(l, 0), since: num(since, 0) });
+        // (older saves have none; the first ones were plain cell numbers: those become stone)
+        Th.foundations.clear();
+        for(const e of Array.isArray(W.foundations) ? W.foundations : []){
+            const [i, kind] = Array.isArray(e) ? e : [e, 'stone'];
+            if(Number.isInteger(i) && i >= 0 && i < N && Th.ground[i] === FLOOR) Th.foundations.set(i, FOUNDATION.kinds[kind] ? kind : 'stone');
+        }
+        Th.growing.clear(); for(const [i, t] of pairs(W.growing)) Th.growing.set(i, now + num(t, 0));
+        Th.refilling.clear(); for(const [i, t] of pairs(W.refilling)) Th.refilling.set(i, now + num(t, 0));
+        Th.home = Number.isInteger(W.home) ? W.home : -1;
+        for(let i = 0; i < N; i++){ const { x, y } = cellXY(i); syncCell(x, y); }
+        Th.fullRedraw = true;
+        // the difficulty the world was saved on (it becomes the current setting; it can be changed in Settings)
+        if(DIFFICULTY[data.difficulty]) Difficulty.set(data.difficulty, true, true);
+        // time and weather
+        const C = data.clock || {}, Wd = data.weather || {};
+        Clock.elapsed = num(C.elapsed, Clock.elapsed);
+        Clock.startDay = num(C.startDay, Clock.startDay);
+        Weather.current = Wd.current && _weatherControl[Wd.current.type] ? Wd.current : null;
+        Weather.next = Wd.next && _weatherControl[Wd.next.type] ? Wd.next : null;
+        Weather.lastDay = num(Wd.lastDay, -1);
+        Weather.acc = num(Wd.acc, 0);
+        // levels and skills (unknown skills are left out)
+        const L = data.levels || {};
+        Levels.level = Math.max(1, Math.floor(num(L.level, 1)));
+        Levels.xp = Math.max(0, num(L.xp, 0));
+        Levels.pending = Math.max(0, Math.floor(num(L.pending, 0)));   // a level-up choice that was waiting opens again
+        Skills.levels = {};
+        for(const [id, lv] of Object.entries(data.skills || {})) if(Skills.defs[id]) Skills.levels[id] = Math.max(0, Math.min(Skills.defs[id].max, Math.floor(num(lv, 0))));
+        // the player
+        const P = data.player;
+        for(const k of ['maxHealth', 'health', 'hunger', 'thirst', 'satruation']) player[k] = num(P[k], player[k]);
+        player.poison = P.poison && Number.isFinite(P.poison.left) ? { left: P.poison.left, dps: num(P.poison.dps, 0) } : null;
+        player.regenBuff = P.regenBuff && Number.isFinite(P.regenBuff.left) ? { left: P.regenBuff.left, rate: num(P.regenBuff.rate, 0) } : null;
+        const loadItem = p => {
+            let it = null;
+            try { it = this.unpackItem(p); } catch(e){ console.warn('SaveGame: an item couldn\'t be loaded:', p, e); }
+            if(p && !it) lost++;
+            return it;
+        };
+        const inv = player.inventory;
+        for(let s = 1; s <= inv.slots; s++) inv[s] = loadItem(at(P.inventory, s - 1));
+        inv._changed({ event:'load' });
+        for(const s of ARMOR_SLOTS) player.gear[s].setSlot(0, loadItem(P.gear && P.gear[s]));
+        GameUI.hotbar = Math.max(1, Math.min(inv.hotbar.slots, Math.floor(num(P.hotbar, 1))));
+        Act.job = null; Act.combat = null; Fishing.line = null;
+        const boat = P.boat || {}, c = P.cell;
+        if(boat.aboard && Number.isInteger(boat.cell) && Th.blocks[boat.cell] && Th.blocks[boat.cell].id === 'boat') setBoating(true, boat.cell);
+        const placed = c && Th.zone.inBounds(c.x, c.y) && isPassable(c.x, c.y) && areaZones.home.move(player, c.x, c.y);
+        if(!placed){ if(Boat.aboard) setBoating(false); areaZones.home.move(player, Th.spawn.x, Th.spawn.y); }   // its cell is blocked now: back at camp
+        // structures (goblin camps; an older save has none, and none of their blocks either)
+        Structures.load(data.structures);
+        // the creatures (a type this version doesn't have is left out; the world tops animals up by itself)
+        const M = data.mobs || {};
+        Mobs.list = []; Mobs.occ.clear();
+        Mobs.now = num(M.now, 0); Mobs.spawnTimer = num(M.spawnTimer, 0); Mobs.repopTimer = num(M.repopTimer, 15);
+        for(const s of Array.isArray(M.list) ? M.list : []){
+            if(!s || !CREATURES[s.type] || !Th.zone.inBounds(s.x, s.y) || Mobs.occ.has(cellIndex(s.x, s.y))) continue;
+            const m = Mobs.spawn(s.type, s.x, s.y, { home: Number.isInteger(s.home) ? s.home : null, role: s.role });
+            for(const [k, v] of Object.entries(s)) if(!this._mobSkip.has(k) && (v === null || typeof v !== 'object')) m[k] = v;
+            if(s.gear && typeof s.gear === 'object'){   // its own gear, not the new roll
+                const gear = { weapon: null };
+                for(const slot of ARMOR_SLOTS) gear[slot] = null;
+                for(const slot of Object.keys(gear)) gear[slot] = s.gear[slot] ? loadItem(s.gear[slot]) : null;
+                m.gear = gear;
+            }
+        }
+        Regrowth.timer = num(data.regrowth && data.regrowth.timer, Regrowth.timer);
+        // the world's gamerules and game numbers (an older save has none: the defaults, counting from zero). The numbers
+        // come last: putting the creatures and blocks back above reported moments that mustn't count.
+        GameRules.load(data.gamerules);
+        GameNumbers.load(data.numbers);
+        return lost;
+    },
+    /** '#load': apply the save (the last lines of this file). One that breaks halfway goes back to the start menu with a message. */
+    start(data){
+        let lost = 0, madeIn = GAME_VERSION;
+        try { madeIn = SaveVersion.upgrade(data); lost = this.apply(data); }
+        catch(e){
+            console.error('Loading the saved game failed:', e);
+            SaveStash.setError('apply');
+            Loading.show(T('loading.loading'));
+            location.hash = '';
+            location.reload();
+            return;
+        }
+        // the address bar names the seed now: Restart (or reloading the page) starts a fresh copy of it, not this save again
+        const hash = '#seed=' + LAUNCH.seed;
+        try { history.replaceState(null, '', hash); } catch(e){ try { location.replace(hash); } catch(e2){} }
+        notify(T('load.done', { day: data.day ?? 1 }), '#8fe39a', 5000);
+        if(madeIn !== GAME_VERSION) notify(T('load.upgraded', { from: madeIn, to: GAME_VERSION }), '#a6d8ff', 8000);
+        if(lost) notify(T('load.lost', { n: lost, s: lost === 1 ? '' : 's' }), '#ffb070', 9000);
+    },
+    /** Start menu / pause menu: pick a .malengine file and load it. */
+    async chooseAndLoad(){
+        if(!this.available()){ this.flash(T('load.err.noTool'), '#ff8a7a'); return; }
+        if(this.busy || Menu.launching) return;
+        let file = null;
+        try { file = await MALEngine_Encryption.pickFile(); }
+        catch(e){ this.flash(T('load.err.read'), '#ff8a7a'); return; }
+        if(file) await this.loadFile(file);
+    },
+    /** A save file (picked or dropped): check it, then reload the page into it. A bad file stays here with a message. */
+    loadFile(file){ return this.loadBytes(() => MALEngine_Encryption.readFile(file)); },
+    /** Sealed save bytes (or an async function that gets them: a file, an online slot, this browser's save): check them,
+     *  then reload the page into that save. A bad one stays here with a message. link: the online slot the loaded game
+     *  goes on saving into ({ slot, known }, see SaveSlots), or null. Returns false when nothing was loaded. */
+    async loadBytes(get, link = null){
+        if(!this.available() || this.busy || Menu.launching) return false;
+        this.busy = true;
+        this.flash(T('load.reading'), '#bcd6ff', 60000);
+        try {
+            const bytes = typeof get === 'function' ? await get() : get;
+            if(bytes.length > SAVE_FILE.maxBytes){ this.flash(T('load.err.tooBig'), '#ff8a7a'); return false; }
+            const data = MALEngine_Encryption.decode(bytes, saveOpts());
+            let why = saveProblem(data);   // (a newer version's save, or one too old, is refused here too)
+            if(!why && (!Array.isArray(data.map) || data.map[0] !== MAP_COLS || data.map[1] !== MAP_ROWS)) why = 'map';
+            if(why){ this.flash(T('load.err.' + why), '#ff8a7a', 10000); return false; }
+            if(!SaveStash.put(bytes)){ this.flash(T('load.err.storage'), '#ff8a7a', 10000); return false; }
+            SaveSlots.carry(link);   // the loaded game's online slot (or none), read back after the reload
+            AutoSave.quiet = true;   // this game isn't saved on the way out: the loaded one takes its place
+            this.status = null;
+            this.pendingSub = T('loading.saveSub', { day: data.day ?? 1, seed: data.seed });
+            relaunch('load');
+            return true;
+        } catch(e){
+            const code = saveErrorCode(e);
+            if(code === 'read' || code === 'cloud') console.error('Reading the save failed:', e);
+            // an online slot that couldn't be downloaded says why (an expired sign-in, no connection...)
+            this.flash(code === 'cloud' ? T('load.err.cloudWhy', { why: SaveSlots.why(e.code) }) : T('load.err.' + code), '#ff8a7a', 10000);
+            return false;
+        } finally {
+            this.busy = false;
+        }
+    },
+    /** Can a save file dropped on the page be loaded right now? (the start menu and its Load list, or pause menu > Game Data > Load Save) */
+    dropOk(){ return (Menu.active && (Menu.view === 'main' || Menu.view === 'load') && !Menu.launching) || (GameUI.paused && !GameUI.settingsOpen && GameUI.pauseView === 'load'); },
+};
+
+
+/* ----- The online account and save slots ----- */
+
+/**
+ * Accounts: the engine's MALOnline (male/onlineServices.js), set up in onlineConfig.js. The player signs in on the
+ * home page (index.html); this page shares that sign-in. While MALE_ONLINE_CONFIG is empty (or the scripts are
+ * missing) accounts are off: client stays null, there are no online slots and saves stay in this browser.
+ */
+const TheayaOnline = {
+    client: null,
+    /** setup(): connect the world (its ticks run the client's events) and look up the account's save slots. */
+    connect(world){
+        const cfg = typeof MALE_ONLINE_CONFIG !== 'undefined' ? MALE_ONLINE_CONFIG : null;
+        if(typeof MALOnline === 'undefined' || !cfg || !cfg.url || !cfg.key) return null;
+        try { this.client = world.connectOnline({ url: cfg.url, key: cfg.key, game: SAVE_FILE.game }); }
+        catch(e){ console.warn('Accounts are off:', e); this.client = null; return null; }
+        // online status: friends see "playing World of Theaya" while this page is open, and the account's status records
+        // where it's played from (user_presence.installation_location: 'local' from disk, 'global' on the website)
+        const online = () => {
+            if(this.client.signedIn && !this.client.presence.running) this.client.presence.start({ game: SAVE_FILE.game, installation: World.installation });
+        };
+        this.client.on('signedIn', () => { SaveSlots.refresh(); online(); });
+        this.client.on('signedOut', () => { SaveSlots.list = null; this.client.presence.stop(); });
+        // the server turned the saved sign-in down (MALOnline checks it): saves stay in this browser until signing in again
+        this.client.on('sessionExpired', () => notify(T('cloud.sessionExpired'), '#ffb070', 10000));
+        this.client.ready().then(() => { SaveSlots.refresh(); online(); });
+        return this.client;
+    },
+    get signedIn(){ return !!(this.client && this.client.signedIn); },
+    /** The signed-in account's name for the menus. */
+    displayName(){
+        const me = this.client && this.client.me, u = this.client && this.client.user;
+        return (me && (me.displayName || me.username)) || (u && u.email) || '?';
+    },
+    /** The start menu's account line: who is signed in, or that this is a guest. '' when accounts are off. */
+    accountText(){
+        if(!this.client) return '';
+        if(!this.client.signedIn) return T('menu.guest');
+        return T('menu.signedIn', { name: this.displayName() });
+    },
+};
+
+/**
+ * Saving a game: where it goes. Three places, kept apart on purpose:
+ *   - this browser (the "client" save, AutoSave below): every save of the game being played lands here. A game that
+ *     isn't using an online slot is saved only here.
+ *   - an online slot (SaveSlots): Slot 1 or Slot 2 on the player's account, the same two on the website and on copies
+ *     run from disk. A game uses one only after the player picks it (pause menu > Game Data > Online Save Slots, where
+ *     replacing a save asks first) or loads from it; from then on its auto saves update that slot too.
+ *   - a .malengine file (Game Data > Download Data, SaveGame.download).
+ * Every save notes where it was made (World.installation: 'local' = a copy run from this computer, 'global' = the
+ * website) and with which version. Protections:
+ *   - a save from a newer version, or one older than SaveVersion.OLDEST, can't be loaded: its Load button says why
+ *     (from the version written with the save, before anything is downloaded; SaveGame.loadBytes checks again).
+ *   - an auto save never writes over a slot that changed since this game last saved there (another device, copy or
+ *     tab): the game stops using that slot, says so, and goes on saving in this browser.
+ *   - this browser's save isn't written over by an older version of the game: copies on one computer share it.
+ *   - the account's save from before slots (cloud slot 'auto', 1.0.x) shows as Slot 1 until Slot 1 is first used, and
+ *     this browser's (theaya.autosave) until this version saves one. Neither is ever deleted.
+ */
+const SaveSlots = {
+    IDS: ['slot1', 'slot2'],
+    LEGACY: 'auto',                  // the account's one save before slots (1.0.x auto saves): read, never written or deleted
+    CARRY: 'theaya.slot',            // sessionStorage: the slot link carried across the reload into a save (see the end of the file)
+    current: null,                   // the online slot this game saves into: { slot, known: [savedAt of this game's saves the slot may hold] }, or null
+    list: null,                      // the account's slots once looked up: { slot1, slot2, auto }, each the save's info or null
+    loading: false,
+    error: null,                     // why the last look-up failed (an onlineError code), or null
+    busy: null,                      // the slot being written right now
+    confirm: null,                   // { slot, info } while the "replace this save?" pop-up is open
+    _refreshing: null,
+
+    /** Accounts are on (onlineConfig.js), so there are online slots. */
+    get on(){ return !!TheayaOnline.client; },
+    number(id){ return this.IDS.indexOf(id) + 1; },
+    name(id){ return T('slots.name', { n: this.number(id) }); },
+
+    /** Looks the account's slots up (one request; the menus call it when they open). */
+    refresh(){
+        const c = TheayaOnline.client;
+        if(!c || !c.signedIn){ this.list = null; this.error = null; return Promise.resolve(null); }
+        if(this._refreshing) return this._refreshing;
+        this.loading = true;
+        return this._refreshing = c.saves.list()
+            .then(rows => {
+                const by = { slot1: null, slot2: null, auto: null };
+                for(const r of rows || []) if(r && r.slot in by) by[r.slot] = r;
+                this.list = by; this.error = null;
+                return by;
+            })
+            .catch(e => { console.warn("Save slots: the account's slots couldn't be read:", e); this.error = (e && e.code) || 'server'; return null; })
+            .finally(() => { this.loading = false; this._refreshing = null; });
+    },
+    /** What a slot holds as the menus show it: its save's info, or for Slot 1 before it's used, the earlier auto save (legacy). */
+    shown(id){
+        const L = this.list;
+        if(!L) return null;
+        if(L[id]) return L[id];
+        return id === 'slot1' && L.auto ? Object.assign({}, L.auto, { legacy: true }) : null;
+    },
+    /** The version a save was made with: from a slot's info, or from this browser's save meta. */
+    versionOf(s){ return (s && ((s.meta && s.meta.gameVersion) || s.version || s.gameVersion)) || null; },
+    /** Why this game can't load a save (a slot's info or the browser's meta): 'newer' | 'older' | 'damaged', or null. */
+    problem(s){
+        if(!s) return null;
+        const v = this.versionOf(s);
+        return SaveVersion.problem({ gameVersion: v == null ? undefined : String(v) });
+    },
+    /** A save's details for the menus: 'Day 12 · Normal · v1.1.0 · local'. */
+    details(m){
+        m = m || {};
+        const parts = [T('slots.day', { day: m.day ?? 1 })];
+        if(Difficulty.levels.includes(m.difficulty)) parts.push(T('difficulty.' + m.difficulty));
+        if(m.gameVersion) parts.push('v' + m.gameVersion);
+        if(m.installation === 'local' || m.installation === 'global') parts.push(T('slots.where.' + m.installation));
+        return parts.join(' · ');
+    },
+    /** When a save was made, for the menus (in the player's language). */
+    when(iso){
+        const locales = { english:'en', japanese:'ja', dutch:'nl' };
+        try { return new Date(iso).toLocaleString(locales[currentLanguage()] || undefined, { dateStyle:'medium', timeStyle:'short' }); }
+        catch(e){ return ''; }
+    },
+    /** Why a slot wasn't written or read, as a phrase for the messages (an onlineError code in). */
+    why(code){
+        const known = ['network', 'not_signed_in', 'no_permission', 'too_big', 'not_set_up'];
+        return T('cloud.why.' + (known.includes(code) ? code : 'other'), { code: code || '?' });
+    },
+
+    /* ----- the slot this game uses ----- */
+    /** Does the account's slot (its info now) hold one of this game's own saves? Only then may an auto save replace it. */
+    ours(info){
+        const cur = this.current;
+        return !!(cur && info && info.meta && cur.known.includes(info.meta.savedAt));
+    },
+    /** This game is about to put the save made at `savedAt` in its slot. */
+    remember(savedAt){
+        const cur = this.current;
+        if(!cur || !savedAt || cur.known.includes(savedAt)) return;
+        cur.known.push(savedAt);
+        if(cur.known.length > 6) cur.known.splice(0, cur.known.length - 6);
+    },
+    /** Stop using the online slot: the game goes on saving in this browser only. */
+    drop(){
+        this.current = null;
+        AutoSave.updateLink();
+    },
+    /** Keeps the slot link across the page reload into a save (SaveGame.loadBytes, ReloadResume); null forgets it. */
+    carry(link){
+        try {
+            if(link && this.IDS.includes(link.slot)) sessionStorage.setItem(this.CARRY, JSON.stringify(link));
+            else sessionStorage.removeItem(this.CARRY);
+        } catch(e){}
+    },
+    /** The carried slot link (taken: it's read once), or null. */
+    takeCarried(){
+        let raw = null;
+        try { raw = JSON.parse(sessionStorage.getItem(this.CARRY) || 'null'); sessionStorage.removeItem(this.CARRY); } catch(e){}
+        return this.link(raw);
+    },
+    /** A slot link read back from storage, checked: { slot, known } or null. */
+    link(raw){
+        if(!raw || !this.IDS.includes(raw.slot)) return null;
+        return { slot: raw.slot, known: Array.isArray(raw.known) ? raw.known.filter(s => typeof s === 'string').slice(-6) : [] };
+    },
+
+    /* ----- writing ----- */
+    /** Uploads a save into a slot; resolves to the slot's new info (or throws an onlineError). */
+    async upload(id, bytes, meta){
+        this.busy = id;
+        try {
+            const info = await TheayaOnline.client.saves.save(id, bytes, { name: id, version: GAME_VERSION, meta });
+            if(this.list) this.list[id] = info;
+            return info;
+        } finally { this.busy = null; }
+    },
+    /**
+     * An auto save (or Save to Client) of a game that uses a slot: written there too, unless the slot changed since this
+     * game last saved it (another device or copy) or now holds a newer version's save; then the game stops using it and
+     * says so. Resolves to true, or why not: 'changed' | 'newer' | an onlineError code. null when no slot is used.
+     */
+    autoUpload(bytes, meta){
+        const cur = this.current, c = TheayaOnline.client;
+        if(!cur) return null;
+        if(!c || !c.signedIn) return Promise.resolve('not_signed_in');
+        const id = cur.slot;
+        this.remember(meta.savedAt);
+        return (async () => {
+            try {
+                const info = await c.saves.info(id);
+                if(info && !this.ours(info)){
+                    const why = this.problem(info) === 'newer' ? 'newer' : 'changed';
+                    if(this.current && this.current.slot === id) this.drop();
+                    notify(T('slots.' + why + 'Elsewhere', { n: this.number(id) }), '#ffb070', 12000);
+                    return why;
+                }
+                await this.upload(id, bytes, meta);
+                return true;
+            } catch(e){
+                console.warn('Save slots: ' + id + " wasn't saved:", e);
+                return (e && e.code) || 'server';
+            }
+        })();
+    },
+    /**
+     * Pause menu > Game Data > Online Save Slots: save this game into a slot and use it from now on. A slot holding
+     * another save asks first (the pop-up; choose(id, true) replaces it); the slot this game already uses doesn't.
+     */
+    async choose(id, confirmed = false){
+        const c = TheayaOnline.client;
+        if(!c || !c.signedIn || this.busy || !AutoSave.can()) return;
+        const n = this.number(id);
+        this.busy = id;
+        SaveGame.flash(T('autosave.saving'), '#e8e8e8', 30000);
+        let info = null;
+        try {
+            info = await c.saves.info(id);
+            if(!info && id === 'slot1'){ const old = await c.saves.info(this.LEGACY); if(old) info = Object.assign({}, old, { legacy: true }); }
+        } catch(e){
+            this.busy = null;
+            SaveGame.flash(T('slots.saveFailed', { n, why: this.why(e && e.code) }), '#ff8a7a', 12000);
+            return;
+        }
+        this.busy = null;
+        const mine = info && !info.legacy && this.current && this.current.slot === id && this.ours(info);
+        if(info && !mine && !confirmed){ this.confirm = { slot: id, info }; SaveGame.status = null; return; }
+        this.confirm = null;
+        let data, bytes;
+        try { data = SaveGame.capture(); bytes = MALEngine_Encryption.encode(data, saveOpts()); }
+        catch(e){ console.error('Saving the game failed:', e); SaveGame.flash(T('save.failed'), '#ff8a7a', 10000); return; }
+        const meta = AutoSave.metaOf(data);
+        try { await this.upload(id, bytes, meta); }
+        catch(e){
+            console.warn('Save slots: ' + id + " wasn't saved:", e);
+            SaveGame.flash(T('slots.saveFailed', { n, why: this.why(e && e.code) }), '#ff8a7a', 12000);
+            return;
+        }
+        this.current = { slot: id, known: [meta.savedAt] };
+        AutoSave.lastAt = performance.now();
+        AutoSave.lastBytes = bytes;
+        AutoSave.writeLocal(bytes, meta);   // this browser's copy, which names the slot now
+        SaveGame.flash(T('slots.saved', { n }), '#8fe39a', 10000);
+    },
+
+    /* ----- loading ----- */
+    /** Loads a slot's save (this game ends). The loaded game uses that slot from then on. */
+    load(id){
+        const info = this.shown(id), c = TheayaOnline.client;
+        if(!info || !c || this.problem(info)) return;
+        const from = info.legacy ? this.LEGACY : id;
+        return SaveGame.loadBytes(async () => {
+            const bytes = await c.saves.load(from);
+            if(!bytes) throw new onlineError('That save is no longer on the account', 'not_found');
+            return bytes;
+        }, { slot: id, known: info.meta && info.meta.savedAt ? [info.meta.savedAt] : [] });
+    },
+};
+
+
+/* ----- The client save (auto save) and dropped save files ----- */
+
+/**
+ * This browser's save (the client save) and the auto save; see SaveSlots above for the whole picture. The game being
+ * played is saved at every in-game midnight (AutoSave.tick in gameTick) and when the player leaves: pause menu > Main
+ * Menu / Return to Home Page (leave(), which waits for the slot's copy, at most 8 s), the tab hidden, or the page closed
+ * or reloaded (onHide). Never in the tutorial or the start menu's backdrop world. Each save goes to this browser (KEY:
+ * the sealed .malengine bytes, base64; META: what the menus show, and the slot link) and, when the game uses an online
+ * slot, to that slot (SaveSlots.autoUpload). Start menu > Continue (resume) loads this browser's save, and a game that
+ * was using a slot goes on using it. Game Data > Save to Client (saveNow) saves right away.
+ */
+const AutoSave = {
+    KEY: 'theaya.save.' + World.installation,             // (World.installation: 'local' or 'global', where this copy runs)
+    META: 'theaya.save.' + World.installation + '.meta',  // { savedAt, day, seed, difficulty, gameVersion, installation, slot, known }
+    LEGACY: 'theaya.autosave',                            // this browser's save before slots (1.0.x): read when there's no new one, never written
+    LEGACY_META: 'theaya.autosave.meta',
+    HIDE_GAP_MS: 10000,      // onHide skips a save this soon after the last one (pagehide right after leave())
+    LEAVE_WAIT_MS: 8000,     // leave() waits at most this long for the slot's copy
+    lastDay: null,           // the midnight count of the last tick: a different one means 00:00 passed
+    lastAt: -Infinity,       // performance.now() of the last save
+    lastMeta: null,          // the browser meta of this page's last save
+    leaving: false,          // leave() is waiting for the slot's copy
+    quiet: false,            // the page is going away into another save: this game isn't saved on the way out (SaveGame.loadBytes)
+    _local: undefined,       // localMeta() cache (undefined = not read yet)
+    _cloudWarned: false,
+    _newerWarned: false,
+
+    /** A game is being played that can be saved (not the start menu, the tutorial, or a save that failed to load). */
+    can(){ return Theaya.ready && !Menu.active && SaveGame.canSave(); },
+
+    /** Every game tick (after the clock moves): in-game midnight (00:00) saves the game. */
+    tick(){
+        if(!this.can()) return;
+        // the clock's day starts at sunrise (06:00), so count midnights instead: 00:00 is 3/4 of the way through a clock day
+        const d = Math.floor(Clock.elapsed / Clock.day + 0.25);
+        if(this.lastDay === null || d === this.lastDay){ this.lastDay = d; return; }
+        this.lastDay = d;
+        const r = this.save();
+        if(!r) return;
+        if(r.local === true) notify(T('autosave.done', { day: r.meta.day }), '#8fe39a', 3500);
+        if(r.cloud) r.cloud.then(res => this.cloudFailed(res, r.slot));
+    },
+    /** A slot's copy that didn't happen, told once per game ('changed' / 'newer' are told by SaveSlots already). */
+    cloudFailed(res, slot){
+        if(res === true || res === 'changed' || res === 'newer' || this._cloudWarned) return;
+        this._cloudWarned = true;
+        notify(T('autosave.cloudFailed', { n: SaveSlots.number(slot), why: SaveSlots.why(res) }), '#ffb070', 10000);
+    },
+
+    /** What a save notes about itself (the menus show it): when, which day, version and where (World.installation). */
+    metaOf(data){
+        return { savedAt: data.savedAt, day: data.day, seed: data.seed, difficulty: data.difficulty, gameVersion: GAME_VERSION, installation: World.installation };
+    },
+    /**
+     * Saves the game being played now: in this browser, and in its online slot when it uses one. Returns { meta, slot
+     * (the slot it went to, or null), local (true, false, or 'newer': a newer version's save is here and was kept),
+     * cloud (a promise of true / why not, or null) }, or null when nothing could be saved.
+     */
+    save(){
+        if(!this.can()) return null;
+        let data, bytes;
+        try { data = SaveGame.capture(); bytes = MALEngine_Encryption.encode(data, saveOpts()); }
+        catch(e){ console.error('Auto save failed:', e); notify(T('autosave.failed'), '#ff8a7a', 6000); return null; }
+        const meta = this.metaOf(data);
+        this.lastAt = performance.now();
+        this.lastBytes = bytes;   // ReloadResume reuses a save made right as the page goes away
+        const slot = SaveSlots.current ? SaveSlots.current.slot : null;
+        const cloud = SaveSlots.autoUpload(bytes, meta);   // (first: it notes this save as one the slot may hold, which the browser's copy records)
+        const local = this.writeLocal(bytes, meta);
+        if(local === false && !cloud) notify(T('autosave.failed'), '#ff8a7a', 6000);
+        return { meta, slot, local, cloud };
+    },
+    /**
+     * Writes this browser's save, with the slot link. Not over a newer version's save: copies of the game on one
+     * computer share this browser's storage (World.installation 'local'), and an older copy couldn't load it anyway.
+     */
+    writeLocal(bytes, meta){
+        const here = this.localMeta(true);
+        if(here && !here.legacy && SaveSlots.problem(here) === 'newer'){
+            if(!this._newerWarned){ this._newerWarned = true; notify(T('autosave.newerHere', { version: here.gameVersion }), '#ffb070', 10000); }
+            return 'newer';
+        }
+        const cur = SaveSlots.current;
+        const m = Object.assign({}, meta, { slot: cur ? cur.slot : null, known: cur ? cur.known.slice() : [] });
+        try {
+            localStorage.setItem(this.KEY, MALEngine_Encryption.toBase64(bytes));
+            localStorage.setItem(this.META, JSON.stringify(m));
+            this._local = m; this.lastMeta = m;
+            return true;
+        } catch(e){ console.warn("Auto save: this browser's storage refused it:", e); return false; }
+    },
+    /** The browser's save names the slot this game uses: written again when that changes (only while it's this game's save). */
+    updateLink(){
+        const m = this.localMeta(true), last = this.lastMeta;
+        if(!m || m.legacy || !last || m.savedAt !== last.savedAt) return;
+        const cur = SaveSlots.current;
+        m.slot = cur ? cur.slot : null;
+        m.known = cur ? cur.known.slice() : [];
+        try { localStorage.setItem(this.META, JSON.stringify(m)); this._local = m; this.lastMeta = m; } catch(e){}
+    },
+    /** This browser's save meta (the one from before slots, marked legacy, when there's no new one), or null. fresh: read it again. */
+    localMeta(fresh){
+        if(this._local !== undefined && !fresh) return this._local;
+        const read = (key, metaKey, legacy) => {
+            try {
+                const m = JSON.parse(localStorage.getItem(metaKey) || 'null');
+                if(!m || !m.savedAt || !localStorage.getItem(key)) return null;
+                if(legacy) m.legacy = true;
+                return m;
+            } catch(e){ return null; }
+        };
+        return this._local = read(this.KEY, this.META, false) || read(this.LEGACY, this.LEGACY_META, true);
+    },
+    /** This browser's save, as sealed bytes. */
+    localBytes(){
+        const m = this.localMeta();
+        const text = m ? localStorage.getItem(m.legacy ? this.LEGACY : this.KEY) : null;
+        if(!text) throw new Error('No save in this browser');
+        return MALEngine_Encryption.fromBase64(text);
+    },
+    /** The start menu's line under Continue. */
+    describe(m){
+        const where = !m.legacy && SaveSlots.IDS.includes(m.slot) ? T('menu.where.slot', { n: SaveSlots.number(m.slot) }) : T('menu.where.local');
+        return T('menu.continueDesc', { day: m.day ?? 1, when: SaveSlots.when(m.savedAt), where });
+    },
+    /** Start menu > Continue: load this browser's save. A game that was using an online slot goes on using it. */
+    async resume(){
+        const m = this.localMeta(true);
+        if(!m || SaveSlots.problem(m)) return;
+        await SaveGame.loadBytes(() => this.localBytes(), m.legacy ? null : SaveSlots.link(m));
+    },
+    /**
+     * Pause menu > Game Data > Save to Client: save now, in this browser and (when the game uses one) its online slot,
+     * the same way an auto save does. The outcome goes in the pause menu's message line (SaveGame.flash).
+     */
+    saveNow(){
+        const r = this.save();
+        if(!r){ SaveGame.flash(T('save.failed'), '#ff8a7a', 10000); return; }
+        const local = r.local === true, n = SaveSlots.number(r.slot);
+        const notLocal = () => r.local === 'newer' ? T('autosave.newerHere', { version: (this.localMeta(true) || {}).gameVersion || '?' }) : T('save.failed');
+        if(!r.cloud){ SaveGame.flash(local ? T('save.clientLocal') : notLocal(), local ? '#8fe39a' : '#ff8a7a', 10000); return; }
+        SaveGame.flash(T('autosave.saving'), '#e8e8e8', 30000);
+        r.cloud.then(res => {
+            if(res === true) SaveGame.flash(local ? T('save.clientBoth', { n }) : T('save.clientCloud', { n }), '#8fe39a', 10000);
+            else if(res === 'changed' || res === 'newer') SaveGame.flash(T('slots.' + res + 'Elsewhere', { n }), '#ffb070', 12000);
+            else if(local) SaveGame.flash(T('save.clientCloudFailed', { n, why: SaveSlots.why(res) }), '#ffb070', 12000);
+            else SaveGame.flash(notLocal(), '#ff8a7a', 12000);
+        });
+    },
+
+    /** Pause menu > Main Menu / Return to Home Page: save, wait for the slot's copy (briefly), then go(). */
+    async leave(go){
+        if(this.leaving) return;
+        const r = this.save();
+        if(r && r.cloud){
+            this.leaving = true;
+            await Promise.race([r.cloud, new Promise(res => setTimeout(res, this.LEAVE_WAIT_MS))]);
+            this.leaving = false;
+        }
+        go();
+    },
+    /** The tab was hidden or the page is going away: save (this browser's copy is written right away). */
+    onHide(){
+        if(this.leaving || this.quiet || performance.now() - this.lastAt < this.HIDE_GAP_MS) return;
+        this.save();
+    },
+};
+document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'hidden') AutoSave.onHide(); });
+window.addEventListener('pagehide', () => { AutoSave.onHide(); ReloadResume.onPageHide(); });   // a reload carries on this game (ReloadResume)
+// Dropping a save file on the page loads it (start menu, pause menu > Game Data > Load Save). Any other time it only says where
+// to go: the browser would otherwise open the dropped file in place of the game.
+{
+    const hasFiles = e => !!(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files'));
+    window.addEventListener('dragover', e => {
+        if(!hasFiles(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+    });
+    window.addEventListener('drop', e => {
+        if(!hasFiles(e)) return;
+        e.preventDefault();
+        const file = e.dataTransfer.files && e.dataTransfer.files[0];
+        if(!file) return;
+        if(SaveGame.dropOk()) SaveGame.loadFile(file);
+        else if(GameUI.paused || Menu.active) SaveGame.flash(T('load.dropHint'), '#ffd75e');
+        else notify(T('load.dropHint'), '#ffd75e');
+    });
+}
+
+
+
+/* ---------------------------------------------------------------------
+ * 9. Game UI
+ *   Input: the mouse cursor, the GameUI state, the controls (binds, the controller: Pad / PadNav / PadSnap, Keys) and
+ *   what clicks and keys do. Drawing: the terrain, the world overlay, the player and creatures, light and weather, the
+ *   HUD (stats, hotbar, inventory, stations, the action wheel, toasts, tooltips), item icons, the pause menu, settings
+ *   and the slot lists. Then the start menu and the tutorial, and the profile menu.
+ * --------------------------------------------------------------------- */
+
+
+/* ----- Input and the GameUI state ----- */
+
+/* ----- Mouse cursors -----
+ * The game's own cursor images (Assets/world_of_theaya/cursors, see its README): 32 px PNGs, plus 64 px ones
+ * for high-DPI screens through CSS image-set. Cursor.set(kind) swaps the page's cursor (only when it changes);
+ * the HUD picks the kind every frame (Cursor.update in hudLayer.render, from what is under the mouse).
+ * `fallback` is the browser's own cursor, used while an image loads or if it can't.
+ */
+const Cursor = {
+    dir: 'Assets/world_of_theaya/cursors/',
+    /** On-screen size in CSS pixels: 24 or 32 (the folders that exist; each also needs its double for high-DPI screens). */
+    size: 24,
+    /** Hotspots are in 32 px coordinates (as in cursors.json `hotspot32`) and scale with `size`. */
+    kinds: {
+        default: { hotspot:[3, 3],   fallback:'default' },
+        pointer: { hotspot:[12, 2],  fallback:'pointer' },      // buttons, item slots, recipes
+        grab:    { hotspot:[16, 14], fallback:'grabbing' },     // dragging an item stack
+        mine:    { hotspot:[4, 5],   fallback:'pointer' },      // pickaxe / shovel on a block or floor
+        attack:  { hotspot:[3, 3],   fallback:'pointer' },      // melee attack on a creature
+        chop:    { hotspot:[3, 8],   fallback:'pointer' },      // axe on a tree / wood
+        farm:    { hotspot:[3, 13],  fallback:'pointer' },      // hoe / seeds
+        build:   { hotspot:[5, 15],  fallback:'pointer' },      // placing a block
+        aim:     { hotspot:[16, 16], fallback:'crosshair' },    // ranged attack, casting a fishing line
+        wait:    { hotspot:[16, 16], fallback:'wait' },         // loading / reading a save
+        blocked: { hotspot:[16, 16], fallback:'not-allowed' },  // the click can't do that right now
+        text:    { hotspot:[16, 16], fallback:'text' },         // text boxes
+    },
+    current: null,
+    _css: {},
+    /** The CSS cursor value for a kind (image-set when the browser takes it, else the 32 px image). */
+    css(kind){
+        if(this._css[kind]) return this._css[kind];
+        const k = this.kinds[kind] || this.kinds.default, s = this.size;
+        const [hx, hy] = k.hotspot.map(v => Math.round(v * s / 32));
+        const file = size => `url("${this.dir}${size}/cursor_${kind}.png")`;
+        const tail = ` ${hx} ${hy}, ${k.fallback}`;
+        const tryOn = document.createElement('div').style;   // keeps the first form this browser accepts
+        for(const v of [`image-set(${file(s)} 1x, ${file(s * 2)} 2x)${tail}`, `-webkit-image-set(${file(s)} 1x, ${file(s * 2)} 2x)${tail}`, file(s) + tail]){
+            tryOn.cursor = v;
+            if(tryOn.cursor) return this._css[kind] = tryOn.cursor;   // as the browser writes it back (set compares with it)
+        }
+        return this._css[kind] = k.fallback;
+    },
+    set(kind){
+        if(!this.kinds[kind]) kind = 'default';
+        const pad = !!this.pad;   // (set by Pad.wake / Pad.sleep: Pad is declared further down)
+        const v = pad ? 'none' : this.css(kind);   // with a controller the real cursor hides: padImage draws this one
+        if(kind !== this.current || pad !== this._pad){ this.current = kind; this._pad = pad; document.documentElement.style.cursor = v; }
+        // p5's cursor() writes on the canvas itself (the engine's uiTextBox does on hover): put ours back
+        const cv = document.querySelector('canvas');
+        if(cv && cv.style.cursor !== v) cv.style.cursor = v;
+        this.padImage(pad && !PadSnap.on() ? kind : null);   // (snap mode: no cursor, the selection is drawn instead)
+    },
+    /** The controller's cursor: the same image, as an <img> that follows Pad.x / Pad.y (null hides it). */
+    padImage(kind){
+        let el = this._padEl;
+        if(!kind){ if(el) el.style.display = 'none'; return; }
+        if(!el){
+            el = this._padEl = document.createElement('img');
+            Object.assign(el.style, { position: 'fixed', pointerEvents: 'none', zIndex: 999, width: this.size + 'px', height: this.size + 'px', left: '0', top: '0', willChange: 'transform' });
+            document.body.appendChild(el);
+        }
+        const k = this.kinds[kind] || this.kinds.default, [hx, hy] = k.hotspot.map(v => Math.round(v * this.size / 32));
+        const src = `${this.dir}${this.size * 2}/cursor_${kind}.png`;
+        if(el.dataset.kind !== kind){ el.dataset.kind = kind; el.src = src; }
+        el.style.display = '';
+        // on the screen's own pixels, not whole CSS pixels: finer steps on a high-DPI screen, and still sharp
+        // (an image at a position between real pixels is drawn blurred)
+        const dpr = window.devicePixelRatio || 1, px = v => Math.round(v * dpr) / dpr;
+        el.style.transform = `translate(${px(this.padX - hx)}px, ${px(this.padY - hy)}px)`;
+    },
+    /** Give an element (the start menu's seed <input>) a cursor of its own. */
+    style(el, kind){ el.style.cursor = this.css(kind); },
+    /** Load every image up front, so the first switch to a cursor doesn't flash the browser's one. */
+    preload(){ for(const kind in this.kinds) for(const size of [this.size, this.size * 2]) new Image().src = `${this.dir}${size}/cursor_${kind}.png`; },
+
+    /** What the mouse is over this frame. Called by the HUD after it laid out its regions. */
+    update(){ this.set(this.pick()); },
+    pick(){
+        if(Menu.launching || !Loading.hidden || SaveGame.busy) return 'wait';
+        if(GameUI.press && GameUI.press.dragging) return 'grab';
+        const hit = uiHit(mouse.rawX, mouse.rawY);
+        if(hit) return this.forRegion(hit);
+        if(Menu.active || GameUI.paused || GameUI.wheel) return 'default';
+        return GameUI.quick ? this.forAction(GameUI.quick.q, GameUI.quick.x, GameUI.quick.y) : 'default';
+    },
+    forRegion(r){
+        if(r.text) return 'text';
+        switch(r.kind){
+            case 'button': case 'wheelOption': return (r.kind === 'button' ? r.enabled : r.option.enabled) === false ? 'blocked' : 'pointer';
+            case 'slot': return refItem(r.ref) ? 'pointer' : 'default';
+            case 'recipe': case 'clock': case 'scrollbar':
+            case 'dumpSlider': case 'itemSlider': case 'slider': return 'pointer';
+            default: return 'default';
+        }
+    },
+    /** A left-click quick action (quickActionFor) on cell (x, y): which tool it uses. */
+    forAction(q, x, y){
+        if(q.reason) return 'blocked';
+        if(q.cursor) return q.cursor;
+        const held = heldItem();
+        if(q.mob) return weaponInfo(held).kind === 'ranged' ? 'aim' : 'attack';
+        if(rodStats(held)) return 'aim';
+        if(held instanceof BlockItem) return 'build';
+        if(held instanceof CropSeedItem || isHoe(held)) return 'farm';
+        if(waterOf(held)) return 'pointer';
+        const b = blockAt(x, y), def = b && Blocks.get(b.id);
+        if(def && def.tool === 'axe') return 'chop';
+        return held && typeof held.get === 'function' && held.get('mining') ? 'mine' : 'pointer';
+    },
+};
+
 const GameUI = {
     choice: null,         // { options: [skill ids] } while the level-up pick is open (the world waits)
     skillsOpen: false,    // K: the skills panel
@@ -8872,22 +9901,6 @@ const GameUI = {
     settingsView: null,   // a page of it: null (the settings themselves) | 'controls' | 'audio'
     calendar: null,      // { year, month } the calendar under the clock shows (month -1 = new year day), null = folded up
 };
-
-/*
- * Dev switches for testing, all off for players. Turn one on here, or from the browser console while playing
- * (_devSecrets.audioTest = true). Keys for them are fixed keyboard keys read by DevTools.tick() every game tick;
- * they aren't in the Controls panel, and they do nothing while typing in a text field.
- *   immortal      the player doesn't die at 0 health
- *   audioTest     Y plays the player's hurt sound (THEAYA_SOUNDS entity/player/hurt.synth) through
- *                 TheayaAudio.preview, so a change to its synth in the console is heard on the next press
- *   adminConsole  the admin console (Enter, world_of_theaya_console.js) opens for everyone, signed in or not;
- *                 otherwise only an account with the 'admin' role (MALOnline) gets it
- */
-const _devSecrets = {
-    immortal:false,
-    audioTest:true,
-    adminConsole:false,
-};
 const DevTools = {
     _was: {},
     /** A fixed keyboard key going down this tick ('key@y'). */
@@ -8902,6 +9915,103 @@ const DevTools = {
             const voice = TheayaAudio.preview('entity/player/hurt.synth');
             console.info('[dev secrets] audioTest: entity/player/hurt.synth ' + (voice ? 'played' : 'could not play (see the warning above)'));
         }
+        ZeawendTester.tick();
+    },
+};
+
+/**
+ * The Zeawend tester (_devSecrets.zeawend): a dev panel for the 'zeawend' font (male/zeawend.js). It opens
+ * on the first tick with the switch on, and U shows / hides it (DevTools keys: not in the Controls panel).
+ * Its line is a uiTextBox for Latin spelling; above it the text is drawn in glyphs (textFont('zeawend'),
+ * through the p5 hook), under it every reading (Zeawend.read), then a table of every glyph (a click adds
+ * its spelling). Like the admin console, the line only takes the focus right after it's drawn (_focusNext).
+ */
+const ZeawendTester = {
+    open: false,
+    box: null,
+    _opened: false,       // opened once by itself (the first tick with the switch on)
+    _focusNext: false,
+    READINGS: ['latin', 'ipa', 'english', 'japanese', 'dutch'],
+    KEY: 'key@u',
+    available(){ return !!_devSecrets.zeawend && typeof Zeawend !== 'undefined'; },
+    ensureBox(){
+        if(this.box) return this.box;
+        const b = this.box = new uiTextBox(0, 0, 400, 30, { maxLength: 120, value: 'zeawend', format: { text: { size: 15 }, padding: 9, radius: 6,
+            colors: { base:'#0b0e15', focus:'#0b0e15', outline:'rgba(255,255,255,0.18)', outlineFocus:'#ffd75e' } } }, 'theaya_hud');
+        b.on('cancel', () => b.blur());
+        return b;
+    },
+    show(){ this.open = true; this.ensureBox(); this._focusNext = true; },
+    hide(){ this.open = false; this._focusNext = false; if(this.box) this.box.blur(); },
+    add(spelling){
+        const b = this.ensureBox();
+        b.value = (b.value + spelling).slice(0, b.maxLength || 120);
+        this._focusNext = true;
+    },
+    /** Every tick (DevTools.tick): opens by itself once, U toggles it, closes when the switch goes off. */
+    tick(){
+        if(!this.available()){ if(this.open) this.hide(); return; }
+        if(!this._opened && Theaya.ready && !Menu.active){ this._opened = true; this.show(); }
+        if(DevTools.pressed(this.KEY)) this.open ? this.hide() : this.show();
+    },
+    /** handleInput: a click on the panel is the tester's (the world never gets it). Returns true when it took the input. */
+    input(hit){
+        if(!this.open || !hit || hit.kind !== 'zeawend') return false;
+        if(Keys.pressed('mouse@left')){
+            if(hit.letter) this.add(hit.letter);
+            else if(hit.clear){ this.ensureBox().clear(); this._focusNext = true; }
+            else if(hit.line) this._focusNext = true;
+        }
+        return true;
+    },
+    layout(){
+        const w = Math.min(760, width - 24), x = Math.round((width - w) / 2);
+        const cols = Math.max(6, Math.floor((w - 24) / 52)), rows = Math.ceil(Zeawend.LETTERS.length / cols);
+        const y = Math.max(12, Math.round(height * 0.12));
+        const glyphY = y + 34, lineY = glyphY + 66, readY = lineY + 42, tableY = readY + this.READINGS.length * 18 + 10;
+        return { x, y, w, cols, rows, glyphY, lineY, readY, tableY, h: tableY + rows * 58 + 30 - y };
+    },
+    /** hudLayer.render, in the game (not on the start menu or the pause menu). */
+    draw(){
+        if(!this.open || !this.available()) return;
+        const L = this.layout(), b = this.ensureBox(), value = b.value;
+        push();
+        panel(L.x, L.y, L.w, L.h, T('dev.zeawend.title'), { kind:'zeawend' });
+        // the text in glyphs
+        noStroke(); fill(255, 250, 235); rect(L.x + 12, L.glyphY, L.w - 24, 58, 6);
+        fill(24, 26, 32); textFont('zeawend'); textSize(40); textAlign(LEFT, CENTER);
+        let shown = value;
+        while(shown.length && textWidth(shown) > L.w - 44) shown = shown.slice(1);   // (too long: its end shows)
+        text(shown, L.x + 22, L.glyphY + 29);
+        // the line
+        textFont(hudFont());
+        b.placeholder = T('dev.zeawend.placeholder');
+        b.place(L.x + 12, L.lineY, L.w - 104, 32).render();
+        if(this._focusNext){ this._focusNext = false; b.focus(); b.select(b.value.length); }
+        region(L.x + 12, L.lineY, L.w - 104, 32, { kind:'zeawend', line: true, text: true });
+        Object.assign(button(L.x + L.w - 84, L.lineY, 72, 32, T('dev.zeawend.clear'), true, null, true), { kind:'zeawend', clear: true });
+        // its readings
+        textSize(13); textAlign(LEFT, TOP);
+        this.READINGS.forEach((lang, i) => {
+            const y = L.readY + i * 18;
+            fill(150, 160, 180); text(T('dev.zeawend.read.' + lang), L.x + 16, y);
+            fill(235); text(Zeawend.read(value, lang), L.x + 110, y);
+        });
+        // every glyph: its spelling and Japanese reading under it; a click adds it to the line
+        const cw = (L.w - 24) / L.cols, mx = mouse.rawX, my = mouse.rawY;
+        Zeawend.LETTERS.forEach((Lt, i) => {
+            const cx = L.x + 12 + (i % L.cols) * cw, cy = L.tableY + Math.floor(i / L.cols) * 58;
+            const over = mx >= cx && mx <= cx + cw - 4 && my >= cy && my <= cy + 54;
+            noStroke(); fill(over ? 255 : 245, over ? 240 : 240, over ? 200 : 228); rect(cx, cy, cw - 4, 54, 5);
+            fill(24, 26, 32); textFont('zeawend'); textSize(26); textAlign(CENTER, CENTER);
+            text(Lt.latin, cx + (cw - 4) / 2, cy + 20);
+            textFont(hudFont()); textSize(10); fill(70, 74, 86);
+            text(Lt.latin + '  ' + Zeawend.read(Lt.latin, 'japanese'), cx + (cw - 4) / 2, cy + 45);
+            region(cx, cy, cw - 4, 54, { kind:'zeawend', letter: Lt.latin });
+        });
+        textSize(10.5); fill(140, 148, 165); textAlign(LEFT, TOP);
+        text(T('dev.zeawend.keys', { key: 'U' }), L.x + 14, L.y + L.h - 20);
+        pop();
     },
 };
 
@@ -10381,6 +11491,7 @@ function handleInput(){
     // (the controller's snap selection on a cell: whatever HUD is drawn over that cell doesn't take its presses)
     const hits = PadSnap.onCell() ? [] : uiHitAll(mx, my), hit = hits[0] ?? null;
     if(AdminConsole.input(hit)) return;   // Enter: the admin console, for admin accounts (world_of_theaya_console.js)
+    if(ZeawendTester.input(hit)) return;  // the Zeawend tester's panel (_devSecrets.zeawend)
 
     if(GameUI.choice){   // level-up pick: click a card or press the hotbar keys 1 / 2 / 3, then confirm it
         const c = GameUI.choice;
@@ -10483,52 +11594,16 @@ function handleInput(){
     }
 }
 
-/** Every game tick (scene script). */
-function gameTick(dt){
-    if(!Theaya.ready) return;
-    TheayaAudio.hold(Menu.active || GameUI.paused);   // the pause menu / start menu: playing sounds wait (TheayaAudio, world_of_theaya_sounds.js)
-    if(Menu.active){ handleMenuInput(); return; }   // the start menu: the world behind it waits
-    DevTools.tick();   // testing switches (_devSecrets): all off for players
-    if(!GameUI.paused) openChoice();   // a level-up is waiting for its skill / upgrade pick
-    handleInput();
-    if(GameUI.paused || GameUI.choice) return;   // the pause menu / level-up pick is open: nothing in the world moves
-    if(Tutorial.active) Tutorial.tick();
-    // walking speed follows Active Runner and sneaking right away (not just when a walk starts)
-    const walk = areaZones.home._linked && areaZones.home._linked.get(player);
-    if(walk && walk.move && walk.move.settings) walk.move.settings.speed = playerSpeed();
-    if(!Tutorial.active && GameRules.on('time.cycle')) Clock.advance(dt);   // the tutorial's clock stands still (no nightfall, no weather changes), and so does it with the gamerule time.cycle off
-    GameNumbers.tick(dt);   // play time and the days going by (WOT_GAME_NUMBERS)
-    AutoSave.tick();   // a new day: auto save (12c)
-    Weather.tick(dt);
-    if(!Tutorial.active) tickSurvival(dt);   // the tutorial is calm: no hunger, thirst or monsters
-    tickJob(dt);
-    tickFishing(dt);
-    tickBoat();
-    tickWorld();
-    tickPlants(dt);
-    tickForges(dt);
-    tickHeartStones(dt);
-    Regrowth.tick(dt);
-    if(!Tutorial.active){ Mobs.tick(dt); Structures.tick(dt); }   // (the tutorial world is calm: no monsters, and its camps stay empty)
-    tickCombat(dt);
-    // doors are drawn open while the player stands in them
-    const pc = playerCell(), here = pc ? cellIndex(pc.x, pc.y) : -1;
-    if(here !== GameUI.lastCell){
-        if(GameUI.lastCell >= 0 && here >= 0 && hexDist(cellXY(GameUI.lastCell), cellXY(here)) === 1) GameNumbers.add('player.walked');   // (a step, not a teleport)
-        for(const i of [GameUI.lastCell, here]) if(i >= 0 && Theaya.blocks[i] && Blocks.get(Theaya.blocks[i].id).kind === 'door') Theaya.dirty.add(i);
-        const door = here >= 0 && Theaya.blocks[here];
-        if(door && Blocks.get(door.id).kind === 'door') TheayaAudio.emit('door', 'player', { x: pc.x, y: pc.y, id: door.id });   // walks into a door (player.door)
-        GameUI.lastCell = here;
-    }
-    if(GameUI.wheel) refreshWheel();
-    if(GameUI.station) checkStation();
-    TheayaAudio.tick(dt);   // sounds for this tick's moments and states (THEAYA_SOUNDS)
+
+/* ----- Drawing ----- */
+
+/** Scale a polygon about its center c by k. */
+const scalePoly = (pts, k, c) => pts.map(p => ({ x: c.x + (p.x - c.x) * k, y: c.y + (p.y - c.y) * k }));
+/** Draw a picked texture over one hex cell (blocks, plants, floors). */
+function drawCellTexture(g, t, c, poly, clip = false){
+    Textures.draw(g, t, c.x, c.y, HEX_W, HEX_H, { clip: (clip || t.s.clip) && poly ? scalePoly(poly, 1.04, c) : null });
 }
 
-
-/* ---------------------------------------------------------------------
- * 12. Rendering
- * --------------------------------------------------------------------- */
 const _shadeCache = new Map();
 /** Lighter (amt > 0) or darker (amt < 0) version of a color, as an rgba string. */
 function shade(c, amt){
@@ -10564,7 +11639,7 @@ function groundColorAt(i){
     const base = (b && b.floor === gid && b.floorColor) || gt.color;
     return Theaya.mud.has(i) ? lerpColor(color(base), color('#5e4630'), 0.55).toString() : base;
 }
-/** Texture states of a cell's floor, most specific first (see 3a. Textures). */
+/** Texture states of a cell's floor, most specific first (see Textures, section 5). */
 function groundStates(i){
     const gt = groundTypes[Theaya.ground[i]];
     return [
@@ -10666,7 +11741,7 @@ function drawCellOn(g, i){
     const b = Theaya.blocks[i], def = b && Blocks.get(b.id);
     if(def) drawBlockBody(g, def, b, c, poly, i);
 }
-/** Texture states of a plant (see 3a. Textures). */
+/** Texture states of a plant (see Textures, section 5). */
 const plantStates = info => !info ? ['sprout'] : [info.rot && 'rotten', info.ripe && 'ripe', 'stage' + Math.max(0, info.k), info.k < 0 ? 'sprout' : 'growing'];
 /** A crop at its growth stage (sprout / growing / ripe / rotten), centered at c. blockId = the plant block (its texture wins over the crop's). */
 function drawPlant(g, cropId, info, c, h, blockId = null){
@@ -10722,7 +11797,7 @@ function drawPlantLook(g, cropId, info, c, h){
 }
 /** Where each farmland seedling slot is drawn in its cell (offsets from the cell center, px). */
 const FARM_SPOTS = [[-9, -4], [9, -4], [0, 2], [-9, 8], [9, 8]];
-/** Texture states of a placed block (see 3a. Textures). */
+/** Texture states of a placed block (see Textures, section 5). */
 function blockStates(def, b, i){
     switch(def.kind){
         case 'door': { const pc = playerCell(); return [pc && cellIndex(pc.x, pc.y) === i && 'open']; }
@@ -11159,7 +12234,317 @@ const worldOverlay = {
         }
     },
 };
-theayaScene.addObject(worldOverlay);
+
+/**
+ * The player model: a small top-down adventurer drawn like the creatures (see drawMob), so it fits the world.
+ * It faces where it walks, or what it's working on / fighting, and shows what it wears (armor colors) and holds.
+ * A pale ring on the ground and a blue tunic keep it easy to spot on grass, sand and in caves.
+ * The 'player' texture (see Textures, section 5) replaces it (or is drawn over it with `over`), in a box twice the player's size.
+ */
+const PLAYER_LOOK = {
+    skin: '#f3d9a4', hair: '#5a3a22', tunic: '#3f7fb5', belt: '#6b4a2a', boots: '#5a4030', pants: '#4a3e34',
+    scarf: '#d8603a',   // a scarf trailing behind: the player's bright color
+    ring: [255, 246, 214],
+};
+function drawPlayerModel(p, angle, moving){
+    const L = PLAYER_LOOK, s = Math.max(player.transform.scale.x, player.transform.scale.y) * 1.05, t = performance.now() / 1000;
+    const fx = Math.cos(angle), fy = Math.sin(angle), px = -fy, py = fx;   // forward / sideways (+px = its left)
+    const sneak = isSneaking(), at = (f, sd, ox = p.x, oy = p.y) => [ox + fx * s * f + px * s * sd, oy + fy * s * f + py * s * sd];
+    const tint = slot => { const it = player.gear[slot] && player.gear[slot].getSlot(0); return it ? Items.look(it).color : null; };
+    const step = moving ? Math.sin(t * 11) : 0;
+    // working / fighting: the right hand swings toward the target
+    let swing = 0;
+    if(Act.job) swing = Math.max(0, Math.sin(t * 9));
+    else if(Act.combat){ const w = weaponInfo(heldItem()), since = w.cooldown - (Act.attackCd || 0); if(Act.attackCd > 0 && since < 0.25) swing = Math.sin(since / 0.25 * Math.PI); }
+    push();
+    // ground: shadow + a soft ring so the player stands out
+    noStroke(); fill(0, 0, 0, 60); ellipse(p.x + 2, p.y + s * 0.45, s * 1.6, s * 0.6);
+    noFill(); stroke(...L.ring, sneak ? 40 : 90); strokeWeight(1.5); circle(p.x, p.y, s * 1.9);
+    // feet: step in turn while walking (boots show their color)
+    const boots = tint('feet') || L.boots;
+    stroke(shade(boots, -0.35)); strokeWeight(1.2); fill(boots);
+    for(const side of [-1, 1]){ const [x, y] = at(-0.05 + 0.28 * step * side, 0.26 * side); circle(x, y, s * 0.32); }
+    // scarf tails behind, fluttering a little
+    const flutter = Math.sin(t * (moving ? 9 : 3)) * 0.12;
+    noStroke(); fill(L.scarf);
+    { const [ax, ay] = at(-0.18, 0.1), [bx, by] = at(-0.18, -0.12), [cx, cy] = at(-0.78, 0.1 + flutter); triangle(ax, ay, bx, by, cx, cy); }
+    // legs (leggings show) + tunic / chestplate, broad across the shoulders
+    const legs = tint('legs'), body = tint('chest') || L.tunic;
+    if(legs){ stroke(shade(legs, -0.4)); strokeWeight(1.2); fill(legs); const [x, y] = at(-0.12, 0); ellipse(x, y, s * 1.0, s * 1.0); }
+    push(); translate(p.x, p.y); rotate(angle);
+    stroke(shade(body, -0.45)); strokeWeight(1.3); fill(body); ellipse(0, 0, s * (sneak ? 0.7 : 0.8), s * 1.3);
+    stroke(tint('chest') ? shade(body, -0.3) : L.belt); strokeWeight(s * 0.13); line(-s * 0.2, s * 0.5, s * 0.2, -s * 0.5);   // satchel strap across the chest
+    pop();
+    // hands: the left swings with the step, the right holds the item and swings at work
+    const lh = at(0.25 - 0.15 * step, 0.58), rh = at(0.25 + 0.15 * step + 0.35 * swing, -0.58 + 0.18 * swing);
+    drawHeldItem(heldItem(), rh[0], rh[1], s, fx, fy, px, py, angle);
+    stroke(shade(L.skin, -0.35)); strokeWeight(1.1); fill(L.skin);
+    circle(lh[0], lh[1], s * 0.28); circle(rh[0], rh[1], s * 0.28);
+    // head: hair (or a helmet) over the back, eyes to the front
+    const [kx, ky] = at(0.1, 0), helm = tint('head'), hr = s * 0.58;
+    stroke(shade(L.skin, -0.35)); strokeWeight(1.2); fill(L.skin); circle(kx, ky, hr);
+    fill(helm || L.hair); stroke(shade(helm || L.hair, -0.4));
+    arc(kx, ky, hr * 1.06, hr * 1.06, angle + Math.PI * 0.6, angle + Math.PI * 1.4, CHORD);
+    if(helm){ noStroke(); fill(shade(helm, 0.25)); const [hx, hy] = at(0.02, 0); circle(hx, hy, s * 0.14); }   // a shine on the helmet
+    noStroke(); fill('#2a2a2a');
+    for(const side of [-1, 1]){ const [ex, ey] = at(0.3, 0.11 * side); circle(ex, ey, 2); }
+    // hurt flash, like the creatures
+    const since = performance.now() - (GameUI.hurtAt || 0);
+    if(since < 160){ noStroke(); fill(255, 40, 40, 140 * (1 - since / 160)); circle(p.x, p.y, s * 1.5); }
+    pop();
+}
+/** The held item in the player's right hand at (hx, hy), pointing forward. Drawn from the item's icon kind. */
+function drawHeldItem(item, hx, hy, s, fx, fy, px, py, angle){
+    if(!item) return;
+    const look = Items.look(item), col = look.color, dk = shade(col, -0.4), handle = '#7a5532';
+    const tip = (f, sd = 0) => [hx + fx * s * f + px * s * sd, hy + fy * s * f + py * s * sd];
+    switch(look.icon){
+        case 'sword': {
+            const [ex, ey] = tip(0.95);
+            stroke(dk); strokeWeight(3.4); line(hx, hy, ex, ey);
+            stroke(col); strokeWeight(2.2); line(hx, hy, ex, ey);
+            const [a1, b1] = tip(0.08, 0.16), [a2, b2] = tip(0.08, -0.16);
+            stroke('#4a4a4a'); strokeWeight(2.5); line(a1, b1, a2, b2);   // the guard
+            break;
+        }
+        case 'pickaxe': case 'axe': case 'hoe': case 'shovel': {
+            const [ex, ey] = tip(0.75);
+            stroke(handle); strokeWeight(2.6); line(hx, hy, ex, ey);
+            stroke(dk); strokeWeight(1.1); fill(col);
+            if(look.icon === 'pickaxe'){ const [a, b] = tip(0.62, 0.32), [c, d] = tip(0.62, -0.32); noFill(); stroke(col); strokeWeight(2.8); line(a, b, ex, ey); line(ex, ey, c, d); }
+            else if(look.icon === 'axe'){ const [a, b] = tip(0.55, 0), [c, d] = tip(0.62, -0.3), [e, f] = tip(0.82, -0.28); triangle(a, b, c, d, e, f); }
+            else if(look.icon === 'hoe'){ const [a, b] = tip(0.75, -0.25); stroke(col); strokeWeight(2.8); line(ex, ey, a, b); }
+            else { const [a, b] = tip(0.88); ellipse(a, b, s * 0.3, s * 0.3); }
+            break;
+        }
+        case 'bow': case 'crossbow': {
+            const [bx, by] = tip(0.1);
+            noFill(); stroke(shade(col, -0.2)); strokeWeight(2.2);
+            arc(bx, by, s * 1.1, s * 1.1, angle - 1.1, angle + 1.1);
+            stroke(230, 225, 210, 200); strokeWeight(1);
+            line(bx + Math.cos(angle - 1.1) * s * 0.55, by + Math.sin(angle - 1.1) * s * 0.55, bx + Math.cos(angle + 1.1) * s * 0.55, by + Math.sin(angle + 1.1) * s * 0.55);
+            break;
+        }
+        default: {   // anything else: a small lump of its color in the hand
+            const [cx, cy] = tip(0.2);
+            stroke(dk); strokeWeight(1); fill(col); circle(cx, cy, s * 0.32);
+        }
+    }
+}
+
+/* ----- Drawing creatures (world space, under the tree canopies) ----- */
+function drawMob(m){
+    const d = m.def, s = d.size * 1.3, t = performance.now() / 1000;
+    const fx = Math.cos(m.facing), fy = Math.sin(m.facing), px = -fy, py = fx;   // forward / sideways
+    const lift = d.mover === 'bird' ? 10 + 2 * Math.sin(t * 6 + m.bob) : 0;
+    const x = m.px, y = m.py - lift;
+    noStroke(); fill(0, 0, 0, d.mover === 'bird' ? 30 : 55); ellipse(m.px + 2, m.py + s * 0.45, s * 1.6, s * 0.6);
+    const col = d.color, dark = shade(col, -0.35);
+    stroke(dark); strokeWeight(1.2);
+    const head = (k, r, c = col) => { fill(c); circle(x + fx * s * k, y + fy * s * k, r); };
+    const mot = Textures.motion(m, m.px, m.py);
+    const tex = Textures.pick(m.type, 'main', [mot.moving && 'moving']);
+    if(!tex || tex.s.over) switch(m.type){
+        case 'zombie': {
+            stroke('#2f3f26'); strokeWeight(3);
+            for(const side of [-1, 1]) line(x + px * s * 0.45 * side, y + py * s * 0.45 * side, x + px * s * 0.4 * side + fx * s * 0.95, y + py * s * 0.4 * side + fy * s * 0.95);
+            strokeWeight(1.2); fill('#4a5f3a'); circle(x, y, s * 1.15);
+            head(0.25, s * 0.75, '#8aa874');
+            noStroke(); fill('#ff4030');
+            for(const side of [-1, 1]) circle(x + fx * s * 0.45 + px * s * 0.13 * side, y + fy * s * 0.45 + py * s * 0.13 * side, 2.4);
+            break;
+        }
+        case 'orc': {
+            // a club in the right hand, broad shoulders, tusks
+            const hx = x - px * s * 0.62 + fx * s * 0.35, hy = y - py * s * 0.62 + fy * s * 0.35;
+            stroke('#4a3220'); strokeWeight(4); line(hx, hy, hx + fx * s * 0.9 - px * s * 0.2, hy + fy * s * 0.9 - py * s * 0.2);
+            noStroke(); fill('#5a3d26'); circle(hx + fx * s * 0.95 - px * s * 0.22, hy + fy * s * 0.95 - py * s * 0.22, s * 0.38);
+            stroke('#2e3f20'); strokeWeight(1.4); fill('#6b5a3a'); ellipse(x, y, s * 1.55, s * 1.25);   // leather
+            fill(col); for(const side of [-1, 1]) circle(x + px * s * 0.62 * side, y + py * s * 0.62 * side, s * 0.48);   // shoulders
+            head(0.3, s * 0.72, '#6f8f4a');
+            noStroke(); fill('#f2ead2');
+            for(const side of [-1, 1]) triangle(x + fx * s * 0.6 + px * s * 0.14 * side, y + fy * s * 0.6 + py * s * 0.14 * side,
+                                                x + fx * s * 0.6 + px * s * 0.24 * side, y + fy * s * 0.6 + py * s * 0.24 * side,
+                                                x + fx * s * 0.82 + px * s * 0.2 * side, y + fy * s * 0.82 + py * s * 0.2 * side);
+            fill('#ffcf3a'); for(const side of [-1, 1]) circle(x + fx * s * 0.42 + px * s * 0.13 * side, y + fy * s * 0.42 + py * s * 0.13 * side, 2.6);
+            break;
+        }
+        case 'goblin': {
+            // what it wears and holds shows: its armor's colors, a sword or a bow; the chief has a red plume
+            const gear = m.gear || {}, tint = it => it ? Items.look(it).color : null, w = gear.weapon;
+            const bow = !!(w && w.get && w.get('launcher'));
+            const hx = x - px * s * 0.58 + fx * s * 0.28, hy = y - py * s * 0.58 + fy * s * 0.28;   // its right hand
+            for(const side of [-1, 1]){   // feet (boots show their color)
+                stroke(shade(tint(gear.feet) || '#4a3a24', -0.35)); strokeWeight(1.2); fill(tint(gear.feet) || '#4a3a24');
+                circle(x - fx * s * 0.32 + px * s * 0.3 * side, y - fy * s * 0.32 + py * s * 0.3 * side, s * 0.34);
+            }
+            if(w && !bow){
+                const blade = tint(w) || '#b98d55';
+                stroke(shade(blade, -0.3)); strokeWeight(3); line(hx, hy, hx + fx * s * 1.05, hy + fy * s * 1.05);
+                stroke('#5a3d26'); strokeWeight(3); line(hx - px * s * 0.18, hy - py * s * 0.18, hx + px * s * 0.18, hy + py * s * 0.18);   // the hilt
+            }
+            const legs = tint(gear.legs), body = tint(gear.chest) || '#7a5a36';   // no chestplate: a leather jerkin
+            stroke(shade(body, -0.4)); strokeWeight(1.2);
+            if(legs){ fill(legs); ellipse(x - fx * s * 0.12, y - fy * s * 0.12, s * 1.05, s * 1.05); }
+            fill(body); ellipse(x, y, s * 1.1, s * 0.95);
+            if(bow){   // held across its front, string toward it
+                const bx = x + fx * s * 0.62, by = y + fy * s * 0.62;
+                noFill(); stroke(shade(tint(w) || '#9a6b3a', -0.2)); strokeWeight(2.4);
+                arc(bx, by, s * 1.3, s * 1.3, m.facing - 1.1, m.facing + 1.1);
+                stroke(230, 225, 210, 200); strokeWeight(1);
+                line(bx + Math.cos(m.facing - 1.1) * s * 0.65, by + Math.sin(m.facing - 1.1) * s * 0.65, bx + Math.cos(m.facing + 1.1) * s * 0.65, by + Math.sin(m.facing + 1.1) * s * 0.65);
+            }
+            const kx = x + fx * s * 0.3, ky = y + fy * s * 0.3, skin = col;   // the head, ears out to the sides
+            stroke(shade(skin, -0.4)); strokeWeight(1.2); fill(skin);
+            for(const side of [-1, 1]) triangle(kx + px * s * 0.2 * side + fx * s * 0.08, ky + py * s * 0.2 * side + fy * s * 0.08,
+                                                kx + px * s * 0.2 * side - fx * s * 0.14, ky + py * s * 0.2 * side - fy * s * 0.14,
+                                                kx + px * s * 0.66 * side - fx * s * 0.12, ky + py * s * 0.66 * side - fy * s * 0.12);
+            circle(kx, ky, s * 0.66);
+            if(gear.head){ fill(tint(gear.head)); stroke(shade(tint(gear.head), -0.4)); arc(kx, ky, s * 0.7, s * 0.7, m.facing + Math.PI / 2, m.facing + Math.PI * 1.5, CHORD); }   // a cap over the back of its head
+            if(m.role === 'chief'){ noStroke(); fill('#d8452f'); triangle(kx - fx * s * 0.2 + px * s * 0.08, ky - fy * s * 0.2 + py * s * 0.08, kx - fx * s * 0.2 - px * s * 0.08, ky - fy * s * 0.2 - py * s * 0.08, kx - fx * s * 0.75, ky - fy * s * 0.75); }
+            noStroke(); fill('#ffe14a');
+            for(const side of [-1, 1]) circle(kx + fx * s * 0.2 + px * s * 0.11 * side, ky + fy * s * 0.2 + py * s * 0.11 * side, 2.4);
+            break;
+        }
+        case 'bear':
+            fill(col); ellipse(x, y, s * 1.5, s * 1.25);
+            head(0.65, s * 0.8);
+            fill(dark); for(const side of [-1, 1]) circle(x + fx * s * 0.85 + px * s * 0.28 * side, y + fy * s * 0.85 + py * s * 0.28 * side, s * 0.25);
+            break;
+        case 'deer':
+            fill(col); ellipse(x, y, s * 1.5, s * 0.95);
+            head(0.75, s * 0.55);
+            stroke('#6b4a2a'); strokeWeight(1.5);
+            for(const side of [-1, 1]){
+                const hx = x + fx * s * 0.85, hy = y + fy * s * 0.85;
+                line(hx, hy, hx + px * s * 0.45 * side + fx * s * 0.2, hy + py * s * 0.45 * side + fy * s * 0.2);
+            }
+            noStroke(); fill('#f3ead8'); circle(x - fx * s * 0.7, y - fy * s * 0.7, s * 0.3);
+            break;
+        case 'rabbit':
+            fill(col); ellipse(x, y, s * 1.4, s * 1.1);
+            head(0.6, s * 0.75);
+            noStroke(); fill(shade(col, -0.15));
+            for(const side of [-1, 1]) ellipse(x + fx * s * 0.6 + px * s * 0.25 * side - fx * s * 0.45, y + fy * s * 0.6 + py * s * 0.25 * side - fy * s * 0.45, s * 0.35, s * 0.35);
+            fill(255); circle(x - fx * s * 0.7, y - fy * s * 0.7, s * 0.4);
+            break;
+        case 'cow':
+            fill(col); ellipse(x, y, s * 1.6, s * 1.05);
+            noStroke(); fill('#2b2b2b'); circle(x - fx * s * 0.2 + px * s * 0.2, y - fy * s * 0.2 + py * s * 0.2, s * 0.4); circle(x + fx * s * 0.25 - px * s * 0.25, y + fy * s * 0.25 - py * s * 0.25, s * 0.3);
+            stroke(dark); head(0.8, s * 0.55, '#e8d8cc');
+            noStroke(); fill('#e5a4a0'); circle(x + fx * s * 1.0, y + fy * s * 1.0, s * 0.3);
+            break;
+        case 'boar':
+            fill(col); ellipse(x, y, s * 1.5, s * 1.1);
+            noStroke(); fill(shade(col, -0.3)); ellipse(x - fx * s * 0.1, y - fy * s * 0.1, s * 0.9, s * 0.35);   // bristly back
+            stroke(dark); head(0.65, s * 0.7);
+            noStroke(); fill('#8a6a5a'); circle(x + fx * s * 0.95, y + fy * s * 0.95, s * 0.32);                 // snout
+            fill('#f2ead2');                                                                                    // tusks
+            for(const side of [-1, 1]) triangle(x + fx * s * 0.85 + px * s * 0.12 * side, y + fy * s * 0.85 + py * s * 0.12 * side,
+                                                x + fx * s * 0.85 + px * s * 0.24 * side, y + fy * s * 0.85 + py * s * 0.24 * side,
+                                                x + fx * s * 1.12 + px * s * 0.22 * side, y + fy * s * 1.12 + py * s * 0.22 * side);
+            break;
+        case 'chicken':
+            fill(col); ellipse(x, y, s * 1.3, s * 1.1);
+            head(0.55, s * 0.7);
+            noStroke(); fill('#e03a2a'); circle(x + fx * s * 0.45, y + fy * s * 0.45 - 2, s * 0.25);
+            fill('#f0b030'); circle(x + fx * s * 0.95, y + fy * s * 0.95, s * 0.25);
+            break;
+        case 'bird': {
+            const BIRD_FLAP = 7;   // wing beat speed (radians / s): ~1 beat per second
+            const flap = Math.sin(t * BIRD_FLAP + m.bob) * 0.6 + 0.6;
+            fill(dark); noStroke();
+            // wings: rooted on the middle of the body (a little in front of and behind its center), tips straight out to the sides
+            for(const side of [-1, 1]){
+                const tipX = x + px * s * (1 + flap) * side, tipY = y + py * s * (1 + flap) * side;
+                triangle(x + fx * s * 0.25, y + fy * s * 0.25, tipX, tipY, x - fx * s * 0.25, y - fy * s * 0.25);
+            }
+            fill(col); ellipse(x, y, s * 1.1, s * 1.1);
+            head(0.5, s * 0.6);
+            fill('#f0b030'); circle(x + fx * s * 0.85, y + fy * s * 0.85, 2.5);
+            break;
+        }
+        default:
+            fill(col); circle(x, y, s);
+    }
+    if(tex) Textures.draw(null, tex, x, y, s * 2, s * 2, { angle: m.facing, animate: true });
+    const since = performance.now() - m.hitAt;
+    if(since < 160){ noStroke(); fill(255, 40, 40, 140 * (1 - since / 160)); circle(x, y, s * 1.6); }
+    if(m.hp < m.def.hp){
+        const w = Math.max(18, s * 1.6), bx = x - w / 2, by = y - s - 10;
+        noStroke(); fill(0, 0, 0, 150); rect(bx, by, w, 4, 2);
+        fill(Mobs.isHostile(m) ? '#ff6a5a' : '#7ddc6a'); rect(bx, by, w * Math.max(0, m.hp / m.def.hp), 4, 2);
+    }
+}
+function drawCombatFx(){
+    const now = performance.now();
+    for(const f of Mobs.fx){
+        const k = (now - f.t0) / f.dur;
+        if(f.kind === 'arrow'){
+            const x = f.x0 + (f.x1 - f.x0) * k, y = f.y0 + (f.y1 - f.y0) * k, a = Math.atan2(f.y1 - f.y0, f.x1 - f.x0);
+            const tex = f.item && Textures.pick(f.item);   // the arrow item's texture (pointing right = angle 0)
+            if(!tex || tex.s.over){
+                stroke('#6b4a2a'); strokeWeight(2); line(x - Math.cos(a) * 12, y - Math.sin(a) * 12, x, y);
+                stroke(f.color); strokeWeight(3); point(x, y);
+            }
+            if(tex) Textures.draw(null, tex, x - Math.cos(a) * 6, y - Math.sin(a) * 6, 16, 16, { angle: a });
+        } else if(f.kind === 'swing'){
+            noFill(); stroke(255, 255, 255, 220 * (1 - k)); strokeWeight(3);
+            arc(f.x, f.y, 34 + 10 * k, 34 + 10 * k, -Math.PI * 0.9 + k * 1.2, -Math.PI * 0.2 + k * 1.2);
+        } else if(f.kind === 'number'){
+            noStroke(); fill(255, 230, 120, 255 * (1 - k)); textSize(13); textStyle(BOLD); textAlign(CENTER, CENTER);
+            text(`-${f.text}`, f.x, f.y - 18 * k); textStyle(NORMAL);
+        } else if(f.kind === 'poof'){
+            noStroke(); const c = color(f.color); c.setAlpha(160 * (1 - k)); fill(c);
+            for(let j = 0; j < 6; j++){ const a = j * Math.PI / 3; circle(f.x + Math.cos(a) * 16 * k, f.y + Math.sin(a) * 16 * k, 8 * (1 - k) + 2); }
+        }
+    }
+}
+const mobLayer = {
+    id: 'theaya_mobs', scenes: [SCENE_ID], layer: 6, deleted: false, tags: [],
+    render(){
+        if(!Theaya.ready) return;
+        push();
+        resetDrawModes();
+        const cam = World.camera.getBounds(40);
+        for(const m of Mobs.list){
+            if(m.px < cam.left || m.px > cam.right || m.py < cam.top || m.py > cam.bottom) continue;
+            drawMob(m);
+        }
+        // the creature you're fighting
+        const c = Act.combat;
+        if(c && c.mob.alive){ noFill(); stroke(255, 90, 74, 200); strokeWeight(2); circle(c.mob.px, c.mob.py, c.mob.def.size * 2.2); }
+        drawCombatFx();
+        drawFishingLine();
+        pop();
+    },
+};
+
+/** World space: the line from the player's rod tip to the bobbing float. */
+function drawFishingLine(){
+    const L = Fishing.line;
+    if(!L) return;
+    const pp = player.transform.position, at = Theaya.zone.toWorld(L.x, L.y), t = performance.now() / 1000;
+    const a = Math.atan2(at.y - pp.y, at.x - pp.x);
+    const tipX = pp.x + Math.cos(a) * 16, tipY = pp.y + Math.sin(a) * 16 - 18;   // the rod points toward the water, raised
+    const biting = L.bite > 0;
+    const bx = at.x + (biting ? Math.sin(t * 40) * 1.5 : 0), by = at.y + (biting ? 3 : Math.sin(t * 2.4) * 1.5);
+    // the rod
+    stroke('#7a5532'); strokeWeight(2.5); line(pp.x + Math.cos(a) * 4, pp.y + Math.sin(a) * 4 - 4, tipX, tipY);
+    // the line, sagging a little (taut while something bites)
+    const sag = biting ? 0 : 14;
+    noFill(); stroke(235, 235, 225, 210); strokeWeight(1);
+    bezier(tipX, tipY, tipX + (bx - tipX) * 0.35, tipY + sag, tipX + (bx - tipX) * 0.7, by + sag * 0.6, bx, by);
+    // ripples around the float
+    const ring = (t * 0.8) % 1;
+    stroke(220, 240, 255, 150 * (1 - ring)); ellipse(at.x, at.y + 4, 10 + 22 * ring, (10 + 22 * ring) * 0.45);
+    if(biting){ const k = ((performance.now() - (L.biteAt || 0)) / 250) % 1; stroke(255, 255, 255, 220 * (1 - k)); ellipse(at.x, at.y + 4, 8 + 30 * k, (8 + 30 * k) * 0.45); }
+    // the float: red over white (only the red top shows while it's pulled under)
+    noStroke();
+    if(!biting){ fill('#f4f1e8'); circle(bx, by + 2, 7); }
+    fill('#e0483a'); circle(bx, by - 1, biting ? 5 : 7);
+    if(biting){ fill(255, 230, 120); textSize(16); textStyle(BOLD); textAlign(CENTER, BOTTOM); text('!', at.x, at.y - 10); textStyle(NORMAL); }
+}
 
 /**
  * Sky layer (screen space, over the world, under the HUD): rain / snow / hail,
@@ -11315,8 +12700,6 @@ const skyLayer = {
         if(Weather.flash > 0){ noStroke(); fill(255, 255, 255, 170 * Weather.flash); rect(0, 0, width, height); }
     },
 };
-theayaScene.addObject(skyLayer);
-
 
 /* ----- HUD (screen space) ----- */
 const SLOT = 46, SLOT_GAP = 5;
@@ -13399,7 +14782,7 @@ function drawPauseMenu(){
     const buttons = [
         [T('pause.resume', keyVars()), () => setPaused(false)],
         [T('pause.gameData'), () => { GameUI.gameDataOpen = !dataOpen; }, true, { drop: true, open: dataOpen }],
-        ...(dataOpen ? [   // see SaveSlots / AutoSave / SaveGame (12c); none of them saves in the tutorial
+        ...(dataOpen ? [   // see SaveSlots / AutoSave / SaveGame (section 8); none of them saves in the tutorial
             [T(Tutorial.active ? 'pause.saveClientTutorial' : 'pause.saveClient'), () => AutoSave.saveNow(), AutoSave.can() && !AutoSave.leaving, sub],
             [T('pause.slots'), () => openSlots('save'), SaveSlots.on && AutoSave.can() && !AutoSave.leaving, sub],   // pick the account slot to use / replace
             [T(Tutorial.active ? 'pause.saveTutorial' : 'pause.save'), () => SaveGame.download(), SaveGame.canSave(), sub],
@@ -13455,7 +14838,7 @@ function drawPausePanel(x, y, w, h, view, buttons){
 function pauseButtonH(b){ return b[3] && b[3].sub ? 30 : 34; }
 
 /* ----- The slot lists: pause menu > Game Data > Online Save Slots ('save') and Load Save ('load'), and start menu >
- * Load Saved Game ('load'). What's in them and the rules are in SaveSlots (12c). ----- */
+ * Load Saved Game ('load'). What's in them and the rules are in SaveSlots (section 8). ----- */
 /** Opens a pause menu slot list: 'save' (Online Save Slots) or 'load' (Load Save). */
 function openSlots(mode){
     GameUI.pauseView = mode === 'save' ? 'slots' : 'load';
@@ -13799,7 +15182,7 @@ function itemInfoLines(item){
     if(item.getDefense && armorSlotOf(item)) lines.push(T('tip.armor', { slot: T('armor.slot.' + armorSlotOf(item)), def: item.getDefense() }));
     if(item instanceof BlockItem){
         const bd = Blocks.get(item.block);
-        lines.push(T(bd && bd.passableFor && bd.passableFor.includes('player') ? 'tip.placeOnlyYou' : bd && !bd.solid ? 'tip.placeWalkOver' : 'tip.placeBlock'));
+        lines.push(T(bd && passMovers(bd).includes('player') ? 'tip.placeOnlyYou' : bd && !bd.solid ? 'tip.placeWalkOver' : 'tip.placeBlock'));
         if(bd && bd.safe) lines.push(T('tip.light', { n: bd.safe }), T('tip.lightF'));
         const zs = siegeSeconds(CREATURES.zombie, bd), os = siegeSeconds(CREATURES.orc, bd);
         if(zs != null && os != null) lines.push(T('tip.siege', { zombie: Math.round(zs), orc: Math.round(os) }));
@@ -13877,24 +15260,23 @@ const hudLayer = {
         }
         if(Tutorial.active) drawTutorial(statsBottom + 10);
         if(GameUI.paused) GameUI.settingsOpen ? drawSettingsMenu() : drawPauseMenu();   // settings replace the pause menu while open
-        else { AdminConsole.draw(); drawQuickHint(); drawTooltip(); }   // (the admin console first: no hint or tooltip shows through it)
+        else { ZeawendTester.draw(); AdminConsole.draw(); drawQuickHint(); drawTooltip(); }   // (the admin console first: no hint or tooltip shows through it)
         if(GameUI.paused) GameUI.quick = null;
         PadSnap.drawFocus();   // (snap mode: the ring around the selected option, on top of everything)
         Cursor.update();
         pop();
     },
 };
-theayaScene.addObject(hudLayer);
 
 
-/* ---------------------------------------------------------------------
- * 12b. Start menu + tutorial
- *   The page opens on the start menu (Tutorial / New Game, LAUNCH above).
+/* ----- The start menu and the tutorial -----
+ *   The page opens on the start menu (Tutorial / New Game, LAUNCH in section 8).
  *   Choosing one sets the URL hash and reloads, so the world is generated
  *   once, from the right seed. The tutorial is a calm copy of the
  *   WORLD_SEED world (no hunger, thirst or monsters) with one task per
  *   step: move, the action wheel, the inventory, then workbenches.
- * --------------------------------------------------------------------- */
+ */
+
 /**
  * The loading screen is the #loading div in world_of_theaya.html. It is on screen from the first moment the page
  * loads (the world is generated while the page loads, which blocks drawing), it is shown again right before the page
@@ -13973,7 +15355,6 @@ const Menu = {
     /** Blank seed = a random one. The seed goes in the URL, so Restart keeps the same world. */
     startNew(){ relaunch('seed=' + parseSeed(this.input ? this.input.value : '')); },
 };
-if(Menu.active) theayaScene.pause = true;   // the world behind the menu waits
 
 function handleMenuInput(){
     Keys.update();
@@ -14038,7 +15419,7 @@ function drawMenu(){
         }
         entry(T('menu.tutorial'), T('menu.tutorialDesc'), () => relaunch('tutorial'));
         entry(T('menu.newGame'), T('menu.newGameDesc'), () => { Menu.view = 'new'; });
-        // the online slots, this browser's save, or a .malengine file (or drop one on the page): the slot list, see SaveSlots in 12c
+        // the online slots, this browser's save, or a .malengine file (or drop one on the page): the slot list, see SaveSlots in section 8
         entry(T('menu.load'), T('menu.loadDesc'), () => { Menu.view = 'load'; SaveSlots.refresh(); }, SaveGame.available() && !SaveGame.busy);
         const st = SaveGame.shown();
         if(st){ noStroke(); fill(st.color); textSize(12); textAlign(CENTER, TOP); text(st.text, bx - 20, y + h - 88 - (profile ? 40 : 0), bw + 40); }
@@ -14681,9 +16062,6 @@ const Tutorial = {
         pop();
     },
 };
-if(Tutorial.active){
-    Mobs.list = []; Mobs.occ.clear();   // a calm world: no creatures at all
-}
 
 /** Screen areas other HUD parts use right now (the tutorial panel stays out of them). */
 function tutObstacles(statsBottom){
@@ -14790,440 +16168,7 @@ function drawTutorial(top = 150){
 }
 
 
-/* ---------------------------------------------------------------------
- * 12c. Saved games (.malengine files)
- *   Save: pause menu > Game Data > Download Data downloads the running game as a .malengine file, made with the engine's
- *   male/MALEngine_Encryption.js: compressed, encrypted and sealed with SAVE_FILE.key, so a file that was
- *   edited in any way won't load.
- *   Load: start menu > Load Saved Game, pause menu > Game Data > Load Save, or dropping a file on the page. The file is
- *   checked right away (a bad one is refused with a message), kept in SaveStash, and the page reloads into
- *   '#load': the world is generated from the save's seed, then SaveGame.apply lays the saved state over it
- *   (the last lines of this file), before the first frame.
- *   Inside, a save is plain JSON (SaveGame.capture): every cell (ground, water, blocks with their state,
- *   containers and machines), the clock, weather, player, inventory, armor, levels, skills, creatures, and the
- *   world's gamerules and game numbers (WOT_GAMERULES / WOT_GAME_NUMBERS, world_of_theaya_console.js).
- *   Items keep only what differs from a new one (durability, water...), so balance changes reach old saves.
- *   Every save carries GAME_VERSION (data.gameVersion). A save from an older version is brought up to date
- *   by SAVE_PATCHES on load (SaveVersion.upgrade, in start), so changes to its contents go there.
- *   Bump SAVE_FILE.version when the layout changes in a way older code can't read.
- * --------------------------------------------------------------------- */
-const SaveGame = {
-    status: null,     // { text, color, until }: the last save / load message (start menu, pause menu)
-    busy: false,      // a save file is being read
-    pendingSub: '',   // the loading screen's second line while the page reloads into a save
-    _fresh: new Map(),
-    _mobSkip: new Set(['id', 'type', 'def', 'x', 'y', 'px', 'py', 'next', 'breaking', 'alive', 'hitAt', 'chasing', 'burning']),
-
-    available(){ return typeof MALEngine_Encryption !== 'undefined'; },
-    canSave(){ return this.available() && !Tutorial.active; },
-    flash(text, color = '#e8e8e8', ms = 8000){ this.status = { text, color, until: performance.now() + ms }; },
-    /** The message to show right now, or null. */
-    shown(){ return this.status && this.status.until > performance.now() ? this.status : null; },
-
-    /* ----- saving ----- */
-    /** Pause menu > Game Data > Download Data: download the running game as a .malengine file. */
-    download(){
-        if(!this.canSave()) return;
-        try {
-            const data = this.capture();
-            const { file } = MALEngine_Encryption.save(data, `world-of-theaya_v${GAME_VERSION}_day-${data.day}_seed-${data.seed}`, saveOpts());
-            this.flash(T('save.done', { file }), '#8fe39a', 10000);
-        } catch(e){
-            console.error('Saving the game failed:', e);
-            this.flash(T('save.failed'), '#ff8a7a', 10000);
-        }
-    },
-    /** Everything that makes up the running game, as plain JSON (see apply). */
-    capture(){
-        const Th = Theaya, N = MAP_COLS * MAP_ROWS, now = sceneTime();
-        this._fresh.clear();
-        const perCell = arr => Array.from({ length: N }, (_, i) => arr[i] ?? null);
-        const left = map => [...map].map(([i, t]) => [i, Math.max(0, t - now)]);   // scene-clock times -> seconds from now (the scene clock restarts with the page)
-        const pc = playerCell(), inv = player.inventory, gear = {};
-        for(const s of ARMOR_SLOTS) gear[s] = this.packItem(player.gear[s].getSlot(0));
-        return {
-            game: SAVE_FILE.game, version: SAVE_FILE.version, gameVersion: GAME_VERSION, savedAt: new Date().toISOString(),
-            seed: LAUNCH.seed, day: Math.max(1, Clock.dayIndex - Clock.startDay + 1), map: [MAP_COLS, MAP_ROWS],
-            difficulty: Difficulty.id,
-            world: {
-                ground: perCell(Th.ground), biome: perCell(Th.biome), parentBiome: perCell(Th.parentBiome),
-                water: perCell(Th.water), origin: perCell(Th.origin),
-                blocks: Array.from({ length: N }, (_, i) => Th.blocks[i] ? this.packBlock(Th.blocks[i]) : null),
-                waterCells: [...Th.waterCells], dried: [...Th.dried], puddles: [...Th.puddles],
-                floorDug: [...Th.floorDug].map(([i, s]) => [i, s.left, s.since]),
-                foundations: [...Th.foundations],   // [[cell, kind], ...]
-                mud: [...Th.mud], snow: [...Th.snow], growing: left(Th.growing), refilling: left(Th.refilling), home: Th.home,
-            },
-            clock: { elapsed: Clock.elapsed, startDay: Clock.startDay },
-            weather: { current: Weather.current, next: Weather.next, lastDay: Weather.lastDay, acc: Weather.acc },
-            player: {
-                cell: pc ? { x: pc.x, y: pc.y } : null,
-                health: player.health, maxHealth: player.maxHealth, hunger: player.hunger, thirst: player.thirst,
-                satruation: player.satruation, poison: player.poison, regenBuff: player.regenBuff,
-                inventory: Array.from({ length: inv.slots }, (_, k) => this.packItem(inv[k + 1])),
-                gear, hotbar: GameUI.hotbar, boat: { aboard: Boat.aboard, cell: Boat.cell },
-            },
-            levels: { level: Levels.level, xp: Levels.xp, pending: Levels.pending },
-            skills: Object.assign({}, Skills.levels),
-            mobs: { now: Mobs.now, spawnTimer: Mobs.spawnTimer, repopTimer: Mobs.repopTimer, list: Mobs.list.filter(m => m.alive).map(m => this.packMob(m)) },
-            structures: Structures.capture(),   // goblin camps: where they are, their creatures' timers, abandoned or not, and when each type ran out
-            regrowth: { timer: Regrowth.timer },
-            gamerules: GameRules.capture(),     // the rules this world plays by (WOT_GAMERULES, world_of_theaya_console.js)
-            numbers: GameNumbers.capture(),     // what has happened in it, counted (WOT_GAME_NUMBERS)
-        };
-    },
-
-    /* ----- items ----- */
-    /** A new item's toJSON(), per id: a saved item keeps only what differs from it. */
-    fresh(id){
-        if(!this._fresh.has(id)) this._fresh.set(id, Items.create(id).toJSON());
-        return this._fresh.get(id);
-    },
-    /**
-     * An item -> its save form, only the parts that differ from a new one: { id, n (count), c: { component:
-     * changed values }, add: { component: values }, rm: [components it lost], tags, meta, name (its own name),
-     * x (extra values) }. An item the game doesn't define keeps the engine's whole toJSON() as { full }.
-     */
-    packItem(it){
-        if(!(it instanceof Item)) return null;
-        const j = it.toJSON();
-        if(!Items.has(j.id)) return { full: j };
-        const f = this.fresh(j.id), out = { id: j.id }, same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-        if(j.count !== 1) out.n = j.count;
-        const c = {}, add = {};
-        for(const [cid, vals] of Object.entries(j.components)){
-            const base = f.components[cid];
-            if(!base){ add[cid] = vals; continue; }
-            const diff = {};
-            for(const [k, v] of Object.entries(vals)) if(!same(v, base[k])) diff[k] = v;
-            if(Object.keys(diff).length) c[cid] = diff;
-        }
-        const rm = Object.keys(f.components).filter(cid => !(cid in j.components));
-        if(Object.keys(c).length) out.c = c;
-        if(Object.keys(add).length) out.add = add;
-        if(rm.length) out.rm = rm;
-        if(!same(j.tags, f.tags)) out.tags = j.tags;
-        if(!same(j.meta, f.meta)) out.meta = j.meta;
-        if(j.displayName) out.name = j.displayName;
-        if(!same(j.extras, f.extras)) out.x = j.extras;
-        return out;
-    },
-    /** packItem() backwards: a new item with the saved changes laid over it. null for an item the game no longer has. */
-    unpackItem(p){
-        if(!p) return null;
-        if(p.full) return Item.fromJSON(p.full);
-        if(!Items.has(p.id)) return null;
-        const it = Items.create(p.id, 1);
-        for(const cid of p.rm || []) it.unpackage(cid);
-        for(const [cid, vals] of Object.entries(p.c || {})) if(it.has(cid)) it.get(cid).load(vals);
-        for(const [cid, vals] of Object.entries(p.add || {})){ const C = ItemComponent.get(cid); if(C) it.package(C.fromJSON(vals)); }
-        if(p.tags) it.tags = new Set(p.tags);
-        if(p.meta) it.meta = p.meta;
-        if(p.name) it.displayName = p.name;
-        for(const [k, v] of Object.entries(p.x || {})){ it[k] = v; it._extras.add(k); }
-        it.count = Math.max(1, Math.floor(Number(p.n ?? 1)) || 1);
-        return it;
-    },
-
-    /* ----- blocks and creatures ----- */
-    /** A block -> its id when it has no state, else { id, s: { field: value } } (see packValue). */
-    packBlock(b){
-        const s = {}, ctx = { items: new Map() };
-        for(const k of Object.keys(b)){
-            if(k === 'id') continue;
-            const v = this.packValue(b[k], ctx);
-            if(v !== undefined) s[k] = v;
-        }
-        return Object.keys(s).length ? { id: b.id, s } : b.id;
-    },
-    /**
-     * A block's state value -> JSON. An item becomes { $item, $k } the first time and { $ref: k } after that, so
-     * two fields holding the same item (a farmland seedling and the seed in its slot) still share it after a
-     * load. A Box becomes { $box: [items] }, a Map / Set { $map } / { $set }, Infinity / NaN { $num }.
-     */
-    packValue(v, ctx){
-        if(v === undefined || typeof v === 'function') return undefined;
-        if(typeof v === 'number') return Number.isFinite(v) ? v : { $num: String(v) };
-        if(v === null || typeof v !== 'object') return v;
-        if(v instanceof Item){
-            if(ctx.items.has(v)) return { $ref: ctx.items.get(v) };
-            const k = ctx.items.size;
-            ctx.items.set(v, k);
-            return { $item: this.packItem(v), $k: k };
-        }
-        if(v instanceof Box) return { $box: v.items.map(it => this.packValue(it, ctx) ?? null) };
-        if(v instanceof Map) return { $map: [...v].map(([k, x]) => [this.packValue(k, ctx) ?? null, this.packValue(x, ctx) ?? null]) };
-        if(v instanceof Set) return { $set: [...v].map(x => this.packValue(x, ctx) ?? null) };
-        if(Array.isArray(v)) return v.map(x => this.packValue(x, ctx) ?? null);
-        const o = {};
-        for(const k of Object.keys(v)){ const p = this.packValue(v[k], ctx); if(p !== undefined) o[k] = p; }
-        return o;
-    },
-    /** packValue() backwards (a $box comes back as a new Box; unpackBlock moves its items into the block's own). */
-    unpackValue(p, ctx){
-        if(p === null || typeof p !== 'object') return p;
-        if(Array.isArray(p)) return p.map(x => this.unpackValue(x, ctx));
-        if('$item' in p){ const it = this.unpackItem(p.$item); ctx.items[p.$k] = it; return it; }
-        if('$ref' in p) return ctx.items[p.$ref] ?? null;
-        if('$num' in p) return Number(p.$num);
-        if('$box' in p){
-            const items = p.$box.map(x => this.unpackValue(x, ctx)), box = new Box(Math.max(1, items.length));
-            items.forEach((it, k) => box.setSlot(k, it instanceof Item ? it : null));
-            return box;
-        }
-        if('$map' in p) return new Map(p.$map.map(([k, x]) => [this.unpackValue(k, ctx), this.unpackValue(x, ctx)]));
-        if('$set' in p) return new Set(p.$set.map(x => this.unpackValue(x, ctx)));
-        const o = {};
-        for(const k of Object.keys(p)) o[k] = this.unpackValue(p[k], ctx);
-        return o;
-    },
-    /** Puts a saved block back in cell (x, y). False when that block no longer exists. */
-    unpackBlock(x, y, p){
-        const id = typeof p === 'string' ? p : p && p.id;
-        if(!id || !Blocks.get(id)) return false;
-        const ctx = { items: [] }, state = {}, boxes = {};
-        for(const [k, v] of Object.entries((p && p.s) || {})){
-            const val = this.unpackValue(v, ctx);
-            if(val instanceof Box) boxes[k] = val; else state[k] = val;
-        }
-        setBlock(x, y, id, state);     // init() makes the boxes the block needs (with their slot rules)...
-        const b = blockAt(x, y);
-        Object.assign(b, state);       // ...and may reset values (a machine starts out cold): the saved ones win
-        for(const [k, box] of Object.entries(boxes)){
-            const live = b[k];
-            if(live instanceof Box) for(let s = 0; s < live.size; s++) live.setSlot(s, box.getSlot(s));
-            else b[k] = box;
-        }
-        // the saved field order (which item comes first decides $item / $ref), so saving it again gives the same file
-        for(const k of Object.keys((p && p.s) || {})){ const v = b[k]; delete b[k]; b[k] = v; }
-        return true;
-    },
-    /** A creature -> { type, x, y, ...its plain values, gear } (its type's definition and its motion aren't saved). */
-    packMob(m){
-        const out = { type: m.type, x: m.x, y: m.y };
-        for(const [k, v] of Object.entries(m)){
-            if(this._mobSkip.has(k)) continue;
-            if(typeof v === 'number' ? Number.isFinite(v) : (v === null || typeof v === 'string' || typeof v === 'boolean')) out[k] = v;
-        }
-        if(m.gear) out.gear = Object.fromEntries(Object.entries(m.gear).map(([slot, it]) => [slot, this.packItem(it)]));   // a goblin's weapon and armor
-        return out;
-    },
-
-    /* ----- loading ----- */
-    /**
-     * Lays saved data over the world that was just generated from its seed (at load, before the first frame).
-     * Returns how many saved blocks / items no longer exist in this version (they're left out).
-     */
-    apply(data){
-        const Th = Theaya, N = MAP_COLS * MAP_ROWS, W = data.world, now = sceneTime();
-        if(!Array.isArray(data.map) || data.map[0] !== MAP_COLS || data.map[1] !== MAP_ROWS || W.blocks.length !== N) throw new Error('the map size is different');
-        const at = (a, i) => Array.isArray(a) ? a[i] ?? null : null;
-        const num = (v, d) => v != null && Number.isFinite(Number(v)) ? Number(v) : d;
-        let lost = 0;
-        // the ground first: whether a cell can be walked on depends on it
-        for(let i = 0; i < N; i++){
-            const g = at(W.ground, i), bio = at(W.biome, i), pb = at(W.parentBiome, i), w = at(W.water, i);
-            if(g && groundTypes[g]) Th.ground[i] = g;
-            if(bio) Th.biome[i] = bio;
-            if(pb) Th.parentBiome[i] = pb; else delete Th.parentBiome[i];
-            if(w == null) delete Th.water[i]; else Th.water[i] = num(w, 0);
-            Th.origin[i] = at(W.origin, i);
-        }
-        BiomeHeat.reset(); CaveDepth.reset();   // the biomes may differ from the freshly generated ones
-        // the blocks: empty every cell and its trackers, then put the saved ones back (setBlock rebuilds the trackers)
-        Th.blocks.fill(null, 0, N);
-        for(const set of [Th.trees, Th.plants, Th.lights, Th.hearts, Th.heartStones, Th.built, ...Object.values(Th.machines)]) set.clear();
-        for(let i = 0; i < N; i++){
-            const p = W.blocks[i];
-            if(p == null) continue;
-            const { x, y } = cellXY(i);
-            try { if(!this.unpackBlock(x, y, p)) lost++; }
-            catch(e){ console.warn(`SaveGame: the block at ${x},${y} couldn't be loaded:`, p, e); Th.blocks[i] = null; lost++; }
-        }
-        // the rest of the cells' state (after the blocks: setBlock clears puddles / snow and starts its own timers)
-        const ints = a => (Array.isArray(a) ? a : []).filter(i => Number.isInteger(i) && i >= 0 && i < N);
-        const pairs = a => (Array.isArray(a) ? a : []).filter(e => Array.isArray(e) && Number.isInteger(e[0]) && e[0] >= 0 && e[0] < N);
-        const refill = (set, list) => { set.clear(); for(const i of list) set.add(i); };
-        Th.waterCells = ints(W.waterCells);
-        refill(Th.dried, ints(W.dried)); refill(Th.mud, ints(W.mud)); refill(Th.snow, ints(W.snow));
-        Th.puddles.clear(); for(const [i, n] of pairs(W.puddles)) Th.puddles.set(i, num(n, 1));
-        Th.floorDug.clear(); for(const [i, l, since] of pairs(W.floorDug)) Th.floorDug.set(i, { left: num(l, 0), since: num(since, 0) });
-        // (older saves have none; the first ones were plain cell numbers: those become stone)
-        Th.foundations.clear();
-        for(const e of Array.isArray(W.foundations) ? W.foundations : []){
-            const [i, kind] = Array.isArray(e) ? e : [e, 'stone'];
-            if(Number.isInteger(i) && i >= 0 && i < N && Th.ground[i] === FLOOR) Th.foundations.set(i, FOUNDATION.kinds[kind] ? kind : 'stone');
-        }
-        Th.growing.clear(); for(const [i, t] of pairs(W.growing)) Th.growing.set(i, now + num(t, 0));
-        Th.refilling.clear(); for(const [i, t] of pairs(W.refilling)) Th.refilling.set(i, now + num(t, 0));
-        Th.home = Number.isInteger(W.home) ? W.home : -1;
-        for(let i = 0; i < N; i++){ const { x, y } = cellXY(i); syncCell(x, y); }
-        Th.fullRedraw = true;
-        // the difficulty the world was saved on (it becomes the current setting; it can be changed in Settings)
-        if(DIFFICULTY[data.difficulty]) Difficulty.set(data.difficulty, true, true);
-        // time and weather
-        const C = data.clock || {}, Wd = data.weather || {};
-        Clock.elapsed = num(C.elapsed, Clock.elapsed);
-        Clock.startDay = num(C.startDay, Clock.startDay);
-        Weather.current = Wd.current && _weatherControl[Wd.current.type] ? Wd.current : null;
-        Weather.next = Wd.next && _weatherControl[Wd.next.type] ? Wd.next : null;
-        Weather.lastDay = num(Wd.lastDay, -1);
-        Weather.acc = num(Wd.acc, 0);
-        // levels and skills (unknown skills are left out)
-        const L = data.levels || {};
-        Levels.level = Math.max(1, Math.floor(num(L.level, 1)));
-        Levels.xp = Math.max(0, num(L.xp, 0));
-        Levels.pending = Math.max(0, Math.floor(num(L.pending, 0)));   // a level-up choice that was waiting opens again
-        Skills.levels = {};
-        for(const [id, lv] of Object.entries(data.skills || {})) if(Skills.defs[id]) Skills.levels[id] = Math.max(0, Math.min(Skills.defs[id].max, Math.floor(num(lv, 0))));
-        // the player
-        const P = data.player;
-        for(const k of ['maxHealth', 'health', 'hunger', 'thirst', 'satruation']) player[k] = num(P[k], player[k]);
-        player.poison = P.poison && Number.isFinite(P.poison.left) ? { left: P.poison.left, dps: num(P.poison.dps, 0) } : null;
-        player.regenBuff = P.regenBuff && Number.isFinite(P.regenBuff.left) ? { left: P.regenBuff.left, rate: num(P.regenBuff.rate, 0) } : null;
-        const loadItem = p => {
-            let it = null;
-            try { it = this.unpackItem(p); } catch(e){ console.warn('SaveGame: an item couldn\'t be loaded:', p, e); }
-            if(p && !it) lost++;
-            return it;
-        };
-        const inv = player.inventory;
-        for(let s = 1; s <= inv.slots; s++) inv[s] = loadItem(at(P.inventory, s - 1));
-        inv._changed({ event:'load' });
-        for(const s of ARMOR_SLOTS) player.gear[s].setSlot(0, loadItem(P.gear && P.gear[s]));
-        GameUI.hotbar = Math.max(1, Math.min(inv.hotbar.slots, Math.floor(num(P.hotbar, 1))));
-        Act.job = null; Act.combat = null; Fishing.line = null;
-        const boat = P.boat || {}, c = P.cell;
-        if(boat.aboard && Number.isInteger(boat.cell) && Th.blocks[boat.cell] && Th.blocks[boat.cell].id === 'boat') setBoating(true, boat.cell);
-        const placed = c && Th.zone.inBounds(c.x, c.y) && isPassable(c.x, c.y) && areaZones.home.move(player, c.x, c.y);
-        if(!placed){ if(Boat.aboard) setBoating(false); areaZones.home.move(player, Th.spawn.x, Th.spawn.y); }   // its cell is blocked now: back at camp
-        // structures (goblin camps; an older save has none, and none of their blocks either)
-        Structures.load(data.structures);
-        // the creatures (a type this version doesn't have is left out; the world tops animals up by itself)
-        const M = data.mobs || {};
-        Mobs.list = []; Mobs.occ.clear();
-        Mobs.now = num(M.now, 0); Mobs.spawnTimer = num(M.spawnTimer, 0); Mobs.repopTimer = num(M.repopTimer, 15);
-        for(const s of Array.isArray(M.list) ? M.list : []){
-            if(!s || !CREATURES[s.type] || !Th.zone.inBounds(s.x, s.y) || Mobs.occ.has(cellIndex(s.x, s.y))) continue;
-            const m = Mobs.spawn(s.type, s.x, s.y, { home: Number.isInteger(s.home) ? s.home : null, role: s.role });
-            for(const [k, v] of Object.entries(s)) if(!this._mobSkip.has(k) && (v === null || typeof v !== 'object')) m[k] = v;
-            if(s.gear && typeof s.gear === 'object'){   // its own gear, not the new roll
-                const gear = { weapon: null };
-                for(const slot of ARMOR_SLOTS) gear[slot] = null;
-                for(const slot of Object.keys(gear)) gear[slot] = s.gear[slot] ? loadItem(s.gear[slot]) : null;
-                m.gear = gear;
-            }
-        }
-        Regrowth.timer = num(data.regrowth && data.regrowth.timer, Regrowth.timer);
-        // the world's gamerules and game numbers (an older save has none: the defaults, counting from zero). The numbers
-        // come last: putting the creatures and blocks back above reported moments that mustn't count.
-        GameRules.load(data.gamerules);
-        GameNumbers.load(data.numbers);
-        return lost;
-    },
-    /** '#load': apply the save (the last lines of this file). One that breaks halfway goes back to the start menu with a message. */
-    start(data){
-        let lost = 0, madeIn = GAME_VERSION;
-        try { madeIn = SaveVersion.upgrade(data); lost = this.apply(data); }
-        catch(e){
-            console.error('Loading the saved game failed:', e);
-            SaveStash.setError('apply');
-            Loading.show(T('loading.loading'));
-            location.hash = '';
-            location.reload();
-            return;
-        }
-        // the address bar names the seed now: Restart (or reloading the page) starts a fresh copy of it, not this save again
-        const hash = '#seed=' + LAUNCH.seed;
-        try { history.replaceState(null, '', hash); } catch(e){ try { location.replace(hash); } catch(e2){} }
-        notify(T('load.done', { day: data.day ?? 1 }), '#8fe39a', 5000);
-        if(madeIn !== GAME_VERSION) notify(T('load.upgraded', { from: madeIn, to: GAME_VERSION }), '#a6d8ff', 8000);
-        if(lost) notify(T('load.lost', { n: lost, s: lost === 1 ? '' : 's' }), '#ffb070', 9000);
-    },
-    /** Start menu / pause menu: pick a .malengine file and load it. */
-    async chooseAndLoad(){
-        if(!this.available()){ this.flash(T('load.err.noTool'), '#ff8a7a'); return; }
-        if(this.busy || Menu.launching) return;
-        let file = null;
-        try { file = await MALEngine_Encryption.pickFile(); }
-        catch(e){ this.flash(T('load.err.read'), '#ff8a7a'); return; }
-        if(file) await this.loadFile(file);
-    },
-    /** A save file (picked or dropped): check it, then reload the page into it. A bad file stays here with a message. */
-    loadFile(file){ return this.loadBytes(() => MALEngine_Encryption.readFile(file)); },
-    /** Sealed save bytes (or an async function that gets them: a file, an online slot, this browser's save): check them,
-     *  then reload the page into that save. A bad one stays here with a message. link: the online slot the loaded game
-     *  goes on saving into ({ slot, known }, see SaveSlots), or null. Returns false when nothing was loaded. */
-    async loadBytes(get, link = null){
-        if(!this.available() || this.busy || Menu.launching) return false;
-        this.busy = true;
-        this.flash(T('load.reading'), '#bcd6ff', 60000);
-        try {
-            const bytes = typeof get === 'function' ? await get() : get;
-            if(bytes.length > SAVE_FILE.maxBytes){ this.flash(T('load.err.tooBig'), '#ff8a7a'); return false; }
-            const data = MALEngine_Encryption.decode(bytes, saveOpts());
-            let why = saveProblem(data);   // (a newer version's save, or one too old, is refused here too)
-            if(!why && (!Array.isArray(data.map) || data.map[0] !== MAP_COLS || data.map[1] !== MAP_ROWS)) why = 'map';
-            if(why){ this.flash(T('load.err.' + why), '#ff8a7a', 10000); return false; }
-            if(!SaveStash.put(bytes)){ this.flash(T('load.err.storage'), '#ff8a7a', 10000); return false; }
-            SaveSlots.carry(link);   // the loaded game's online slot (or none), read back after the reload
-            AutoSave.quiet = true;   // this game isn't saved on the way out: the loaded one takes its place
-            this.status = null;
-            this.pendingSub = T('loading.saveSub', { day: data.day ?? 1, seed: data.seed });
-            relaunch('load');
-            return true;
-        } catch(e){
-            const code = saveErrorCode(e);
-            if(code === 'read' || code === 'cloud') console.error('Reading the save failed:', e);
-            // an online slot that couldn't be downloaded says why (an expired sign-in, no connection...)
-            this.flash(code === 'cloud' ? T('load.err.cloudWhy', { why: SaveSlots.why(e.code) }) : T('load.err.' + code), '#ff8a7a', 10000);
-            return false;
-        } finally {
-            this.busy = false;
-        }
-    },
-    /** Can a save file dropped on the page be loaded right now? (the start menu and its Load list, or pause menu > Game Data > Load Save) */
-    dropOk(){ return (Menu.active && (Menu.view === 'main' || Menu.view === 'load') && !Menu.launching) || (GameUI.paused && !GameUI.settingsOpen && GameUI.pauseView === 'load'); },
-};
-
-/**
- * Accounts: the engine's MALOnline (male/onlineServices.js), set up in onlineConfig.js. The player signs in on the
- * home page (index.html); this page shares that sign-in. While MALE_ONLINE_CONFIG is empty (or the scripts are
- * missing) accounts are off: client stays null, there are no online slots and saves stay in this browser.
- */
-const TheayaOnline = {
-    client: null,
-    /** setup(): connect the world (its ticks run the client's events) and look up the account's save slots. */
-    connect(world){
-        const cfg = typeof MALE_ONLINE_CONFIG !== 'undefined' ? MALE_ONLINE_CONFIG : null;
-        if(typeof MALOnline === 'undefined' || !cfg || !cfg.url || !cfg.key) return null;
-        try { this.client = world.connectOnline({ url: cfg.url, key: cfg.key, game: SAVE_FILE.game }); }
-        catch(e){ console.warn('Accounts are off:', e); this.client = null; return null; }
-        // online status: friends see "playing World of Theaya" while this page is open, and the account's status records
-        // where it's played from (user_presence.installation_location: 'local' from disk, 'global' on the website)
-        const online = () => {
-            if(this.client.signedIn && !this.client.presence.running) this.client.presence.start({ game: SAVE_FILE.game, installation: World.installation });
-        };
-        this.client.on('signedIn', () => { SaveSlots.refresh(); online(); });
-        this.client.on('signedOut', () => { SaveSlots.list = null; this.client.presence.stop(); });
-        // the server turned the saved sign-in down (MALOnline checks it): saves stay in this browser until signing in again
-        this.client.on('sessionExpired', () => notify(T('cloud.sessionExpired'), '#ffb070', 10000));
-        this.client.ready().then(() => { SaveSlots.refresh(); online(); });
-        return this.client;
-    },
-    get signedIn(){ return !!(this.client && this.client.signedIn); },
-    /** The signed-in account's name for the menus. */
-    displayName(){
-        const me = this.client && this.client.me, u = this.client && this.client.user;
-        return (me && (me.displayName || me.username)) || (u && u.email) || '?';
-    },
-    /** The start menu's account line: who is signed in, or that this is a guest. '' when accounts are off. */
-    accountText(){
-        if(!this.client) return '';
-        if(!this.client.signedIn) return T('menu.guest');
-        return T('menu.signedIn', { name: this.displayName() });
-    },
-};
+/* ----- The profile menu ----- */
 
 /**
  * Pause menu / start menu > My Profile (signed in only): a smaller version of the home page's profile window, drawn in
@@ -15539,415 +16484,145 @@ function drawProfileConfirm(){
     colorButton(x + 26 + half, y + h - 48, half, 34, cf.label, !ProfileView.busy, () => cf.run(), '#a2433e');
 }
 
-/**
- * Saving a game: where it goes. Three places, kept apart on purpose:
- *   - this browser (the "client" save, AutoSave below): every save of the game being played lands here. A game that
- *     isn't using an online slot is saved only here.
- *   - an online slot (SaveSlots): Slot 1 or Slot 2 on the player's account, the same two on the website and on copies
- *     run from disk. A game uses one only after the player picks it (pause menu > Game Data > Online Save Slots, where
- *     replacing a save asks first) or loads from it; from then on its auto saves update that slot too.
- *   - a .malengine file (Game Data > Download Data, SaveGame.download).
- * Every save notes where it was made (World.installation: 'local' = a copy run from this computer, 'global' = the
- * website) and with which version. Protections:
- *   - a save from a newer version, or one older than SaveVersion.OLDEST, can't be loaded: its Load button says why
- *     (from the version written with the save, before anything is downloaded; SaveGame.loadBytes checks again).
- *   - an auto save never writes over a slot that changed since this game last saved there (another device, copy or
- *     tab): the game stops using that slot, says so, and goes on saving in this browser.
- *   - this browser's save isn't written over by an older version of the game: copies on one computer share it.
- *   - the account's save from before slots (cloud slot 'auto', 1.0.x) shows as Slot 1 until Slot 1 is first used, and
- *     this browser's (theaya.autosave) until this version saves one. Neither is ever deleted.
- */
-const SaveSlots = {
-    IDS: ['slot1', 'slot2'],
-    LEGACY: 'auto',                  // the account's one save before slots (1.0.x auto saves): read, never written or deleted
-    CARRY: 'theaya.slot',            // sessionStorage: the slot link carried across the reload into a save (see the end of the file)
-    current: null,                   // the online slot this game saves into: { slot, known: [savedAt of this game's saves the slot may hold] }, or null
-    list: null,                      // the account's slots once looked up: { slot1, slot2, auto }, each the save's info or null
-    loading: false,
-    error: null,                     // why the last look-up failed (an onlineError code), or null
-    busy: null,                      // the slot being written right now
-    confirm: null,                   // { slot, info } while the "replace this save?" pop-up is open
-    _refreshing: null,
-
-    /** Accounts are on (onlineConfig.js), so there are online slots. */
-    get on(){ return !!TheayaOnline.client; },
-    number(id){ return this.IDS.indexOf(id) + 1; },
-    name(id){ return T('slots.name', { n: this.number(id) }); },
-
-    /** Looks the account's slots up (one request; the menus call it when they open). */
-    refresh(){
-        const c = TheayaOnline.client;
-        if(!c || !c.signedIn){ this.list = null; this.error = null; return Promise.resolve(null); }
-        if(this._refreshing) return this._refreshing;
-        this.loading = true;
-        return this._refreshing = c.saves.list()
-            .then(rows => {
-                const by = { slot1: null, slot2: null, auto: null };
-                for(const r of rows || []) if(r && r.slot in by) by[r.slot] = r;
-                this.list = by; this.error = null;
-                return by;
-            })
-            .catch(e => { console.warn("Save slots: the account's slots couldn't be read:", e); this.error = (e && e.code) || 'server'; return null; })
-            .finally(() => { this.loading = false; this._refreshing = null; });
-    },
-    /** What a slot holds as the menus show it: its save's info, or for Slot 1 before it's used, the earlier auto save (legacy). */
-    shown(id){
-        const L = this.list;
-        if(!L) return null;
-        if(L[id]) return L[id];
-        return id === 'slot1' && L.auto ? Object.assign({}, L.auto, { legacy: true }) : null;
-    },
-    /** The version a save was made with: from a slot's info, or from this browser's save meta. */
-    versionOf(s){ return (s && ((s.meta && s.meta.gameVersion) || s.version || s.gameVersion)) || null; },
-    /** Why this game can't load a save (a slot's info or the browser's meta): 'newer' | 'older' | 'damaged', or null. */
-    problem(s){
-        if(!s) return null;
-        const v = this.versionOf(s);
-        return SaveVersion.problem({ gameVersion: v == null ? undefined : String(v) });
-    },
-    /** A save's details for the menus: 'Day 12 · Normal · v1.1.0 · local'. */
-    details(m){
-        m = m || {};
-        const parts = [T('slots.day', { day: m.day ?? 1 })];
-        if(Difficulty.levels.includes(m.difficulty)) parts.push(T('difficulty.' + m.difficulty));
-        if(m.gameVersion) parts.push('v' + m.gameVersion);
-        if(m.installation === 'local' || m.installation === 'global') parts.push(T('slots.where.' + m.installation));
-        return parts.join(' · ');
-    },
-    /** When a save was made, for the menus (in the player's language). */
-    when(iso){
-        const locales = { english:'en', japanese:'ja', dutch:'nl' };
-        try { return new Date(iso).toLocaleString(locales[currentLanguage()] || undefined, { dateStyle:'medium', timeStyle:'short' }); }
-        catch(e){ return ''; }
-    },
-    /** Why a slot wasn't written or read, as a phrase for the messages (an onlineError code in). */
-    why(code){
-        const known = ['network', 'not_signed_in', 'no_permission', 'too_big', 'not_set_up'];
-        return T('cloud.why.' + (known.includes(code) ? code : 'other'), { code: code || '?' });
-    },
-
-    /* ----- the slot this game uses ----- */
-    /** Does the account's slot (its info now) hold one of this game's own saves? Only then may an auto save replace it. */
-    ours(info){
-        const cur = this.current;
-        return !!(cur && info && info.meta && cur.known.includes(info.meta.savedAt));
-    },
-    /** This game is about to put the save made at `savedAt` in its slot. */
-    remember(savedAt){
-        const cur = this.current;
-        if(!cur || !savedAt || cur.known.includes(savedAt)) return;
-        cur.known.push(savedAt);
-        if(cur.known.length > 6) cur.known.splice(0, cur.known.length - 6);
-    },
-    /** Stop using the online slot: the game goes on saving in this browser only. */
-    drop(){
-        this.current = null;
-        AutoSave.updateLink();
-    },
-    /** Keeps the slot link across the page reload into a save (SaveGame.loadBytes, ReloadResume); null forgets it. */
-    carry(link){
-        try {
-            if(link && this.IDS.includes(link.slot)) sessionStorage.setItem(this.CARRY, JSON.stringify(link));
-            else sessionStorage.removeItem(this.CARRY);
-        } catch(e){}
-    },
-    /** The carried slot link (taken: it's read once), or null. */
-    takeCarried(){
-        let raw = null;
-        try { raw = JSON.parse(sessionStorage.getItem(this.CARRY) || 'null'); sessionStorage.removeItem(this.CARRY); } catch(e){}
-        return this.link(raw);
-    },
-    /** A slot link read back from storage, checked: { slot, known } or null. */
-    link(raw){
-        if(!raw || !this.IDS.includes(raw.slot)) return null;
-        return { slot: raw.slot, known: Array.isArray(raw.known) ? raw.known.filter(s => typeof s === 'string').slice(-6) : [] };
-    },
-
-    /* ----- writing ----- */
-    /** Uploads a save into a slot; resolves to the slot's new info (or throws an onlineError). */
-    async upload(id, bytes, meta){
-        this.busy = id;
-        try {
-            const info = await TheayaOnline.client.saves.save(id, bytes, { name: id, version: GAME_VERSION, meta });
-            if(this.list) this.list[id] = info;
-            return info;
-        } finally { this.busy = null; }
-    },
-    /**
-     * An auto save (or Save to Client) of a game that uses a slot: written there too, unless the slot changed since this
-     * game last saved it (another device or copy) or now holds a newer version's save; then the game stops using it and
-     * says so. Resolves to true, or why not: 'changed' | 'newer' | an onlineError code. null when no slot is used.
-     */
-    autoUpload(bytes, meta){
-        const cur = this.current, c = TheayaOnline.client;
-        if(!cur) return null;
-        if(!c || !c.signedIn) return Promise.resolve('not_signed_in');
-        const id = cur.slot;
-        this.remember(meta.savedAt);
-        return (async () => {
-            try {
-                const info = await c.saves.info(id);
-                if(info && !this.ours(info)){
-                    const why = this.problem(info) === 'newer' ? 'newer' : 'changed';
-                    if(this.current && this.current.slot === id) this.drop();
-                    notify(T('slots.' + why + 'Elsewhere', { n: this.number(id) }), '#ffb070', 12000);
-                    return why;
-                }
-                await this.upload(id, bytes, meta);
-                return true;
-            } catch(e){
-                console.warn('Save slots: ' + id + " wasn't saved:", e);
-                return (e && e.code) || 'server';
-            }
-        })();
-    },
-    /**
-     * Pause menu > Game Data > Online Save Slots: save this game into a slot and use it from now on. A slot holding
-     * another save asks first (the pop-up; choose(id, true) replaces it); the slot this game already uses doesn't.
-     */
-    async choose(id, confirmed = false){
-        const c = TheayaOnline.client;
-        if(!c || !c.signedIn || this.busy || !AutoSave.can()) return;
-        const n = this.number(id);
-        this.busy = id;
-        SaveGame.flash(T('autosave.saving'), '#e8e8e8', 30000);
-        let info = null;
-        try {
-            info = await c.saves.info(id);
-            if(!info && id === 'slot1'){ const old = await c.saves.info(this.LEGACY); if(old) info = Object.assign({}, old, { legacy: true }); }
-        } catch(e){
-            this.busy = null;
-            SaveGame.flash(T('slots.saveFailed', { n, why: this.why(e && e.code) }), '#ff8a7a', 12000);
-            return;
-        }
-        this.busy = null;
-        const mine = info && !info.legacy && this.current && this.current.slot === id && this.ours(info);
-        if(info && !mine && !confirmed){ this.confirm = { slot: id, info }; SaveGame.status = null; return; }
-        this.confirm = null;
-        let data, bytes;
-        try { data = SaveGame.capture(); bytes = MALEngine_Encryption.encode(data, saveOpts()); }
-        catch(e){ console.error('Saving the game failed:', e); SaveGame.flash(T('save.failed'), '#ff8a7a', 10000); return; }
-        const meta = AutoSave.metaOf(data);
-        try { await this.upload(id, bytes, meta); }
-        catch(e){
-            console.warn('Save slots: ' + id + " wasn't saved:", e);
-            SaveGame.flash(T('slots.saveFailed', { n, why: this.why(e && e.code) }), '#ff8a7a', 12000);
-            return;
-        }
-        this.current = { slot: id, known: [meta.savedAt] };
-        AutoSave.lastAt = performance.now();
-        AutoSave.lastBytes = bytes;
-        AutoSave.writeLocal(bytes, meta);   // this browser's copy, which names the slot now
-        SaveGame.flash(T('slots.saved', { n }), '#8fe39a', 10000);
-    },
-
-    /* ----- loading ----- */
-    /** Loads a slot's save (this game ends). The loaded game uses that slot from then on. */
-    load(id){
-        const info = this.shown(id), c = TheayaOnline.client;
-        if(!info || !c || this.problem(info)) return;
-        const from = info.legacy ? this.LEGACY : id;
-        return SaveGame.loadBytes(async () => {
-            const bytes = await c.saves.load(from);
-            if(!bytes) throw new onlineError('That save is no longer on the account', 'not_found');
-            return bytes;
-        }, { slot: id, known: info.meta && info.meta.savedAt ? [info.meta.savedAt] : [] });
-    },
-};
-
-/**
- * This browser's save (the client save) and the auto save; see SaveSlots above for the whole picture. The game being
- * played is saved at every in-game midnight (AutoSave.tick in gameTick) and when the player leaves: pause menu > Main
- * Menu / Return to Home Page (leave(), which waits for the slot's copy, at most 8 s), the tab hidden, or the page closed
- * or reloaded (onHide). Never in the tutorial or the start menu's backdrop world. Each save goes to this browser (KEY:
- * the sealed .malengine bytes, base64; META: what the menus show, and the slot link) and, when the game uses an online
- * slot, to that slot (SaveSlots.autoUpload). Start menu > Continue (resume) loads this browser's save, and a game that
- * was using a slot goes on using it. Game Data > Save to Client (saveNow) saves right away.
- */
-const AutoSave = {
-    KEY: 'theaya.save.' + World.installation,             // (World.installation: 'local' or 'global', where this copy runs)
-    META: 'theaya.save.' + World.installation + '.meta',  // { savedAt, day, seed, difficulty, gameVersion, installation, slot, known }
-    LEGACY: 'theaya.autosave',                            // this browser's save before slots (1.0.x): read when there's no new one, never written
-    LEGACY_META: 'theaya.autosave.meta',
-    HIDE_GAP_MS: 10000,      // onHide skips a save this soon after the last one (pagehide right after leave())
-    LEAVE_WAIT_MS: 8000,     // leave() waits at most this long for the slot's copy
-    lastDay: null,           // the midnight count of the last tick: a different one means 00:00 passed
-    lastAt: -Infinity,       // performance.now() of the last save
-    lastMeta: null,          // the browser meta of this page's last save
-    leaving: false,          // leave() is waiting for the slot's copy
-    quiet: false,            // the page is going away into another save: this game isn't saved on the way out (SaveGame.loadBytes)
-    _local: undefined,       // localMeta() cache (undefined = not read yet)
-    _cloudWarned: false,
-    _newerWarned: false,
-
-    /** A game is being played that can be saved (not the start menu, the tutorial, or a save that failed to load). */
-    can(){ return Theaya.ready && !Menu.active && SaveGame.canSave(); },
-
-    /** Every game tick (after the clock moves): in-game midnight (00:00) saves the game. */
-    tick(){
-        if(!this.can()) return;
-        // the clock's day starts at sunrise (06:00), so count midnights instead: 00:00 is 3/4 of the way through a clock day
-        const d = Math.floor(Clock.elapsed / Clock.day + 0.25);
-        if(this.lastDay === null || d === this.lastDay){ this.lastDay = d; return; }
-        this.lastDay = d;
-        const r = this.save();
-        if(!r) return;
-        if(r.local === true) notify(T('autosave.done', { day: r.meta.day }), '#8fe39a', 3500);
-        if(r.cloud) r.cloud.then(res => this.cloudFailed(res, r.slot));
-    },
-    /** A slot's copy that didn't happen, told once per game ('changed' / 'newer' are told by SaveSlots already). */
-    cloudFailed(res, slot){
-        if(res === true || res === 'changed' || res === 'newer' || this._cloudWarned) return;
-        this._cloudWarned = true;
-        notify(T('autosave.cloudFailed', { n: SaveSlots.number(slot), why: SaveSlots.why(res) }), '#ffb070', 10000);
-    },
-
-    /** What a save notes about itself (the menus show it): when, which day, version and where (World.installation). */
-    metaOf(data){
-        return { savedAt: data.savedAt, day: data.day, seed: data.seed, difficulty: data.difficulty, gameVersion: GAME_VERSION, installation: World.installation };
-    },
-    /**
-     * Saves the game being played now: in this browser, and in its online slot when it uses one. Returns { meta, slot
-     * (the slot it went to, or null), local (true, false, or 'newer': a newer version's save is here and was kept),
-     * cloud (a promise of true / why not, or null) }, or null when nothing could be saved.
-     */
-    save(){
-        if(!this.can()) return null;
-        let data, bytes;
-        try { data = SaveGame.capture(); bytes = MALEngine_Encryption.encode(data, saveOpts()); }
-        catch(e){ console.error('Auto save failed:', e); notify(T('autosave.failed'), '#ff8a7a', 6000); return null; }
-        const meta = this.metaOf(data);
-        this.lastAt = performance.now();
-        this.lastBytes = bytes;   // ReloadResume reuses a save made right as the page goes away
-        const slot = SaveSlots.current ? SaveSlots.current.slot : null;
-        const cloud = SaveSlots.autoUpload(bytes, meta);   // (first: it notes this save as one the slot may hold, which the browser's copy records)
-        const local = this.writeLocal(bytes, meta);
-        if(local === false && !cloud) notify(T('autosave.failed'), '#ff8a7a', 6000);
-        return { meta, slot, local, cloud };
-    },
-    /**
-     * Writes this browser's save, with the slot link. Not over a newer version's save: copies of the game on one
-     * computer share this browser's storage (World.installation 'local'), and an older copy couldn't load it anyway.
-     */
-    writeLocal(bytes, meta){
-        const here = this.localMeta(true);
-        if(here && !here.legacy && SaveSlots.problem(here) === 'newer'){
-            if(!this._newerWarned){ this._newerWarned = true; notify(T('autosave.newerHere', { version: here.gameVersion }), '#ffb070', 10000); }
-            return 'newer';
-        }
-        const cur = SaveSlots.current;
-        const m = Object.assign({}, meta, { slot: cur ? cur.slot : null, known: cur ? cur.known.slice() : [] });
-        try {
-            localStorage.setItem(this.KEY, MALEngine_Encryption.toBase64(bytes));
-            localStorage.setItem(this.META, JSON.stringify(m));
-            this._local = m; this.lastMeta = m;
-            return true;
-        } catch(e){ console.warn("Auto save: this browser's storage refused it:", e); return false; }
-    },
-    /** The browser's save names the slot this game uses: written again when that changes (only while it's this game's save). */
-    updateLink(){
-        const m = this.localMeta(true), last = this.lastMeta;
-        if(!m || m.legacy || !last || m.savedAt !== last.savedAt) return;
-        const cur = SaveSlots.current;
-        m.slot = cur ? cur.slot : null;
-        m.known = cur ? cur.known.slice() : [];
-        try { localStorage.setItem(this.META, JSON.stringify(m)); this._local = m; this.lastMeta = m; } catch(e){}
-    },
-    /** This browser's save meta (the one from before slots, marked legacy, when there's no new one), or null. fresh: read it again. */
-    localMeta(fresh){
-        if(this._local !== undefined && !fresh) return this._local;
-        const read = (key, metaKey, legacy) => {
-            try {
-                const m = JSON.parse(localStorage.getItem(metaKey) || 'null');
-                if(!m || !m.savedAt || !localStorage.getItem(key)) return null;
-                if(legacy) m.legacy = true;
-                return m;
-            } catch(e){ return null; }
-        };
-        return this._local = read(this.KEY, this.META, false) || read(this.LEGACY, this.LEGACY_META, true);
-    },
-    /** This browser's save, as sealed bytes. */
-    localBytes(){
-        const m = this.localMeta();
-        const text = m ? localStorage.getItem(m.legacy ? this.LEGACY : this.KEY) : null;
-        if(!text) throw new Error('No save in this browser');
-        return MALEngine_Encryption.fromBase64(text);
-    },
-    /** The start menu's line under Continue. */
-    describe(m){
-        const where = !m.legacy && SaveSlots.IDS.includes(m.slot) ? T('menu.where.slot', { n: SaveSlots.number(m.slot) }) : T('menu.where.local');
-        return T('menu.continueDesc', { day: m.day ?? 1, when: SaveSlots.when(m.savedAt), where });
-    },
-    /** Start menu > Continue: load this browser's save. A game that was using an online slot goes on using it. */
-    async resume(){
-        const m = this.localMeta(true);
-        if(!m || SaveSlots.problem(m)) return;
-        await SaveGame.loadBytes(() => this.localBytes(), m.legacy ? null : SaveSlots.link(m));
-    },
-    /**
-     * Pause menu > Game Data > Save to Client: save now, in this browser and (when the game uses one) its online slot,
-     * the same way an auto save does. The outcome goes in the pause menu's message line (SaveGame.flash).
-     */
-    saveNow(){
-        const r = this.save();
-        if(!r){ SaveGame.flash(T('save.failed'), '#ff8a7a', 10000); return; }
-        const local = r.local === true, n = SaveSlots.number(r.slot);
-        const notLocal = () => r.local === 'newer' ? T('autosave.newerHere', { version: (this.localMeta(true) || {}).gameVersion || '?' }) : T('save.failed');
-        if(!r.cloud){ SaveGame.flash(local ? T('save.clientLocal') : notLocal(), local ? '#8fe39a' : '#ff8a7a', 10000); return; }
-        SaveGame.flash(T('autosave.saving'), '#e8e8e8', 30000);
-        r.cloud.then(res => {
-            if(res === true) SaveGame.flash(local ? T('save.clientBoth', { n }) : T('save.clientCloud', { n }), '#8fe39a', 10000);
-            else if(res === 'changed' || res === 'newer') SaveGame.flash(T('slots.' + res + 'Elsewhere', { n }), '#ffb070', 12000);
-            else if(local) SaveGame.flash(T('save.clientCloudFailed', { n, why: SaveSlots.why(res) }), '#ffb070', 12000);
-            else SaveGame.flash(notLocal(), '#ff8a7a', 12000);
-        });
-    },
-
-    /** Pause menu > Main Menu / Return to Home Page: save, wait for the slot's copy (briefly), then go(). */
-    async leave(go){
-        if(this.leaving) return;
-        const r = this.save();
-        if(r && r.cloud){
-            this.leaving = true;
-            await Promise.race([r.cloud, new Promise(res => setTimeout(res, this.LEAVE_WAIT_MS))]);
-            this.leaving = false;
-        }
-        go();
-    },
-    /** The tab was hidden or the page is going away: save (this browser's copy is written right away). */
-    onHide(){
-        if(this.leaving || this.quiet || performance.now() - this.lastAt < this.HIDE_GAP_MS) return;
-        this.save();
-    },
-};
-document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'hidden') AutoSave.onHide(); });
-window.addEventListener('pagehide', () => { AutoSave.onHide(); ReloadResume.onPageHide(); });   // a reload carries on this game (ReloadResume)
-// Dropping a save file on the page loads it (start menu, pause menu > Game Data > Load Save). Any other time it only says where
-// to go: the browser would otherwise open the dropped file in place of the game.
-{
-    const hasFiles = e => !!(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files'));
-    window.addEventListener('dragover', e => {
-        if(!hasFiles(e)) return;
-        e.preventDefault();
-        e.dataTransfer.dropEffect = 'copy';
-    });
-    window.addEventListener('drop', e => {
-        if(!hasFiles(e)) return;
-        e.preventDefault();
-        const file = e.dataTransfer.files && e.dataTransfer.files[0];
-        if(!file) return;
-        if(SaveGame.dropOk()) SaveGame.loadFile(file);
-        else if(GameUI.paused || Menu.active) SaveGame.flash(T('load.dropHint'), '#ffd75e');
-        else notify(T('load.dropHint'), '#ffd75e');
-    });
-}
 
 
 /* ---------------------------------------------------------------------
- * 13. Scene
+ * 10. Scene data and start-up
+ *   The game's scene (theayaScene) and the layers drawn in it. Then the start-up, which runs last because it uses
+ *   everything above: the world is generated from LAUNCH's seed, the player made, the clock set and the first creatures
+ *   spawned; then the start menu or the tutorial, or a saved game laid over its world ('#load'), and the scene starts.
  * --------------------------------------------------------------------- */
 
-// A saved game ('#load', see 12c): lay it over the world generated from its seed, before the first frame. A loaded
+
+/* ----- The scene ----- */
+
+/** The game's scene: gameTick every tick; the controller's cursor and the terrain every frame (the layers below draw the rest). */
+const theayaScene = new Scene(SCENE_ID, '#1f4f80', { exe: (dt) => gameTick(dt) }, () => { Pad.frame(); drawTerrain(); });   // (Pad.frame: the controller's cursor moves every frame, before the world and HUD draw)
+
+// Its layers, drawn by section 9: the creatures, the world overlay, light and weather, the HUD
+theayaScene.addObject(mobLayer);
+theayaScene.addObject(worldOverlay);
+theayaScene.addObject(skyLayer);
+theayaScene.addObject(hudLayer);
+
+
+/* ----- Start-up ----- */
+
+// The game's mouse cursors, and the wait cursor while the world is generated
+Cursor.preload();
+Cursor.set('wait');   // the world is generated while the page loads
+
+// The world, from the seed this launch uses (the menu's backdrop, a new game, the tutorial or a save being loaded)
+generateWorld(LAUNCH.seed);
+
+// The player, on the spawn the world picked
+const _spawnPos = areaZones.home.toWorld(Theaya.spawn.x, Theaya.spawn.y);
+const player = new Player(_spawnPos.x, _spawnPos.y, 18, 18, 'survival_player', SCENE_ID);
+player.package(Entity.Packages.living(), Entity.Packages.speed(), {
+    interact:{
+        range:50,
+        bind:'default@interact',
+    },
+    inventory: new SurvivalInventory(47, 7, 5),
+    hunger: 100,
+    satruation: 10,
+    thirst: 50,
+    nutritionDamage: 5,      // health per second at weight 1 and full severity
+    /**
+     * Each stat starts hurting below its threshold. Its severity goes from
+     * `minSeverity` (just under the threshold) to 1 (at 0), times its weight,
+     * so thirst (weight 0.6) hurts twice as much as hunger (0.3).
+     * When BOTH are below their thresholds, the sum is multiplied by `stack`.
+     */
+    nutritionRules: {
+        thirst: { threshold: 35, weight: 0.6 },
+        hunger: { threshold: 40, weight: 0.3 },
+        minSeverity: 0.25,
+        stack: 1.5,
+    },
+    /** 0 (fine) .. 1 (stat at 0) for 'thirst' or 'hunger'. */
+    _deficit(stat){
+        const rule = this.nutritionRules[stat], v = this[stat];
+        if(v >= rule.threshold) return 0;
+        const d = (rule.threshold - Math.max(0, v)) / rule.threshold;
+        return this.nutritionRules.minSeverity + (1 - this.nutritionRules.minSeverity) * d;
+    },
+    /** Health lost per second from thirst + hunger right now. */
+    nutritionDamageRate(){
+        const R = this.nutritionRules;
+        const t = this._deficit('thirst'), h = this._deficit('hunger');
+        let rate = this.nutritionDamage * (t * R.thirst.weight + h * R.hunger.weight);
+        if(t > 0 && h > 0) rate *= R.stack;
+        return rate;
+    },
+    /** 1 = no nutrition damage, 0 = the worst it gets (both stats at 0). */
+    nutrition(){
+        const R = this.nutritionRules;
+        const worst = this.nutritionDamage * (R.thirst.weight + R.hunger.weight) * R.stack;
+        return 1 - this.nutritionDamageRate() / worst;
+    },
+    _damageOnNutrition(dt = World.tickLength/1000){
+        const dmg = this.nutritionDamageRate() * dt;
+        this.health -= dmg;
+        return dmg;
+    }
+});
+if(player.rendering) player.rendering.color = '#f3d9a4';
+{
+    const engineRender = player.render;
+    player.render = function(...args){
+        const p = this.effectivePosition, mot = Textures.motion(this, p.x, p.y);
+        // face the job / the creature being fought when standing still, else where it walks; turn smoothly
+        let want = mot.angle;
+        if(!mot.moving){
+            if(Act.job){ const c = Theaya.zone.toWorld(Act.job.x, Act.job.y); want = Math.atan2(c.y - p.y, c.x - p.x); }
+            else if(Act.combat && Act.combat.mob && Act.combat.mob.alive){ const m = Act.combat.mob; want = Math.atan2(m.py - p.y, m.px - p.x); }
+        }
+        const now = performance.now(), dt = Math.min(100, now - (this._faceAt || now));
+        this._faceAt = now;
+        if(this._face === undefined) this._face = want;
+        const TAU = Math.PI * 2, wrap = a => ((a % TAU) + TAU * 1.5) % TAU - Math.PI;   // into -PI..PI
+        this._face = wrap(this._face + wrap(want - this._face) * Math.min(1, 0.016 * dt));
+        const tex = Textures.pick('player', 'main', [mot.moving && 'moving']);
+        if(this.active && (!tex || tex.s.over)) drawPlayerModel(p, this._face, mot.moving);
+        else if(!this.active && (!tex || tex.s.over)) engineRender.apply(this, args);
+        if(tex && this.active){
+            const sc = this.transform.scale, size = Math.max(sc.x, sc.y) * 2;
+            Textures.draw(null, tex, p.x, p.y, size, size, { angle: this._face, animate: true });
+        }
+    };
+}
+areaZones.home.link(player);
+
+/** Worn armor: one 1-slot Box per armor slot (drag / shift-click armor in the backpack). */
+player.gear = {};
+for(const s of ARMOR_SLOTS) player.gear[s] = new Box(1, item => armorSlotOf(item) === s);
+player.poison = null;   // { left (s), dps }
+
+// Starting kit: a full canteen and a few berries on the hotbar.
+// (() => {
+//     const inv = player.inventory;
+//     const canteen = Items.create('canteen');
+//     canteen.water.value = canteen.water.capacity;
+//     inv[inv.hotbarSlot(1)] = canteen;
+//     inv[inv.hotbarSlot(2)] = Items.create('berries', 4);
+//     inv._changed({ event:'kit' });
+// })();
+
+// Regrowth: forests don't spread past the world's starting tree count + 10%
+Regrowth.treeCap = Math.round(Theaya.trees.size * 1.1);
+
+// The clock starts where _worldTimeCycle.start says
+(() => { const s = _worldTimeCycle.start || {}; Clock.set(s.hour ?? 7, { month: s.month ?? 0, day: s.day ?? 1, year: s.year ?? 1 }); Clock.startDay = Clock.dayIndex; })();
+
+// The first animals
+Mobs.repopulate(true);
+if(Menu.active) theayaScene.pause = true;   // the world behind the menu waits
+if(Tutorial.active){
+    Mobs.list = []; Mobs.occ.clear();   // a calm world: no creatures at all
+}
+
+// A saved game ('#load', see section 8): lay it over the world generated from its seed, before the first frame. A loaded
 // game goes on using the online slot it came with (SaveSlots, carried across the reload); any other start uses none.
 { const link = SaveSlots.takeCarried(); if(LAUNCH.save) SaveSlots.current = link; }
 if(LAUNCH.save) SaveGame.start(LAUNCH.save);

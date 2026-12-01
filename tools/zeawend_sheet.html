@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Zeawend glyph sheet and editor</title>
+<style>
+    body { font-family: sans-serif; background: #1d1f24; color: #e8e8e8; margin: 24px; }
+    h1 { font-weight: 600; margin: 0 0 4px; }
+    h2 { font-weight: 600; margin: 0 0 8px; font-size: 18px; }
+    p { color: #aab; margin: 0 0 12px; }
+    .box { margin: 0 0 20px; background: #2a2d34; border-radius: 8px; padding: 14px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }
+    .cell { background: #2a2d34; border-radius: 8px; padding: 8px; text-align: center; cursor: pointer; border: 2px solid transparent; }
+    .cell:hover { border-color: #556; }
+    .cell.sel { border-color: #ffd75e; }
+    .cell canvas { background: #fdfaf3; border-radius: 4px; }
+    .latin { font-size: 18px; font-weight: 600; margin-top: 2px; }
+    .info { font-size: 12px; color: #b8bcc8; }
+    input[type=text] { font-size: 18px; width: 320px; padding: 4px 8px; }
+    canvas.line { display: block; margin: 10px 0; background: #fdfaf3; border-radius: 4px; }
+    .reads div { margin: 2px 0; }
+    .editor { display: flex; gap: 18px; flex-wrap: wrap; }
+    #pad { background: #fdfaf3; border-radius: 6px; cursor: crosshair; touch-action: none; }
+    .side { flex: 1; min-width: 320px; }
+    .side label { display: block; margin: 6px 0; font-size: 13px; color: #cdd; }
+    .side input[type=range] { width: 200px; vertical-align: middle; }
+    textarea { width: 100%; height: 150px; font: 13px Consolas, monospace; background: #15171c; color: #e8e8e8; border: 1px solid #444; border-radius: 4px; padding: 6px; box-sizing: border-box; }
+    button { font-size: 13px; padding: 5px 10px; margin: 2px 4px 2px 0; border-radius: 4px; border: 0; background: #3d7347; color: #fff; cursor: pointer; }
+    button.alt { background: #444a55; }
+    .err { color: #ff8a7a; font-size: 12px; min-height: 16px; }
+    .help { font-size: 12px; color: #9aa3b5; line-height: 1.5; }
+    code { color: #ffe38a; }
+</style>
+</head>
+<body>
+<h1>Zeawend</h1>
+<p>Every glyph in <code>male/zeawend.js</code>. Click a glyph to open it in the editor below.</p>
+
+<div class="box">
+    <label>Write: <input type="text" id="in" value="zeawend"></label>
+    <canvas class="line" id="out" width="900" height="90"></canvas>
+    <div class="reads" id="reads"></div>
+</div>
+
+<div class="grid" id="grid"></div>
+
+<div class="box" style="margin-top:20px">
+    <h2>Glyph editor: <span id="edName"></span></h2>
+    <div class="editor">
+        <canvas id="pad" width="480" height="480"></canvas>
+        <div class="side">
+            <div class="help">
+                <b>Drag</b> on the grid to draw a stroke (one drag = one pen stroke). <b>Click</b> without moving to put a dot.
+                <b>Shift + drag</b> moves the photo. The red line is the baseline (y 100), the blue line is the glyph's width <code>w</code>.
+            </div>
+            <label>Photo to trace: <input type="file" id="photo" accept="image/*"></label>
+            <label>Photo size <input type="range" id="pzoom" min="0.1" max="6" step="0.01" value="1"></label>
+            <label>Photo strength <input type="range" id="palpha" min="0" max="1" step="0.05" value="0.45"></label>
+            <label>Pen smoothing <input type="range" id="smooth" min="0.3" max="6" step="0.1" value="1.6"></label>
+            <label>Width (w) <input type="range" id="w" min="30" max="140" step="1" value="80"> <span id="wv"></span></label>
+            <div>
+                <button class="alt" id="undo">Undo</button>
+                <button class="alt" id="clear">Clear</button>
+                <button class="alt" id="revert">Back to the file's version</button>
+                <button id="apply">Apply to this page</button>
+                <button id="copy">Copy line</button>
+            </div>
+            <p style="margin:10px 0 4px">The glyph as it goes in <code>GLYPHS</code> (you can also type here):</p>
+            <textarea id="code" spellcheck="false"></textarea>
+            <div class="err" id="err"></div>
+            <div class="help">
+                Paste the line over the glyph's line in <code>GLYPHS</code> in <code>male/zeawend.js</code> to keep it.
+                Path commands: <code>M x y</code> pen down, <code>L x y</code> line, <code>Q cx cy x y</code> curve,
+                <code>C c1x c1y c2x c2y x y</code> curve with two pulls; <code>ring(x, y, r)</code> is a small circle.
+            </div>
+        </div>
+    </div>
+</div>
+
+<script src="../male/zeawend.js"></script>
+<script>
+    // ---------------- the sheet ----------------
+    const original = {};
+    for (const id in Zeawend.GLYPHS) original[id] = JSON.parse(JSON.stringify(Zeawend.GLYPHS[id]));
+    const grid = document.getElementById('grid');
+    const cells = {};
+    function drawCell(L) {
+        const c = cells[L.id].canvas, ctx = c.getContext('2d');
+        ctx.clearRect(0, 0, c.width, c.height);
+        ctx.fillStyle = '#20222a';
+        Zeawend.draw(ctx, L.latin, c.width / 2, c.height / 2, { size: 96, align: 'center', baseline: 'middle' });
+    }
+    for (const L of Zeawend.LETTERS) {
+        const cell = document.createElement('div');
+        cell.className = 'cell';
+        const c = document.createElement('canvas');
+        c.width = 100; c.height = 96;
+        cell.appendChild(c);
+        cell.insertAdjacentHTML('beforeend',
+            `<div class="latin">${L.latin}</div><div class="info">${L.word} · /${L.ipa}/ · ${Zeawend.read(L.latin, 'japanese')}</div>`);
+        cell.onclick = () => edit(L.id);
+        grid.appendChild(cell);
+        cells[L.id] = { el: cell, canvas: c };
+        drawCell(L);
+    }
+
+    const input = document.getElementById('in');
+    function update() {
+        const c = document.getElementById('out'), ctx = c.getContext('2d');
+        ctx.clearRect(0, 0, c.width, c.height);
+        ctx.fillStyle = '#20222a';
+        Zeawend.render(ctx, { text: input.value, font: 'zeawend', size: 56 }, 14, 70);
+        document.getElementById('reads').innerHTML = ['latin', 'ipa', 'english', 'japanese', 'dutch']
+            .map(l => `<div><b>${l}</b>: ${Zeawend.read(input.value, l)}</div>`).join('');
+    }
+    input.addEventListener('input', update);
+    update();
+
+    // ---------------- the editor ----------------
+    const pad = document.getElementById('pad'), pctx = pad.getContext('2d');
+    const S = 3.6, OX = 30, OY = 50;           // px per unit, and where unit 0, 0 sits on the pad
+    const toUnit = (e) => { const r = pad.getBoundingClientRect(); return [((e.clientX - r.left) * pad.width / r.width - OX) / S, ((e.clientY - r.top) * pad.height / r.height - OY) / S]; };
+    const ed = { id: null, w: 80, strokes: [], dots: [], history: [] };
+    const photo = { img: null, x: 0, y: -10, zoom: 1 };
+    let drag = null;
+
+    const r1 = (n) => Math.round(n);
+    function simplify(pts, tol) {   // Ramer-Douglas-Peucker
+        if (pts.length < 3) return pts;
+        const [a, b] = [pts[0], pts[pts.length - 1]];
+        let best = -1, bi = 0;
+        const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy) || 1;
+        for (let i = 1; i < pts.length - 1; i++) {
+            const d = Math.abs(dy * pts[i][0] - dx * pts[i][1] + b[0] * a[1] - b[1] * a[0]) / len;
+            if (d > best) { best = d; bi = i; }
+        }
+        if (best <= tol) return [a, b];
+        return [...simplify(pts.slice(0, bi + 1), tol).slice(0, -1), ...simplify(pts.slice(bi), tol)];
+    }
+    function toPath(pts) {          // a smooth path through the points (quadratic curves between midpoints)
+        const p = simplify(pts, +document.getElementById('smooth').value).map(([x, y]) => [r1(x), r1(y)]);
+        if (p.length === 1) p.push(p[0]);
+        if (p.length === 2) return `M${p[0][0]} ${p[0][1]} L${p[1][0]} ${p[1][1]}`;
+        let s = `M${p[0][0]} ${p[0][1]}`;
+        for (let i = 1; i < p.length - 1; i++) {
+            const mx = r1((p[i][0] + p[i + 1][0]) / 2), my = r1((p[i][1] + p[i + 1][1]) / 2);
+            const end = i === p.length - 2 ? p[i + 1] : [mx, my];
+            s += ` Q${p[i][0]} ${p[i][1]} ${end[0]} ${end[1]}`;
+        }
+        return s;
+    }
+
+    function code() {
+        const q = (s) => s.startsWith('ring(') ? s : `'${s}'`;
+        const key = /^[a-z_]\w*$/.test(ed.id) ? ed.id : `'${ed.id}'`;
+        let out = `${key}: { w: ${ed.w}, strokes: [${ed.strokes.map(q).join(', ')}]`;
+        if (ed.dots.length) out += `, dots: [${ed.dots.map(d => `[${d[0]}, ${d[1]}]`).join(', ')}]`;
+        return out + ' },';
+    }
+    function writeCode() { document.getElementById('code').value = code(); document.getElementById('err').textContent = ''; }
+    function spec() {               // the strokes as Zeawend takes them (ring(...) turned into a path)
+        return { w: ed.w, strokes: ed.strokes.map(s => s.startsWith('ring(') ? new Function('ring', 'return ' + s)(Zeawend.ring) : s), dots: ed.dots };
+    }
+    function readCode() {           // the textarea -> the editor
+        const src = document.getElementById('code').value.trim().replace(/,\s*$/, '');
+        try {
+            const obj = new Function('ring', `return {${src}}`)((x, y, r) => `ring(${x}, ${y}, ${r})`);
+            const id = Object.keys(obj)[0], g = obj[id];
+            if (!g || !Array.isArray(g.strokes)) throw new Error('needs strokes: [...]');
+            ed.w = g.w || ed.w; ed.strokes = g.strokes.map(String); ed.dots = (g.dots || []).map(d => [+d[0], +d[1]]);
+            document.getElementById('w').value = ed.w;
+            document.getElementById('err').textContent = '';
+            drawPad();
+        } catch (e) { document.getElementById('err').textContent = 'Can\'t read it: ' + e.message; }
+    }
+
+    function load(g) {
+        // a glyph from the file: rings become ring(...) again where the path is one
+        ed.w = g.w;
+        ed.strokes = g.strokes.map(s => {
+            const m = /^M(-?[\d.]+) (-?[\d.]+) a([\d.]+) \3 0 1 0 [\d.]+ 0 a\3 \3 0 1 0 -[\d.]+ 0$/.exec(s);
+            return m ? `ring(${+m[1] + +m[3]}, ${m[2]}, ${m[3]})` : s;
+        });
+        ed.dots = (g.dots || []).map(d => [...d]);
+        ed.history = [];
+        document.getElementById('w').value = ed.w;
+        writeCode(); drawPad();
+    }
+    function edit(id) {
+        ed.id = id;
+        for (const k in cells) cells[k].el.classList.toggle('sel', k === id);
+        const L = Zeawend.LETTERS.find(l => l.id === id);
+        document.getElementById('edName').textContent = `${L.latin}  (${L.word})`;
+        load(Zeawend.GLYPHS[id]);
+        document.getElementById('pad').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+
+    function drawPad() {
+        const c = pctx;
+        c.setTransform(1, 0, 0, 1, 0, 0);
+        c.clearRect(0, 0, pad.width, pad.height);
+        if (photo.img) {
+            c.globalAlpha = +document.getElementById('palpha').value;
+            const h = 100 * S * photo.zoom, w = h * photo.img.width / photo.img.height;
+            c.drawImage(photo.img, OX + photo.x * S, OY + photo.y * S, w, h);
+            c.globalAlpha = 1;
+        }
+        c.translate(OX, OY);
+        // grid every 10 units, the top (0), the baseline (100) and the width
+        c.lineWidth = 1;
+        for (let u = -10; u <= 120; u += 10) {
+            c.strokeStyle = u % 50 === 0 ? 'rgba(0,0,0,0.25)' : 'rgba(0,0,0,0.08)';
+            c.beginPath(); c.moveTo(u * S, -10 * S); c.lineTo(u * S, 115 * S); c.stroke();
+            c.beginPath(); c.moveTo(-10 * S, u * S); c.lineTo(125 * S, u * S); c.stroke();
+        }
+        c.strokeStyle = '#d33'; c.beginPath(); c.moveTo(-10 * S, 100 * S); c.lineTo(125 * S, 100 * S); c.stroke();
+        c.strokeStyle = '#36c'; c.beginPath(); c.moveTo(ed.w * S, -10 * S); c.lineTo(ed.w * S, 115 * S); c.stroke();
+        // the glyph
+        c.scale(S, S);
+        c.strokeStyle = c.fillStyle = 'rgba(20,22,30,0.85)';
+        c.lineWidth = Zeawend.metrics.weight; c.lineCap = c.lineJoin = 'round';
+        try {
+            const g = spec();
+            for (const s of g.strokes) c.stroke(new Path2D(s));
+            for (const [x, y] of g.dots) { c.beginPath(); c.arc(x, y, Zeawend.metrics.dot, 0, Math.PI * 2); c.fill(); }
+        } catch (e) { document.getElementById('err').textContent = e.message; }
+        if (drag && drag.pts.length > 1) {
+            c.strokeStyle = 'rgba(200,120,0,0.9)';
+            c.beginPath(); c.moveTo(...drag.pts[0]); for (const p of drag.pts) c.lineTo(...p); c.stroke();
+        }
+        document.getElementById('wv').textContent = ed.w;
+    }
+
+    pad.addEventListener('pointerdown', (e) => {
+        if (!ed.id) return;
+        pad.setPointerCapture(e.pointerId);
+        const u = toUnit(e);
+        drag = e.shiftKey ? { photo: true, start: u, from: [photo.x, photo.y] } : { pts: [u] };
+    });
+    pad.addEventListener('pointermove', (e) => {
+        if (!drag) return;
+        const u = toUnit(e);
+        if (drag.photo) { photo.x = drag.from[0] + u[0] - drag.start[0]; photo.y = drag.from[1] + u[1] - drag.start[1]; }
+        else drag.pts.push(u);
+        drawPad();
+    });
+    pad.addEventListener('pointerup', () => {
+        if (!drag) return;
+        const d = drag; drag = null;
+        if (!d.photo) {
+            ed.history.push({ strokes: [...ed.strokes], dots: ed.dots.map(p => [...p]) });
+            const moved = d.pts.some(p => Math.hypot(p[0] - d.pts[0][0], p[1] - d.pts[0][1]) > 2);
+            if (moved) ed.strokes.push(toPath(d.pts));
+            else ed.dots.push([r1(d.pts[0][0]), r1(d.pts[0][1])]);
+            writeCode();
+        }
+        drawPad();
+    });
+
+    document.getElementById('photo').onchange = (e) => {
+        const f = e.target.files[0]; if (!f) return;
+        const img = new Image();
+        img.onload = () => { photo.img = img; drawPad(); };
+        img.src = URL.createObjectURL(f);
+    };
+    document.getElementById('pzoom').oninput = (e) => { photo.zoom = +e.target.value; drawPad(); };
+    document.getElementById('palpha').oninput = drawPad;
+    document.getElementById('w').oninput = (e) => { ed.w = +e.target.value; writeCode(); drawPad(); };
+    document.getElementById('code').oninput = readCode;
+    document.getElementById('undo').onclick = () => { const h = ed.history.pop(); if (h) { ed.strokes = h.strokes; ed.dots = h.dots; writeCode(); drawPad(); } };
+    document.getElementById('clear').onclick = () => { ed.history.push({ strokes: [...ed.strokes], dots: ed.dots.map(p => [...p]) }); ed.strokes = []; ed.dots = []; writeCode(); drawPad(); };
+    document.getElementById('revert').onclick = () => { if (ed.id) { Zeawend.setGlyph(ed.id, original[ed.id]); load(original[ed.id]); refresh(); } };
+    document.getElementById('apply').onclick = () => { if (ed.id) { Zeawend.setGlyph(ed.id, spec()); refresh(); } };
+    document.getElementById('copy').onclick = () => {
+        const t = document.getElementById('code');
+        t.select();
+        (navigator.clipboard ? navigator.clipboard.writeText(t.value) : Promise.reject()).catch(() => document.execCommand('copy'));
+    };
+    function refresh() { const L = Zeawend.LETTERS.find(l => l.id === ed.id); drawCell(L); update(); }
+
+    edit('a');
+    window.scrollTo(0, 0);
+</script>
+</body>
+</html>

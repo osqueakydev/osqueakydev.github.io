@@ -711,10 +711,9 @@ const THEAYA_SOUNDS = {
     worckbench_actions: {
         '#burn.mp3': {
             loop:true,
-            default:'block[#workbench & slot.fuel]',
             trigger:{
-                //is block a workbench type and have a fuel slot (if any slots)
-                start:'self.default.lit', 
+                //a workbench-type block that has a fuel slot, while it's lit (burning)
+                start:'block[#workbench & slot.fuel].lit',
                 end:'!self.trigger.start'
             },
             proxy: { range: 5 },
@@ -1205,6 +1204,10 @@ function checkSoundTriggers(tree = THEAYA_SOUNDS){
         else if(L && typeof L === 'object' && L.per === 'cell' && L.delay != null
                 && !(typeof L.delay === 'number' && (L.delay >= 0 || L.delay === -1)) && !(Array.isArray(L.delay) && L.delay.length === 2 && L.delay.every(n => typeof n === 'number' && n >= 0)))
             warn(path, new Error(`loop.delay should be the seconds between plays, or [min, max] (got ${JSON.stringify(L.delay)})`));
+        if(cfg.priority != null && !(typeof cfg.priority === 'number' && isFinite(cfg.priority)))
+            warn(path, new Error(`priority should be a number (higher plays first; got ${JSON.stringify(cfg.priority)})`));
+        if(cfg.exclusive != null && typeof cfg.exclusive !== 'boolean' && !(typeof cfg.exclusive === 'string' && cfg.exclusive))
+            warn(path, new Error(`exclusive should be true, false or a group name (got ${JSON.stringify(cfg.exclusive)})`));
         if(cfg.tag != null && (typeof cfg.tag !== 'string' || !cfg.tag))
             warn(path, new Error(`tag should be a name, like 'combat' (got ${JSON.stringify(cfg.tag)})`));
         else if(cfg.tag == null && 'trigger' in cfg)   // (Settings > Audio has a slider per tag: TheayaAudio.tags)
@@ -1224,7 +1227,7 @@ checkSoundTriggers();
 
 /* ===== TheayaAudio: playing the sounds in the game (how it works: wot_audio_commands.txt) ===== */
 
-/** Trigger verbs where one source only plays its most specific match (see TheayaAudio.rankOf). */
+/** Trigger verbs where one source only plays its most specific match (see TheayaAudio.rankOf / groupOf). */
 const AUDIO_EXCLUSIVE = ['walk', 'break'];
 /** Seconds a looping sound fades out over when its `end` trigger holds (TheayaAudio.stopLoop). */
 const AUDIO_STOP_FADE = 0.12;
@@ -1272,6 +1275,8 @@ const TheayaAudio = {
             e.owner = this.ownerOf(folder);
             e.subject = this.primarySubject(span.start, e.owner);
             Object.assign(e, this.rankOf(span.start, e.subject));
+            e.group = this.groupOf(e);
+            e.score = (Number(cfg.priority) || 0) * 1000 + e.rank;   // `priority` first, then how specific it is
             this.checkSteps(e);
             this.checkVolume(e);
             this.entries.push(e);
@@ -1401,7 +1406,7 @@ const TheayaAudio = {
      * a creature / the player beats '#entity', then a filter naming an id beats one naming a type (#wood).
      */
     rankOf(tree, subject){
-        const sameSubject = c => { const s = this.classify(c.steps[0]); return s && s.kind === subject.kind && s.type === subject.type; };
+        const sameSubject = c => { const s = this.classify(c.steps[0]); return s && s.kind === subject.kind && s.type === subject.type && s.id === subject.id; };
         const c = this.chainsOf(tree).find(sameSubject);
         const step = c && c.steps[1];
         if(!step) return { verb: null, rank: 0 };
@@ -1414,7 +1419,59 @@ const TheayaAudio = {
             const width = items.reduce((n, it) => n + this.tagWidth(it.value), 0);
             if(total && width) fr = 1 + 0.9 * (1 - Math.min(1, width / total));
         }
-        return { verb: step.name, rank: (subject.kind === 'entity' ? 1 : 2) * 10 + fr };
+        return { verb: step.name, rank: this.subjectRank(subject) * 10 + fr };
+    },
+    /**
+     * How specific a subject is, for rankOf: '#entity' 1, the player or one creature 2. Blocks: a block id
+     * (cooking_pot) 3; block[...] from 2 (every block) up to 2.9 the fewer kinds of block its filter lets
+     * through (block[#workbench & slot.fuel] covers every station, so a cooking_pot sound beats it).
+     */
+    subjectRank(subject){
+        if(subject.kind === 'entity') return 1;
+        if(subject.kind !== 'block') return 2;
+        if(subject.id) return 3;
+        const total = Object.keys(Blocks.defs).length, width = this.filterWidth(subject.filter);
+        return width == null || !total ? 2 : 2 + 0.9 * (1 - Math.min(1, width / total));
+    },
+    /** How many kinds of block a block filter names (null: it doesn't say). '#type' = tagWidth, an id = 1;
+     *  inside a condition, '&' takes the narrowest part and '|' adds them up. A negated filter says nothing. */
+    filterWidth(filter){
+        if(!filter || filter.negate) return null;
+        const total = Object.keys(Blocks.defs).length;
+        const of = node => {
+            switch(node.type){
+                case 'chain': {
+                    if(node.steps.length !== 1) return null;   // slot.fuel, lit...: narrows it, but by how much isn't known
+                    const s = node.steps[0];
+                    return s.tag ? this.tagWidth(s.name) : Blocks.get(s.name) ? 1 : null;
+                }
+                case 'and': { const ws = node.items.map(of).filter(w => w != null); return ws.length ? Math.min(...ws) : null; }
+                case 'or':  { const ws = node.items.map(of); return ws.some(w => w == null) ? null : ws.reduce((a, b) => a + b, 0); }
+                default: return null;
+            }
+        };
+        let sum = 0;
+        for(const it of filter.items){
+            if(it.not) return null;
+            const w = it.expr ? of(it.expr) : typeof it.value === 'number' ? null : it.tag ? this.tagWidth(it.value) : Blocks.get(it.value) ? 1 : null;
+            if(w == null) return null;
+            sum += w;
+        }
+        return Math.min(sum, total);
+    },
+    /**
+     * Which group an entry competes in for each source (only the best-ranked sounds of a group play for a source:
+     * see tick), or null. `exclusive` in the audio object: false = never competes, a name = that group, true =
+     * the 'loop' group. Otherwise: walking / breaking compete by verb (AUDIO_EXCLUSIVE), and a looping sound from
+     * a block competes with the block's other looping sounds ('loop': one burning / boiling sound per block).
+     */
+    groupOf(e){
+        const x = e.cfg.exclusive;
+        if(x === false) return null;
+        if(typeof x === 'string' && x) return x;
+        if(AUDIO_EXCLUSIVE.includes(e.verb)) return e.verb;
+        if(x === true || (e.subject.kind === 'block' && e.cfg.loop !== false && e.cfg.loop != null)) return 'loop';
+        return null;
     },
     /** How many block types a '#type' covers (#torch: the torches, #wood: every wood-tagged block). Cached. */
     tagWidth(name){
@@ -2010,15 +2067,16 @@ const TheayaAudio = {
                 wants.push({ e, actor, key, start, end });
             }
         }
-        // 2. walking / breaking: one source plays only its most specific match
+        // 2. exclusive groups (walking, breaking, a block's loops, `exclusive`): one source plays only the
+        //    highest `priority`, then most specific, of the group's sounds whose start holds (ties all play)
         const best = new Map();
-        for(const w of wants) if(w.start && AUDIO_EXCLUSIVE.includes(w.e.verb)){
-            const k = w.actor.key + '|' + w.e.verb;
-            if(!best.has(k) || best.get(k) < w.e.rank) best.set(k, w.e.rank);
+        for(const w of wants) if(w.start && w.e.group){
+            const k = w.actor.key + '|' + w.e.group;
+            if(!best.has(k) || best.get(k) < w.e.score) best.set(k, w.e.score);
         }
-        for(const w of wants) if(AUDIO_EXCLUSIVE.includes(w.e.verb)){
-            const b = best.get(w.actor.key + '|' + w.e.verb);
-            if(b != null && w.e.rank < b){ w.start = false; w.end = true; }
+        for(const w of wants) if(w.e.group){
+            const b = best.get(w.actor.key + '|' + w.e.group);
+            if(b != null && w.e.score < b){ w.start = false; w.end = true; }
         }
         // 3. play
         for(const w of wants) this.apply(w);

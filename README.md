@@ -28,12 +28,21 @@ MALE is a 2D game engine in plain JavaScript on top of [p5.js](https://p5js.org/
 | `male/MALEngine_Encryption.js` | sealed `.malengine` data files |
 | `male/onlineServices.js` + `onlineServices.sql` | `MALOnline`: accounts and cloud data on Supabase |
 | `male/avatars.js` | `MALAvatars`: preset profile pictures |
+| `male/zeawend.js` | `Zeawend`: the custom MAL script (font and language), drawn through `textFont('zeawend')` |
 | `male/devConsole.js`, `male/yaml.js`, `male/unitTests.js` | in-game developer console, YAML reader, unit tests |
 | `libs/MAL_Graphics_Engine.js` | stand-alone image, sprite and audio library (docs: [libs/MAL_Graphics_Engine_README.md](libs/MAL_Graphics_Engine_README.md)) |
 
-Script load order matters: `libs/p5.js` → `libs/MAL_Graphics_Engine.js` → `male/Global.js` → `helperFunctions.js` → `inputs.js` → `Camera.js` → `item.js` → `objects.js` → `scene.js` → (`MALEngine_Encryption.js`, `libs/supabase.js`, `onlineServices.js`, `onlineConfig.js` on pages that use them) → `yaml.js` → `devFiles.js` → `devConsole.js` → `unitTests.js` → the game file. `CLAUDE.md` has the full architecture notes.
+Script load order matters: `libs/p5.js` → `libs/MAL_Graphics_Engine.js` → `male/Global.js` → `helperFunctions.js` → `inputs.js` → `Camera.js` → `item.js` → `objects.js` → `scene.js` → (`MALEngine_Encryption.js`, `libs/supabase.js`, `onlineServices.js`, `onlineConfig.js`, `avatars.js` on pages that use them) → `zeawend.js` → `yaml.js` → `devFiles.js` → `devConsole.js` → `unitTests.js` → the game file. `CLAUDE.md` has the full architecture notes.
 
 ## Engine updates
+
+### 1.7.1: the Zeawend script (new)
+- **`Zeawend`** (`male/zeawend.js`): the custom MAL alphabet as a font and a language. Text is written in its Latin spelling (`zeawend`) and drawn as Zeawend glyphs. Like the other standalone files, it has no engine dependency and also runs in Node.
+- **As a font**: once the file is loaded, `textFont('zeawend')` (or a UI's `format.text.font = 'zeawend'`) draws any p5 `text()` call in glyphs. Without p5, use `Zeawend.draw(ctx, text, x, y, opts)` or `Zeawend.render(ctx, { text, font: 'zeawend', size }, x, y)`. `Zeawend.inline(text)` marks part of any string so only that part is drawn in glyphs, whatever the font.
+- **As a language**: every letter has its manuscript word, IPA and readings. `Zeawend.read(text, lang)` gives a Japanese (katakana: `zeawend` → ジウェンド), English or Dutch respelling, the IPA, or the Latin spelling. `Zeawend.plain(s, lang)` turns marked text into readings.
+- **Glyph editor**: `tools/zeawend_sheet.html` shows every glyph and lets you trace new ones with the mouse. `Zeawend.setGlyph(id, spec)` changes a glyph at run time.
+- Both game pages load it. The unit tests now cover it.
+- `libs/MAL_Graphics_Engine.js` is now v1.7.1.
 
 ### Accounts and cloud data (new)
 - **`MALOnline`** (`male/onlineServices.js`): one account system for every game on the site. Sign up, sign in, password reset, profiles, account and per-game settings, **cloud saves**, statistics and leaderboards, play-time tracking, **friends** and **online status**, and **roles with permissions** (user, moderator, admin). Built on Supabase Auth, PostgreSQL with Row Level Security and Storage. Run `male/onlineServices.sql` once in a Supabase project to build the database.
@@ -63,6 +72,12 @@ Script load order matters: `libs/p5.js` → `libs/MAL_Graphics_Engine.js` → `m
 # World of Theaya
 
 A survival and crafting game in a hex world: gather, build, farm, cook, fight, level up skills. Languages: English, Japanese (日本語) and Dutch (Nederlands).
+
+## 1.1.51 "It comes to Life"
+
+- **Fuel Workstation's burning audio was fixed / added.** A lit station that burns fuel now plays its burning sound, and a station's own sounds (such as the cooking pot's) take priority over it.
+- **Zeawend names.** Names can be written in the Zeawend script, and the recipe search finds them by their spelling and reading. A Zeawend tester is available for development.
+- **Old saves keep working.** 1.1.5 and older saves load in 1.1.51.
 
 ## 1.1.5 "It comes to Life"
 

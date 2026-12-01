@@ -2,7 +2,7 @@
 
 Custom mouse cursors in the game's style: earthy wood, iron, gold and leaf colors, with dark outlines like the item icons. Each one has a soft drop shadow so it stays visible on dark panels, grass, sand and light backgrounds (see `preview.png`).
 
-`world_of_theaya.js` uses them through its `Cursor` module (section 3a, "Mouse cursors"). That module keeps its own copy of the hotspots, so if you move a hotspot, change it there too.
+`world_of_theaya.js` uses them through its `Cursor` module (section 9, "Mouse cursors"). That module keeps its own copy of the hotspots, so if you move a hotspot, change it there too.
 
 | Folder | Contents |
 | --- | --- |

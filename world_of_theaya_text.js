@@ -2,7 +2,7 @@
  *  World of Theaya - every piece of text shown on screen, per language.
  *  Loaded before world_of_theaya.js. The game registers THEAYA_TEXT with the
  *  World language system (world.addDialog) and reads it with T(key, vars),
- *  which fills {placeholders} from vars. See section 0 of world_of_theaya.js.
+ *  which fills {placeholders} from vars. See "Text and languages" in section 3 of world_of_theaya.js.
  *
  *  Every language lives side by side in the same entry, keyed by language id (see LANGUAGES):
  *      'recipe.water': { english:'...', japanese:'...', dutch:'...' }
@@ -1423,6 +1423,17 @@ const THEAYA_TEXT = {
     'tut.heart.text':       { english:'A Heart Stone (stone, clay and tin ingots) turns a spot into your home. Place it and you wake up next to it instead of at camp. It slowly repairs blocks monsters have damaged around it. Open it with {interact} to upgrade how far it reaches and how fast it repairs.', japanese:'ハートストーン（石・粘土・錫のインゴット）を置くと、そこが拠点になる。倒れたときはキャンプではなく、その隣で目を覚ます。周りのモンスターに壊されかけたブロックをゆっくり修復してくれる。{interact}で開くと、修復の範囲と速さを強化できる。', dutch:'Een Hartsteen (steen, klei en tinstaven) maakt van een plek je thuis. Plaats hem en je wordt er wakker naast in plaats van in het kamp. Hij herstelt langzaam blokken in de buurt die door monsters beschadigd zijn. Open hem met {interact} om te upgraden hoe ver hij reikt en hoe snel hij herstelt.' },
     'tut.complete.title':   { english:'Tutorial complete!', japanese:'チュートリアル完了！', dutch:'Tutorial voltooid!' },
     'tut.complete.text':    { english:'You know the basics: stats, moving, the wheel, your inventory and armor, workbenches, mining, farming and combat. Ready for the real thing?', japanese:'ステータス・移動・ホイール・持ち物と防具・作業台・採掘・農業・戦闘の基本を覚えた。本番に挑戦しよう！', dutch:'Je kent de basis: statistieken, bewegen, het wiel, je inventaris en harnas, werkbanken, mijnen, landbouw en gevechten. Klaar voor het echte werk?' },
+
+    // ----- the Zeawend tester (_devSecrets.zeawend; male/zeawend.js) -----
+    'dev.zeawend.title':        { english:'Zeawend tester', japanese:'ジウェンド文字テスト', dutch:'Zeawend-tester' },
+    'dev.zeawend.placeholder':  { english:'Type in Latin spelling (zeawend)…', japanese:'ラテン文字で入力（zeawend）…', dutch:'Typ in Latijnse spelling (zeawend)…' },
+    'dev.zeawend.keys':         { english:'{key}: show / hide · Esc: stop typing · click a glyph to add it · \' pause · : held sound · | splits letters', japanese:'{key}：表示／非表示 · Esc：入力をやめる · 文字をクリックで追加 · \' 区切り · : 伸ばす音 · | 文字を分ける', dutch:'{key}: tonen / verbergen · Esc: stoppen met typen · klik op een teken om het toe te voegen · \' pauze · : aangehouden klank · | splitst letters' },
+    'dev.zeawend.clear':        { english:'Clear', japanese:'消去', dutch:'Wissen' },
+    'dev.zeawend.read.latin':   { english:'Latin', japanese:'ラテン文字', dutch:'Latijn' },
+    'dev.zeawend.read.ipa':     { english:'IPA', japanese:'IPA', dutch:'IPA' },
+    'dev.zeawend.read.english': { english:'English', japanese:'英語', dutch:'Engels' },
+    'dev.zeawend.read.japanese':{ english:'Japanese', japanese:'日本語', dutch:'Japans' },
+    'dev.zeawend.read.dutch':   { english:'Dutch', japanese:'オランダ語', dutch:'Nederlands' },
 
     // ----- admin console (world_of_theaya_console.js; admin accounts only). Commands, gamerule and number names stay as they are typed -----
     'bind.console':             { english:'Admin console', japanese:'管理コンソール', dutch:'Beheerconsole' },

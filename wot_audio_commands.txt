@@ -69,6 +69,20 @@ An audio object:
                   (a creature's behaviour), '#creature' (any creature), '#entity' (a creature or the player),
                   or a block type ('#wood', '#stone'...). Its own id wins over a group, and a narrower group
                   over a wider one (TheayaAudio.volumeKey); `default` (missing: 1) is for everything else
+  exclusive       which sounds it competes with: for one source (a block, a creature, the player), only the sounds
+                  of a group whose start holds with the highest `priority`, then the most specific trigger, play
+                  (ties all play); the others stop or wait, and play again once the winner's start stops holding.
+                  Missing: walking and breaking sounds compete by verb (AUDIO_EXCLUSIVE: a bear's own steps beat
+                  '#entity' ones), and a looping sound from a block competes with that block's other looping
+                  sounds (group 'loop': a cooking pot plays its cook.mp3 or water_boiling.wav, not #burn.mp3 too).
+                  false: never competes;  true: in the 'loop' group;  a name: competes only with that group
+                  (TheayaAudio.groupOf)
+                  How specific: a creature or the player beats '#entity'; a block id (cooking_pot) beats block[...],
+                  and block[...] is more specific the fewer kinds of block its filter covers (block[forge] beats
+                  block[#workbench & slot.fuel]); then a filter on the verb naming an id beats one naming a
+                  '#type' (TheayaAudio.rankOf / subjectRank)
+  priority        a number (missing: 0): in its exclusive group, a higher priority wins before specificity is
+                  looked at (priority:1 on #burn.mp3 would play it over the cooking pot's sounds)
   synth           a sound made by the game instead of a file (see "Synthesized sounds" below); its key in
                   the folder isn't a file name then: 'hurt.synth'
   tag             what kind of sound it is: 'footsteps', 'combat', 'creature', 'player', 'block', 'item',
@@ -137,7 +151,9 @@ events, true only at the moment they happen (player.levelup, ui.inventory.open, 
   evaluateSoundTrigger(tree, query)  checks a tree against the game; `query` answers the game questions
   eachSoundConfig(fn)                calls fn(config, path, atlas) for every audio object in THEAYA_SOUNDS
   applySoundDefaults()               fills in missing defaults (run once, right after these helpers)
-  checkSoundTriggers()               warns in the console about broken triggers and settings (run right after applySoundDefaults)
+  checkSoundTriggers()               warns in the console about broken triggers and settings, including a `priority`
+                                     that isn't a number or an `exclusive` that isn't true / false / a name (run
+                                     right after applySoundDefaults)
   soundProxyVolume(config, distance) how much its `proxy` lets through at that distance, 0 = not heard
   soundMaxVolume(config)             its `volume` (0..1, 1 when missing)
   soundGain(volume)                  a `volume` as heard -> the level the browser plays it at (squared)
@@ -311,7 +327,8 @@ Creatures only:
              farmland, heart_stone, goblin_stash, and hand (craft@hand: no station)
   number     time.random[10, 15], time.hour[6]; and the number to compare with: > < >= <= == !=
 '#name' and 'name' are checked the same way. The '#' says "a group"; it also counts for walking and
-breaking, where a sound filtered only by '#' types gives way to one that names the block (AUDIO_EXCLUSIVE).
+breaking, where a sound filtered only by '#' types gives way to one that names the block (AUDIO_EXCLUSIVE),
+and for a block's looping sounds, where block[#type] gives way to block[id] or the block id as subject.
 
 Not filterable: die, levelup, till, fillWater, digCrop, bite, spawn and call carry no details. A creature
 that hurts the player is named in damage.source by its name as shown in the game ('Bear'), not by its id,
@@ -323,6 +340,8 @@ so use damage[melee] / damage[arrow] for that; hunger, thirst and poison report 
   'player.eat[#fine_food]'                             the player eats a fine dish
   'player.hand[bow]@attack'                            the player shoots a bow
   { start:'cooking_pot.slot.input[#water] & cooking_pot.lit' }   a pot boiling water
+  { start:'block[#workbench & slot.fuel].lit' }        any lit station with a fuel slot (#burn.mp3); a lit
+                                                       cooking pot plays its own sounds instead (see `exclusive`)
   'block[forge].done[iron_ingot]'                      a forge finishes an iron ingot
   'time.random[30,45] & location[goblin_camp]@amount[goblin]>2'  now and then, at a camp of 3+ goblins
   'weather.change[storm]'                              a storm starts
@@ -355,7 +374,9 @@ Every game tick (TheayaAudio.tick(dt), called at the end of gameTick):
      plays by the distance a walking source covers instead (stepTick: `number` plays per cell, or with a
      `delay` in it, `number` plays in a row for every cell, `delay` seconds apart).
 For walking and breaking, only the most specific match for a source plays (a bear's own steps instead of the
-'#entity' ones, the goblin tent sound instead of '#wood'): see AUDIO_EXCLUSIVE.
+'#entity' ones, the goblin tent sound instead of '#wood'): see AUDIO_EXCLUSIVE. The same goes for a block's
+looping sounds (one at a time per block), and for any group named by `exclusive`; `priority` comes before
+specificity (TheayaAudio.groupOf, rankOf, the second step of tick).
 
   TheayaAudio.volume     0..1, every sound (default 1)
   TheayaAudio.enabled    false = silent
@@ -367,5 +388,13 @@ For walking and breaking, only the most specific match for a source plays (a bea
   TheayaAudio.emit(name, who, data)   report a moment (AUDIO_MOMENTS); who = 'player', a creature, a block, or null (the world)
                                       (world_of_theaya_console.js wraps emit: GameNumbers counts every moment too, sounds on or off)
   TheayaAudio.preview(path | spec)    plays a synthesized sound now (try changes to a `synth` from the console)
+  TheayaAudio.groupOf(entry)          the exclusive group an entry competes in for each source, or null: its
+                                      `exclusive`, else its verb for walk / break (AUDIO_EXCLUSIVE), else 'loop'
+                                      for a looping sound from a block
+  TheayaAudio.rankOf(tree, subject)   { verb, rank }: how specific a trigger is (higher wins in its group);
+                                      entry.score = priority x 1000 + rank is what's compared
+  TheayaAudio.subjectRank(subject)    the subject's part of the rank: '#entity' 1, the player or a creature 2,
+                                      block[...] 2..2.9 (the fewer kinds of block, the higher), a block id 3
+  TheayaAudio.filterWidth(filter)     how many kinds of block a block filter covers (null: it can't tell)
 
 Browsers keep a page silent until the player first clicks or presses a key; MALEngine starts the sounds after that.
