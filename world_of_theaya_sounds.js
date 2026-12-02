@@ -718,7 +718,7 @@ const THEAYA_SOUNDS = {
             },
             proxy: { range: 5 },
             delay:0,
-            volume:0.5,
+            volume:0.25,
             tag:'block',
         },
         cooking_pot: {
