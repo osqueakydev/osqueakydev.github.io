@@ -4451,7 +4451,7 @@ defineElements([
       ai:{ dumb:70, smart:25, genius:5 },
       breaks:{ wood:15, stone:60, glass:10, natural:30 }, drops:[ { id:'rotten_flesh', chance:1, amount:[0, 2] } ] },
     // rare, daytime only (HOSTILE.orcChance): slower than a zombie, hits much harder but slowly
-    { id:'orc', type:'creature', hp:100, speed:1.25, size:19, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:7, damage:22, cooldown:2.5, color:'#56733a', xp:120,
+    { id:'orc', type:'creature', hp:250, speed:1.8, size:19, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:8, damage:25, cooldown:1.7, color:'#56733a', xp:120,
       ai:{ smart:20, genius:80 },
       breaks:{ wood:7, stone:35, glass:5, natural:18 },
       drops:[ { id:'tin_ingot', chance:0.5, amount:[3, 5] }, { id:'coal', amount:[1, 3] }, { id:'flint', chance:0.5, amount:[1, 2] } ] },
