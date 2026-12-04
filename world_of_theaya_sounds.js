@@ -1735,13 +1735,13 @@ const TheayaAudio = {
         if(a.kind === 'player') moving = areaZones.home.isMoving(player);   // (in a boat the cell is water: no footsteps)
         else if(a.kind === 'mob') moving = !!a.ref.next && a.ref.def.mover !== 'bird';
         if(!moving) return null;
-        const i = cellIndex(a.x, a.y), names = new Set();
+        const c = this.footCell(a), i = cellIndex(c.x, c.y), names = new Set();
         if(Theaya.foundations.has(i)){ names.add('foundation'); names.add('stone'); names.add(Theaya.foundations.get(i)); }
         else {
             const b = Theaya.blocks[i], d = b && Blocks.get(b.id);
             if(d && (d.kind === 'soil' || d.kind === 'door')){ names.add(d.id); names.add(d.tag); names.add(d.kind === 'door' ? d.tag : 'soil'); }
             else {
-                const g = groundAt(a.x, a.y), gid = Theaya.ground[i];
+                const g = groundAt(c.x, c.y), gid = Theaya.ground[i];
                 if(g && g.water) names.add('water');
                 else if(Theaya.biome[i] === 'cave'){ names.add('stone'); names.add('cave_floor'); }   // cave floor is stone (as when digging it: FLOOR_DIGS.cave)
                 else if(Theaya.biome[i] === 'desert'){ names.add('sand'); names.add('soil'); names.add('desert_floor'); }   // desert floor is sand (FLOOR_DIGS.desert), a soil like a sand block
@@ -1749,6 +1749,16 @@ const TheayaAudio = {
             }
         }
         return { type:'surface', names };
+    },
+    /**
+     * The cell a walker's feet are on: the one under its position right now. (A creature's own cell, m.x / m.y,
+     * only changes once it reaches the next cell's middle, and the player's at the end of the tick, so footsteps
+     * read from those would keep the last surface's sound for up to a cell.)
+     */
+    footCell(a){
+        const p = (a.kind === 'player' || a.kind === 'mob') && this.posOf(a);
+        const c = p && Theaya.zone && typeof Theaya.zone.toCell === 'function' ? Theaya.zone.toCell(p.x, p.y) : null;
+        return c && Number.isFinite(c.x) && Number.isFinite(c.y) ? c : { x: a.x, y: a.y };
     },
     handItem(a){ return a.kind === 'player' ? heldItem() : a.kind === 'mob' ? (a.ref.gear && a.ref.gear.weapon) || null : null; },
     /** The camp (structure) a source stands in, of a type the filter allows, as a source, or null. */
@@ -1931,9 +1941,12 @@ const TheayaAudio = {
     },
     /**
      * loop: { number, per:'cell' }: while the trigger holds, the plays follow the walking, by the distance the
-     * source covers (a cell = HEX_W px), the first as it sets off:
-     *   { number }         one every HEX_W / number px, at any speed; a play doesn't wait for the one before to
-     *                      end ([min, max]: the middle of the range)
+     * source covers (a cell = HEX_W px), starting the moment its feet enter each new cell
+     * (footCell: the cell under its position, so a new surface is heard on its first cell, never the last one's):
+     *   { number }         `number` plays per cell ([min, max]: a random count per cell): the first the moment the
+     *                      feet enter the cell, the rest one every HEX_W / number px after it, never more than
+     *                      `number` in one cell (setting off plays nothing: the walker's own cell was already
+     *                      heard). A play doesn't wait for the one before to end.
      *   { number, delay }  every cell plays it `number` times in a row ([min, max]: a random count per cell), each
      *                      play `delay` seconds after the one before ended, so plays never overlap. A new cell
      *                      starts its count again (what's left of the last cell's is dropped, so plays don't pile
@@ -1942,15 +1955,43 @@ const TheayaAudio = {
     stepTick(e, st, w, actor, vol, loop){
         const inRow = loop.delay != null;
         if(inRow) this.rowOver(st);
-        if(!w.start){ st.stepping = false; st.left = 0; return; }
+        if(!w.start){
+            // still walking, now on another surface: this one's steps stop here instead of running on into the new
+            // cell over its own sound (a walker that just stops lets its last step finish). The player's steps
+            // aren't cut: the last floor's step finishes as the new floor's starts
+            if(st.stepping && actor.kind !== 'player' && this.walkSurface(actor)) this.stopSteps(st);
+            st.stepping = false; st.left = 0; return;
+        }
         const cell = typeof HEX_W === 'number' ? HEX_W : 40;
+        const foot = this.footCell(actor), at = foot ? foot.x + ',' + foot.y : null;
         if(!inRow){
             const nums = [].concat(loop.number ?? 1).map(Number).filter(n => n > 0);
             const perCell = nums.length ? (Math.min(...nums) + Math.max(...nums)) / 2 : 1;
-            if(this.strode(st, this.posOf(actor), cell / perCell)) this.start(e, st, vol);
+            const pos = this.posOf(actor);
+            // no cell to go by: by distance alone
+            if(at == null){ if(this.strode(st, pos, cell / perCell)) this.start(e, st, vol); return; }
+            // this sound starts: setting off from a standstill plays nothing (the walker's own cell was already
+            // heard), but walking on from another surface plays this one's step for the new cell right away
+            // (grass -> stone plays stone, stone -> grass plays grass)
+            const fresh = !st.stepping && this.footHeard(actor) !== at;
+            if(!st.stepping){ st.stepping = true; st.stepAt = at; st.stepPos = pos; st.stepAcc = 0; st.cellLeft = 0; if(!fresh) return; }
+            // the feet enter a new cell (or a new surface's first one): its first play, and how many more it gets
+            // (the last surface's step, if it still plays, finishes underneath)
+            if(fresh || at !== st.stepAt){
+                st.stepAt = at; st.stepPos = pos; st.stepAcc = 0;
+                st.cellLeft = Math.max(0, this.loopCount(loop) - 1);
+                this.footHeard(actor, at);
+                this.start(e, st, vol);
+                return;
+            }
+            // the rest of this cell's plays: one every HEX_W / number px, never more than `number` in one cell
+            if(!(st.cellLeft > 0) || !pos || !st.stepPos){ st.stepPos = pos; return; }
+            st.stepAcc += Math.hypot(pos.x - st.stepPos.x, pos.y - st.stepPos.y);
+            st.stepPos = pos;
+            if(st.stepAcc >= cell / perCell){ st.stepAcc = 0; st.cellLeft--; this.start(e, st, vol); }
             return;
         }
-        if(this.strode(st, this.posOf(actor), cell)) st.left = this.loopCount(loop);   // sets off / a new cell: its plays
+        if(this.strode(st, this.posOf(actor), cell, at)) st.left = this.loopCount(loop);   // sets off / a new cell: its plays
         if(!(st.left > 0) || st.quietAt == null) return;   // none left for this cell, or the last one still plays
         if(st.gap == null) st.gap = this.delaySeconds(loop.delay);   // drawn once per pause ([min, max])
         if(this.clock - st.quietAt < st.gap) return;
@@ -1958,6 +1999,17 @@ const TheayaAudio = {
         const v = this.start(e, st, vol), len = v ? v.duration / (v.rate || 1) : NaN;
         st.rowEnd = len > 0 && isFinite(len) ? this.clock + len : null;
         st.quietAt = v ? null : this.clock;   // nothing to hear (out of range): the next still waits its delay
+    },
+    /**
+     * The cell a walker last had a footstep heard in (any of its walking sounds), so a sound that takes over on a
+     * new surface knows whether that cell's step is still to play. footHeard(a) reads it, footHeard(a, at) sets it.
+     */
+    footHeard(a, at){
+        const ref = a.kind === 'player' ? this : a.kind === 'mob' ? a.ref : null;
+        if(!ref) return null;
+        const k = a.kind === 'player' ? '_playerFootHeard' : '_footHeard';
+        if(arguments.length > 1) ref[k] = at;
+        return ref[k] ?? null;
     },
     /**
      * In a row: notes when the last play finished (st.quietAt; null while it plays), for `delay` to count from:
@@ -1969,9 +2021,13 @@ const TheayaAudio = {
         if(st.rowEnd != null && this.clock >= st.rowEnd) st.quietAt = st.rowEnd;
         else if(!this.playing(st)) st.quietAt = this.clock;
     },
-    /** A walking source's distance counter: true as it sets off, then each time it has covered another `stride` px. */
-    strode(st, pos, stride){
-        if(!st.stepping){ st.stepping = true; st.stepPos = pos; st.stepAcc = 0; return true; }
+    /**
+     * A walking source's step counter: true as it sets off and as its feet enter another cell (`at`, footCell), so
+     * a cell's steps start the moment it's stepped on; between those, each time it has covered another `stride` px.
+     */
+    strode(st, pos, stride, at = null){
+        if(!st.stepping){ st.stepping = true; st.stepPos = pos; st.stepAcc = 0; st.stepAt = at; return true; }
+        if(at != null && at !== st.stepAt){ st.stepAt = at; st.stepPos = pos; st.stepAcc = 0; return true; }
         if(!pos || !st.stepPos){ st.stepPos = pos; return false; }
         st.stepAcc += Math.hypot(pos.x - st.stepPos.x, pos.y - st.stepPos.y);
         st.stepPos = pos;
@@ -1979,6 +2035,16 @@ const TheayaAudio = {
         st.stepAcc -= stride;
         if(st.stepAcc >= stride) st.stepAcc = 0;   // a jump (respawning, getting off a boat) is one step, not a run of them
         return true;
+    },
+    /** Fades out every footstep a source still has sounding for this entry (the newest and the ones it overlaps). */
+    stopSteps(st){
+        for(const v of [st.voice, ...(st.older || [])]){
+            if(!v || v.state === 'ended') continue;
+            try { v.fadeTo(0, AUDIO_STOP_FADE, true); } catch(err){ v.stop(); }
+        }
+        st.older = [];
+        if(this.playing(st)) st.fading = true;
+        st.rowEnd = null; st.quietAt = this.clock;
     },
     /** How many plays a `{ number }` loop makes: number, or a random whole number in [min, max]. */
     loopCount(loop){
