@@ -1176,6 +1176,9 @@ const THEAYA_TEXT = {
     'settings.title':       { english:'Settings', japanese:'設定', dutch:'Instellingen' },
     'settings.language':    { english:'Language', japanese:'言語', dutch:'Taal' },
     'settings.languageHelp':{ english:'Saved for your next visit.', japanese:'次回の起動時にも使われます。', dutch:'Wordt bewaard voor je volgende bezoek.' },
+    // UI scale (UiScale in world_of_theaya.js)
+    'settings.uiScale':     { english:'UI scale', japanese:'UIの大きさ', dutch:'Grootte van de interface' },
+    'settings.uiScaleHelp': { english:'How big the HUD, the menus and their text are. The world itself doesn\'t change. Takes effect when you let go of the slider.', japanese:'HUD・メニュー・文字の大きさ。ワールドの見え方は変わらない。スライダーを離すと反映される。', dutch:'Hoe groot de HUD, de menu\'s en hun tekst zijn. De wereld zelf verandert niet. Wordt toegepast als je de schuifregelaar loslaat.' },
     // input device (InputDevice); the keyboard / controller buttons use 'controls.tab.keyboard' / 'controls.tab.controller'
     'settings.inputDevice': { english:'Input device', japanese:'入力デバイス', dutch:'Invoerapparaat' },
     'settings.device.auto': { english:'Automatic', japanese:'自動', dutch:'Automatisch' },

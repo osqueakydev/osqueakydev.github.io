@@ -8,20 +8,20 @@
         - p5.js  (unminified), in ./libs/ next to this page.
     -->
     <script src="libs/p5.js"></script>
-    <script src="libs/MAL_Graphics_Engine.js?v=1.7.1"></script>
+    <script src="libs/MAL_Graphics_Engine.js?v=1.7.2"></script>
     
     
     <link rel="stylesheet" type="text/css" href="style.css">
     <title>World Of Theaya</title>
     <!-- Every on-screen text of the game, per language (plain data; the loading screen below reads it too) -->
-    <script src="world_of_theaya_text.js?v=1.1.52" charset="utf-8"></script>
+    <script src="world_of_theaya_text.js?v=1.1.53" charset="utf-8"></script>
   </head>
   <body>
     <!-- Loading screen: visible as soon as the page starts, shown again before a new game / tutorial reloads the page (see Loading in world_of_theaya.js) -->
     <div id="loading" style="position:fixed;inset:0;z-index:1000;background:#0b0e15;color:#e8e8e8;display:flex;flex-direction:column;align-items:center;justify-content:center;font-family:sans-serif;transition:opacity .35s">
       <style>@keyframes theayaSpin{to{transform:rotate(360deg)}}</style>
       <div id="loadingTitle" style="font-size:30px;font-weight:bold;color:#ffd75e;margin-bottom:6px"></div>
-      <div style="font-size:14px;color:#9aa0bb;margin-bottom:26px">v1.1.52 &ldquo;It comes to Life&rdquo;</div>
+      <div style="font-size:14px;color:#9aa0bb;margin-bottom:26px">v1.1.53 &ldquo;It comes to Life&rdquo;</div>
       <div style="width:46px;height:46px;border:5px solid rgba(255,255,255,.18);border-top-color:#8fe39a;border-radius:50%;animation:theayaSpin .9s linear infinite"></div>
       <div id="loadingText" style="margin-top:22px;font-size:15px;color:#bbb"></div>
       <div id="loadingSub" style="margin-top:8px;font-size:12px;color:#777"></div>
@@ -52,39 +52,39 @@
     </main>
 
     <!-- Engine core (load order matters) -->
-    <script src="male/Global.js?v=1.1.52"></script>
-    <script src="male/helperFunctions.js?v=1.1.52"></script>
-    <script src="male/inputs.js?v=1.1.52"></script>
-    <script src="male/Camera.js?v=1.1.52"></script>
-    <script src="male/item.js?v=1.1.52"></script>
-    <script src="male/objects.js?v=1.1.52"></script>
-    <script src="male/scene.js?v=1.1.52"></script>
+    <script src="male/Global.js?v=1.1.53"></script>
+    <script src="male/helperFunctions.js?v=1.1.53"></script>
+    <script src="male/inputs.js?v=1.1.53"></script>
+    <script src="male/Camera.js?v=1.1.53"></script>
+    <script src="male/item.js?v=1.1.53"></script>
+    <script src="male/objects.js?v=1.1.53"></script>
+    <script src="male/scene.js?v=1.1.53"></script>
     <!-- Sealed .malengine data files (save games); standalone, see the top of the file -->
-    <script src="male/MALEngine_Encryption.js?v=1.1.52"></script>
+    <script src="male/MALEngine_Encryption.js?v=1.1.53"></script>
     <!-- Accounts and cloud saves (MALOnline); the project is set in onlineConfig.js (empty = accounts off) -->
-    <script src="libs/supabase.js?v=1.1.52"></script>
-    <script src="male/onlineServices.js?v=1.1.52"></script>
-    <script src="onlineConfig.js?v=1.1.52"></script>
+    <script src="libs/supabase.js?v=1.1.53"></script>
+    <script src="male/onlineServices.js?v=1.1.53"></script>
+    <script src="onlineConfig.js?v=1.1.53"></script>
     <!-- Profile pictures (the presets of profiles.avatar), for My Profile's friends list -->
-    <script src="male/avatars.js?v=1.1.52"></script>
+    <script src="male/avatars.js?v=1.1.53"></script>
     <!-- The Zeawend script: textFont('zeawend') draws its glyphs (see the top of the file) -->
-    <script src="male/zeawend.js?v=1.1.52"></script>
+    <script src="male/zeawend.js?v=1.1.53"></script>
 
     <!-- Debug tools: YAML reader, embedded data files, and the console -->
-    <script src="male/yaml.js?v=1.1.52"></script>
-    <script src="male/devFiles.js?v=1.1.52"></script>
-    <script src="male/devConsole.js?v=1.1.52"></script>
+    <script src="male/yaml.js?v=1.1.53"></script>
+    <script src="male/devFiles.js?v=1.1.53"></script>
+    <script src="male/devConsole.js?v=1.1.53"></script>
 
     <!-- Unit tests must come after all engine classes exist -->
-    <script src="male/unitTests.js?v=1.1.52"></script>
+    <script src="male/unitTests.js?v=1.1.53"></script>
 
     <!-- Sounds: what plays when (data + trigger reader) and the part that plays them in the game (TheayaAudio) -->
-    <script src="world_of_theaya_sounds.js?v=1.1.52"></script>
+    <script src="world_of_theaya_sounds.js?v=1.1.53"></script>
 
     <!-- The admin console (Enter, admin accounts only), the gamerules (WOT_GAMERULES) and the game numbers (WOT_GAME_NUMBERS) -->
-    <script src="world_of_theaya_console.js?v=1.1.52"></script>
+    <script src="world_of_theaya_console.js?v=1.1.53"></script>
 
     <!-- Game entry point last -->
-    <script src="world_of_theaya.js?v=1.1.52"></script>
+    <script src="world_of_theaya.js?v=1.1.53"></script>
   </body>
 </html>

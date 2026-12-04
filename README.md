@@ -82,6 +82,13 @@ Script load order matters: `libs/p5.js` → `libs/MAL_Graphics_Engine.js` → `m
 
 A survival and crafting game in a hex world: gather, build, farm, cook, fight, level up skills. Languages: English, Japanese (日本語) and Dutch (Nederlands).
 
+## 1.1.53 "It comes to Life"
+
+- **A fixed field of view.** The screen always shows about the same part of the world (1920 × 1080 world pixels), whatever the window's size. The browser's page zoom no longer changes the world or the HUD.
+- **UI scale.** Settings > UI scale (50%..200%) makes the HUD, the menus and their text bigger or smaller without changing the world. The new size takes effect when you let go of the slider.
+- **Faster drawing.** Only what is on screen, plus a small margin, is drawn: terrain, creatures, lights and effects. Everything else keeps running as usual.
+- **Old saves keep working.** 1.1.52 and older saves load in 1.1.53.
+
 ## 1.1.51 "It comes to Life"
 
 - **Fuel Workstation's burning audio was fixed / added.** A lit station that burns fuel now plays its burning sound, and a station's own sounds (such as the cooking pot's) take priority over it.

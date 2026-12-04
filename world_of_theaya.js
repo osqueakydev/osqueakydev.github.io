@@ -47,6 +47,13 @@ function setup(){
     // clicking off the game (or switching tabs) opens the pause menu, so it stays paused when you come back
     world.onFocusLost = world.onHidden = pauseOnLeave;
     world.camera.link(player);   // the World of Theaya game is set up further down this file
+    // A fixed field of vision (the page zoom never shows more or less of the world) and the render range: see VIEW.
+    // The page zoom doesn't change the HUD and menus either: Ctrl +/-/0, Ctrl + wheel and pinches are stopped, and a
+    // zoom set through the browser's menu is made up for (World.lockZoom).
+    world.lockZoom(true);
+    world.camera.fixView(VIEW.width, VIEW.height, { min: VIEW.minZoom });
+    UiScale.apply();   // the HUD and menus' size the player picked (pause menu > Settings > UI scale)
+    world.camera.renderMargin = VIEW.renderMargin;
     // Languages: every on-screen text is in THEAYA_TEXT (world_of_theaya_text.js), see "Text and languages" in section 3
     world.setSupportedLanguages(LANGUAGES.map(l => l.id));
     world.addDialog(THEAYA_TEXT);
@@ -73,8 +80,9 @@ const LANGUAGES = [
 const Settings = {
     storageKey: 'theaya.settings',
     // doubleClickMs: see DoubleClick (0 = off); cursorSpeed: see Pad; difficulty: see Difficulty; padCursor / snapSpeed: see PadSnap; padDeadzone: see Pad.dead;
-    // audioVolumes: Settings > Audio, sound tag -> its slider's % (see audioLevel; only the sliders that were moved)
-    data: { language: null, doubleClickMs: 130, cursorSpeed: 900, difficulty: 'normal', padCursor: 'free', snapSpeed: 18, padDeadzone: 0.15, audioVolumes: {} },
+    // audioVolumes: Settings > Audio, sound tag -> its slider's % (see audioLevel; only the sliders that were moved); uiScale: see UiScale
+    data: { language: null, doubleClickMs: 130, cursorSpeed: 900, difficulty: 'normal', padCursor: 'free', snapSpeed: 18, padDeadzone: 0.15, audioVolumes: {}, uiScale: 1 },
+    uiScaleRange: { min: 0.5, max: 2, step: 0.05, padStep: 0.1 },   // the HUD and menus' size (1 = 100%; the controller's D-pad: 10% a press)
     doubleClickRange: { min: 0, max: 500, step: 10 },
     cursorSpeedRange: { min: 200, max: 2000, step: 50 },   // the controller's cursor at full tilt, px per second
     snapSpeedRange: { min: 4, max: 40, step: 1 },          // snap mode: the selection's steps per second at full tilt
@@ -85,6 +93,7 @@ const Settings = {
     cursorSpeed(){ return this.ranged('cursorSpeed', this.cursorSpeedRange, 900); },
     snapSpeed(){ return this.ranged('snapSpeed', this.snapSpeedRange, 18); },
     padDeadzone(){ return this.ranged('padDeadzone', this.padDeadzoneRange, 0.15); },
+    uiScale(){ return this.ranged('uiScale', this.uiScaleRange, 1); },
     /**
      * A sound tag's slider in Settings > Audio ('footsteps': THEAYA_SOUNDS `tag`), 0..100 %: the volume of the
      * tag's loudest sound. Until it's moved, it's where THEAYA_SOUNDS has that sound (TheayaAudio.tagTop: weather
@@ -244,6 +253,20 @@ const MAP_COLS        = 84;
 const MAP_ROWS        = 72;
 const HEX_W           = 40;        // pointy-top hex cell width  (px)
 const HEX_H           = 46;        // pointy-top hex cell height (px)
+
+/**
+ * The player's field of vision: how much of the world the screen shows, in world px (1920 x 1080 is about 48 cells
+ * across and 31 rows). It doesn't grow with the window: a bigger window draws the world bigger instead
+ * (world.camera.fixView, set in setup()). It's measured in the screen's own pixels, so the browser's page zoom
+ * can't change it at all (and the page zoom doesn't change the HUD either: world.lockZoom, also in setup()).
+ * That's the view at camera zoom 1: world.camera.zoom (setZoom, zoomIn / zoomOut...) zooms in or out from it like a page
+ * zoom, within world.camera.minZoom / maxZoom (Camera.js, "Zoom"). Nothing in the game changes the camera's zoom yet.
+ * `minZoom` 1: a world px is never smaller than one screen pixel, so a screen with fewer pixels than 1920 x 1080 sees
+ * a little less; 0 would shrink the world to fit there too.
+ * `renderMargin` is the render range past the screen's edges (world px): creatures, blocks, lights and the terrain
+ * outside it aren't drawn, while everything in it keeps running as usual.
+ */
+const VIEW = { width: 1920, height: 1080, minZoom: 1, renderMargin: HEX_W * 2 };
 
 const GlobalMap = {
     cols:50,
@@ -8740,7 +8763,7 @@ function gameTick(dt){
  *   To ship a change: bump GAME_VERSION and, when old saves need fixing up, add
  *   SAVE_PATCHES['<new version>'] = data => { ...edit data in place... }.
  */
-const GAME_VERSION = '1.1.52'; //user data patching
+const GAME_VERSION = '1.1.53'; //user data patching
 const GAME_VERSION_NAME = 'It comes to Life';   // 1.1.X
 /** Save fix-ups by version: SAVE_PATCHES['1.1.0'] turns an older save into a 1.1.0 one (edits `data` in place). */
 const SAVE_PATCHES = {
@@ -9855,9 +9878,14 @@ const Cursor = {
         if(!kind){ if(el) el.style.display = 'none'; return; }
         if(!el){
             el = this._padEl = document.createElement('img');
-            Object.assign(el.style, { position: 'fixed', pointerEvents: 'none', zIndex: 999, width: this.size + 'px', height: this.size + 'px', left: '0', top: '0', willChange: 'transform' });
+            Object.assign(el.style, { position: 'fixed', pointerEvents: 'none', zIndex: 999, left: '0', top: '0', willChange: 'transform' });
             document.body.appendChild(el);
         }
+        // padX / padY are canvas px; the element is placed in CSS px, which differ while World.lockZoom makes up for a page
+        // zoom and with the UI scale (cs). The image itself stays the size of the real mouse cursor (is): the UI scale
+        // doesn't change that one either
+        const cs = World.canvasCssScale, is = cs / (World.active ? World.active.uiScale : 1), sz = this.size * is + 'px';
+        if(el.style.width !== sz){ el.style.width = sz; el.style.height = sz; }
         const k = this.kinds[kind] || this.kinds.default, [hx, hy] = k.hotspot.map(v => Math.round(v * this.size / 32));
         const src = `${this.dir}${this.size * 2}/cursor_${kind}.png`;
         if(el.dataset.kind !== kind){ el.dataset.kind = kind; el.src = src; }
@@ -9865,7 +9893,7 @@ const Cursor = {
         // on the screen's own pixels, not whole CSS pixels: finer steps on a high-DPI screen, and still sharp
         // (an image at a position between real pixels is drawn blurred)
         const dpr = window.devicePixelRatio || 1, px = v => Math.round(v * dpr) / dpr;
-        el.style.transform = `translate(${px(this.padX - hx)}px, ${px(this.padY - hy)}px)`;
+        el.style.transform = `translate(${px(this.padX * cs - hx * is)}px, ${px(this.padY * cs - hy * is)}px)`;
     },
     /** Give an element (the start menu's seed <input>) a cursor of its own. */
     style(el, kind){ el.style.cursor = this.css(kind); },
@@ -10398,7 +10426,7 @@ const Pad = {
     moveTo(x, y){
         this.x = Math.max(0, Math.min(width - 1, x)); this.y = Math.max(0, Math.min(height - 1, y));
         mouse.rawX = Cursor.padX = this.x; mouse.rawY = Cursor.padY = this.y;
-        mouse.x = this.x + World.camera.x; mouse.y = this.y + World.camera.y;
+        const w = World.camera.toWorld(this.x, this.y); mouse.x = w.x; mouse.y = w.y;
     },
     wake(){
         this.active = true;
@@ -10944,7 +10972,7 @@ const PadSnap = {
     },
     /** A world point is on screen (with a small margin). */
     visible(w){
-        const sp = World.camera.superPosition, sx = w.x - sp.x, sy = w.y - sp.y;
+        const s = World.camera.toScreen(w.x, w.y), sx = s.x, sy = s.y;
         return sx >= 4 && sx <= width - 4 && sy >= 4 && sy <= height - 4;
     },
     /** A selected cell that's on screen: the one there was, else the player's. */
@@ -10959,8 +10987,8 @@ const PadSnap = {
     /** Put the cursor (the mouse) on the selected cell's middle; the camera moves, so this is done every frame and tick. */
     pin(){
         if(!this.cell) return;
-        const w = Theaya.zone.toWorld(this.cell.x, this.cell.y), sp = World.camera.superPosition;
-        Pad.moveTo(w.x - sp.x, w.y - sp.y);
+        const w = Theaya.zone.toWorld(this.cell.x, this.cell.y), s = World.camera.toScreen(w.x, w.y);
+        Pad.moveTo(s.x, s.y);
         mouse.x = w.x; mouse.y = w.y;   // (exactly the cell's middle, whatever the camera's origin)
     },
     /** hudLayer.render, last: a ring around the menu option / HUD button the selection is on (there's no cursor). */
@@ -11506,9 +11534,14 @@ function handlePausedInput(hit){
         else setPaused(false);
         return;
     }
-    if(GameUI.sliderDrag){   // dragging a slider (settings: double-click wait; controls: cursor speed)
+    if(GameUI.sliderDrag){   // dragging a slider (settings: UI scale; controls: cursor speed, double-click wait; audio)
         if(Keys.down('mouse@left')) setSliderAt(GameUI.sliderDrag, mouse.rawX);
-        else { GameUI.sliderDrag = null; Settings.save(); }
+        else {
+            const S = SLIDERS[GameUI.sliderDrag.id];
+            GameUI.sliderDrag = null;
+            if(S && S.done) S.done();   // (the UI scale takes effect now)
+            Settings.save();
+        }
         return;
     }
     if(Keys.pressed('mouse@left') && hit && hit.dismiss){ hit.dismiss(); return; }   // a click outside an open drop down's list closes it
@@ -12175,18 +12208,36 @@ function drawTerrain(){
         Render.probeAt = now;
         if(terrainLost(g)) T.fullRedraw = true;
     }
+    const o = zone.transform.position, view = World.camera.renderBounds();   // the render range: the screen plus VIEW.renderMargin
     if(T.fullRedraw){
         T.fullRedraw = false;
         T.dirty.clear();
         g.clear();
         for(let i = 0; i < MAP_COLS * MAP_ROWS; i++) safeDrawCell(g, i);
     } else if(T.dirty.size){
-        const cells = [...T.dirty];
-        T.dirty.clear();
-        for(const i of cells) safeDrawCell(g, i);
+        // only the changed cells in the render range are redrawn now; the others stay in T.dirty until they come into it
+        const r = terrainRange(view);
+        for(const i of [...T.dirty]){
+            const x = i % MAP_COLS, y = (i - x) / MAP_COLS;
+            if(x < r.x0 || x > r.x1 || y < r.y0 || y > r.y1) continue;
+            T.dirty.delete(i);
+            safeDrawCell(g, i);
+        }
     }
-    const o = zone.transform.position;
-    push(); imageMode(CORNER); image(g, o.x, o.y); pop();
+    // only the part of the map buffer in the render range is copied to the screen
+    const sx0 = Math.max(0, Math.floor(view.left - o.x)), sy0 = Math.max(0, Math.floor(view.top - o.y));
+    const sx1 = Math.min(g.width, Math.ceil(view.right - o.x)), sy1 = Math.min(g.height, Math.ceil(view.bottom - o.y));
+    if(sx1 <= sx0 || sy1 <= sy0) return;
+    push(); imageMode(CORNER); image(g, o.x + sx0, o.y + sy0, sx1 - sx0, sy1 - sy0, sx0, sy0, sx1 - sx0, sy1 - sy0); pop();
+}
+/** The cells (columns x0..x1, rows y0..y1, inside the map) that a world rect `b` ({ left, right, top, bottom }) touches, one cell to spare. */
+function terrainRange(b){
+    const zone = Theaya.zone, c0 = zone.toWorld(0, 0), cx = zone.toWorld(1, 0).x - c0.x, cy = zone.toWorld(0, 1).y - c0.y;
+    const clampX = v => Math.max(0, Math.min(MAP_COLS - 1, v)), clampY = v => Math.max(0, Math.min(MAP_ROWS - 1, v));
+    return {
+        x0: clampX(Math.floor((b.left - c0.x) / cx) - 1), x1: clampX(Math.ceil((b.right - c0.x) / cx) + 1),
+        y0: clampY(Math.floor((b.top - c0.y) / cy) - 1),  y1: clampY(Math.ceil((b.bottom - c0.y) / cy) + 1),
+    };
 }
 
 /**
@@ -12262,11 +12313,11 @@ const worldOverlay = {
         pop();
     },
     _draw(){
-        const zone = Theaya.zone, cam = World.camera.getBounds(60);
+        const zone = Theaya.zone, cam = World.camera.renderBounds();   // the render range (VIEW.renderMargin past the screen): nothing outside it is drawn
         const pp = player.transform.position;
         // path preview
         push(); noStroke(); fill(255, 255, 255, 140);
-        for(const c of zone.remainingPath(player)){ const w = zone.toWorld(c.x, c.y); circle(w.x, w.y, 5); }
+        for(const c of zone.remainingPath(player)){ const w = zone.toWorld(c.x, c.y); if(w.x >= cam.left && w.x <= cam.right && w.y >= cam.top && w.y <= cam.bottom) circle(w.x, w.y, 5); }
         pop();
         // hovered / targeted cells
         drawHeartRadius();
@@ -12588,9 +12639,10 @@ function drawMob(m){
     }
 }
 function drawCombatFx(){
-    const now = performance.now();
+    const now = performance.now(), cam = World.camera;
     for(const f of Mobs.fx){
         const k = (now - f.t0) / f.dur;
+        if(f.kind === 'arrow' ? !cam.inRenderRange(f.x0 + (f.x1 - f.x0) * k, f.y0 + (f.y1 - f.y0) * k, 20) : !cam.inRenderRange(f.x, f.y, 40)) continue;   // outside the render range
         if(f.kind === 'arrow'){
             const x = f.x0 + (f.x1 - f.x0) * k, y = f.y0 + (f.y1 - f.y0) * k, a = Math.atan2(f.y1 - f.y0, f.x1 - f.x0);
             const tex = f.item && Textures.pick(f.item);   // the arrow item's texture (pointing right = angle 0)
@@ -12617,9 +12669,10 @@ const mobLayer = {
         if(!Theaya.ready) return;
         push();
         resetDrawModes();
-        const cam = World.camera.getBounds(40);
+        // only the creatures in the render range are drawn (and their textures picked); the rest still move, think and fight (Mobs.tick)
+        const cam = World.camera;
         for(const m of Mobs.list){
-            if(m.px < cam.left || m.px > cam.right || m.py < cam.top || m.py > cam.bottom) continue;
+            if(!cam.inRenderRange(m.px, m.py, m.def.size * 2)) continue;
             drawMob(m);
         }
         // the creature you're fighting
@@ -12682,21 +12735,22 @@ const skyLayer = {
         const cur = Weather.current;
         const pc0 = playerCell();
         if(!cur || (pc0 && Theaya.biome[cellIndex(pc0.x, pc0.y)] === 'cave')) return;   // caves are sheltered: no weather visuals
-        const W = Weather.data(), sp = World.camera.superPosition, t = performance.now() / 1000;
+        const W = Weather.data(), z = World.camera.scale, sp = { x: World.camera.superPosition.x * z, y: World.camera.superPosition.y * z }, t = performance.now() / 1000;   // (sp in screen px: the drops drift with the world)
         if(Weather.type === 'drought'){ noStroke(); fill(255, 170, 70, 28 + 10 * Math.sin(t * 0.7)); rect(0, 0, width, height); return; }
         if(!W.precipitation) return;
         const snow = playerAmbient() <= 0 && Weather.type !== 'hail', hail = cur.hail, I = W.intensity ?? 0.6;
         noStroke(); fill(20, 30, 50, 25 + 35 * I); rect(0, 0, width, height);
         const n = Math.floor((snow ? 160 : 240) * I);
+        const u = 1 / (World.active ? World.active.uiScale : 1);   // (screen px, but not part of the UI: the UI scale doesn't size or speed them up)
         for(let k = 0; k < n; k++){
             const s = 0.7 + 0.6 * hash2(k, 3, 77);
             const isHail = hail && k % 3 === 0;
-            const vy = snow ? 55 * s : isHail ? 900 * s : 650 * s;
-            const vx = snow ? 18 * Math.sin(t * 0.8 + k) : -110;
+            const vy = (snow ? 55 * s : isHail ? 900 * s : 650 * s) * u;
+            const vx = (snow ? 18 * Math.sin(t * 0.8 + k) : -110) * u;
             const x = modp(hash2(k, 1, 77) * width + vx * t - sp.x, width), y = modp(hash2(k, 2, 77) * height + vy * t - sp.y, height);
-            if(isHail){ fill(235, 240, 250, 230); circle(x, y, 4); }
-            else if(snow){ fill(255, 255, 255, 220); circle(x, y, 2.5 + 2 * s); }
-            else { stroke(175, 200, 255, 150); strokeWeight(1.3); line(x, y, x + vx * 0.022, y + vy * 0.022); noStroke(); }
+            if(isHail){ fill(235, 240, 250, 230); circle(x, y, 4 * u); }
+            else if(snow){ fill(255, 255, 255, 220); circle(x, y, (2.5 + 2 * s) * u); }
+            else { stroke(175, 200, 255, 150); strokeWeight(1.3 * u); line(x, y, x + vx * 0.022, y + vy * 0.022); noStroke(); }
         }
     },
     _darkness(){
@@ -12723,14 +12777,15 @@ const skyLayer = {
         if(dark < 0.01 && !caves.length && !outside.length) return;
         const sc = 0.5, w = Math.ceil(width * sc), h = Math.ceil(height * sc);
         if(!this.gfx || this.gfx.width !== w || this.gfx.height !== h){ this.gfx = createGraphics(w, h); this.gfx.pixelDensity(1); }
-        const g = this.gfx, sp = World.camera.superPosition;
+        const g = this.gfx, cam2 = World.camera, z = cam2.scale, sp = cam2.superPosition;
+        const sx = x => (x - sp.x) * z, sy = y => (y - sp.y) * z;   // world -> screen
         g.clear(); g.noStroke(); g.fill(6, 10, 30, 255 * dark); g.rect(0, 0, w, h);
         if(caves.length){
             // extra darkness so each cave cell ends up its own depth's darkness (td) overall
             for(const c of caves){
                 g.fill(6, 10, 30, 255 * (1 - (1 - c.td) / (1 - dark)));
                 g.beginShape();
-                for(const p of zone.cellPolygon(c.x, c.y)){ const k = 1.06, wc = zone.toWorld(c.x, c.y); g.vertex((wc.x + (p.x - wc.x) * k - sp.x) * sc, (wc.y + (p.y - wc.y) * k - sp.y) * sc); }
+                for(const p of zone.cellPolygon(c.x, c.y)){ const k = 1.06, wc = zone.toWorld(c.x, c.y); g.vertex(sx(wc.x + (p.x - wc.x) * k) * sc, sy(wc.y + (p.y - wc.y) * k) * sc); }
                 g.endShape(CLOSE);
             }
         }
@@ -12739,7 +12794,7 @@ const skyLayer = {
             g.fill(6, 10, 30, 255 * (1 - (1 - outDark) / (1 - dark)));
             for(const c of outside){
                 g.beginShape();
-                for(const p of zone.cellPolygon(c.x, c.y)){ const k = 1.04, wc = zone.toWorld(c.x, c.y); g.vertex((wc.x + (p.x - wc.x) * k - sp.x) * sc, (wc.y + (p.y - wc.y) * k - sp.y) * sc); }
+                for(const p of zone.cellPolygon(c.x, c.y)){ const k = 1.04, wc = zone.toWorld(c.x, c.y); g.vertex(sx(wc.x + (p.x - wc.x) * k) * sc, sy(wc.y + (p.y - wc.y) * k) * sc); }
                 g.endShape(CLOSE);
             }
         }
@@ -12750,7 +12805,7 @@ const skyLayer = {
         const lights = [{ x: player.transform.position.x, y: player.transform.position.y, r: heldR, warm: holdsLight }];
         for(const M of Object.values(MACHINES)) for(const i of M.cells()){   // lit machines (forges, cooking pots...) glow by their `light`
             const b = Theaya.blocks[i];
-            if(M.light && b && b.lit){ const { x, y } = cellXY(i), p = Theaya.zone.toWorld(x, y); lights.push({ x: p.x, y: p.y, r: M.light, warm: true }); }
+            if(M.light && b && b.lit){ const { x, y } = cellXY(i), p = Theaya.zone.toWorld(x, y); if(World.camera.inRenderRange(p.x, p.y, M.light)) lights.push({ x: p.x, y: p.y, r: M.light, warm: true }); }
         }
         const flick = performance.now() / 1000;
         for(const i of Theaya.lights){   // torches + ore hearts
@@ -12764,30 +12819,32 @@ const skyLayer = {
         }
         g.erase(42, 0);
         for(const L of lights){
-            const lx = (L.x - sp.x) * sc, ly = (L.y - sp.y) * sc;
-            if(lx < -L.r || ly < -L.r || lx > w + L.r || ly > h + L.r) continue;
-            for(let k = 0; k < 12; k++) g.circle(lx, ly, 2 * L.r * sc * (1 - k / 13));
+            const lx = sx(L.x) * sc, ly = sy(L.y) * sc, lr = L.r * z;
+            if(lx < -lr || ly < -lr || lx > w + lr || ly > h + lr) continue;
+            for(let k = 0; k < 12; k++) g.circle(lx, ly, 2 * lr * sc * (1 - k / 13));
         }
         g.noErase();
         image(g, 0, 0, width, height);
         noStroke();
         const glow = Math.max(dark, caves.length ? CAVE_DARKNESS * 0.7 : 0);
         for(const L of lights){   // warm glow around fires, colored glow around ore hearts
-            if(L.tint){ const c = color(L.tint); c.setAlpha(55 * glow); fill(c); circle(L.x - sp.x, L.y - sp.y, L.r * 1.3); continue; }
+            if(!cam2.inRenderRange(L.x, L.y, L.r)) continue;
+            if(L.tint){ const c = color(L.tint); c.setAlpha(55 * glow); fill(c); circle(sx(L.x), sy(L.y), L.r * 1.3 * z); continue; }
             if(!L.warm) continue;
-            fill(255, 150, 60, 40 * glow); circle(L.x - sp.x, L.y - sp.y, L.r * 1.2);
+            fill(255, 150, 60, 40 * glow); circle(sx(L.x), sy(L.y), L.r * 1.2 * z);
         }
     },
     /** Zombie eyes glow through the dark. */
     _eyes(){
         const dark = 1 - Clock.light();
         if(dark < 0.3) return;
-        const sp = World.camera.superPosition;
+        const cam = World.camera, sp = cam.superPosition, z = cam.scale;
         noStroke(); fill(255, 70, 50, 220 * dark);
         for(const m of Mobs.list){
             if(m.type !== 'zombie' || (Textures.replaces('zombie') && !Textures.entry('zombie').main?.eyes)) continue;   // a texture draws its own eyes (eyes:true keeps the glow)
+            if(!cam.inRenderRange(m.px, m.py, m.def.size)) continue;
             const fx = Math.cos(m.facing), fy = Math.sin(m.facing), s = m.def.size;
-            for(const side of [-1, 1]) circle(m.px - sp.x + fx * s * 0.45 - fy * s * 0.13 * side, m.py - sp.y + fy * s * 0.45 + fx * s * 0.13 * side, 3);
+            for(const side of [-1, 1]) circle((m.px - sp.x + fx * s * 0.45 - fy * s * 0.13 * side) * z, (m.py - sp.y + fy * s * 0.45 + fx * s * 0.13 * side) * z, 3 * z);
         }
     },
     /** Red screen edge right after the player gets hit. */
@@ -12798,9 +12855,9 @@ const skyLayer = {
         for(let j = 0; j < 4; j++){ strokeWeight(18 - j * 4); rect(j * 6, j * 6, width - j * 12, height - j * 12); }
     },
     _flash(){
-        const bolt = Weather.bolt, sp = World.camera.superPosition;
+        const bolt = Weather.bolt;
         if(bolt && performance.now() < bolt.until){
-            const bx = bolt.x - sp.x, by = bolt.y - sp.y;
+            const b = World.camera.toScreen(bolt.x, bolt.y), bx = b.x, by = b.y;
             stroke(255, 255, 230, 240); strokeWeight(3); noFill();
             beginShape();
             let x = bx + 40, y = -10;
@@ -14608,8 +14665,8 @@ function wheelWalls(){
     return walls;
 }
 function drawWheel(){
-    const wl = GameUI.wheel, zone = Theaya.zone, sp = World.camera.superPosition;
-    const wc = zone.toWorld(wl.x, wl.y), cx = wc.x - sp.x, cy = wc.y - sp.y;
+    const wl = GameUI.wheel, zone = Theaya.zone;
+    const wc = zone.toWorld(wl.x, wl.y), ws = World.camera.toScreen(wc.x, wc.y), cx = ws.x, cy = ws.y;
     const opts = wl.options, n = opts.length;
     // center: what's in the cell
     const def = blockDefAt(wl.x, wl.y), g = groundAt(wl.x, wl.y);
@@ -15083,8 +15140,8 @@ function drawSettingsMenu(){
     region(0, 0, width, height, { kind:'pauseScreen' });   // nothing under the menu reacts to the mouse
     if(GameUI.settingsView === 'controls'){ drawControlsPanel(); return; }
     if(GameUI.settingsView === 'audio'){ drawAudioPanel(); return; }
-    const w = 440, rowH = 40, devH = 126, diffH = 104, h = 240 + rowH + devH + diffH;   // (the show-controls button: 34 px, where a slider took 78)
-    MenuView.draw('settings', w, h, (x, y) => drawSettingsPanel(x, y, w, h, rowH, devH, diffH));   // (scrolls when it doesn't fit the window)
+    const w = 440, rowH = 40, uiH = 84, devH = 126, diffH = 104, h = 240 + rowH + uiH + devH + diffH;   // (the show-controls button: 34 px, where a slider took 78)
+    MenuView.draw('settings', w, h, (x, y) => drawSettingsPanel(x, y, w, h, rowH, devH, diffH, uiH));   // (scrolls when it doesn't fit the window)
 }
 /**
  * The language drop down (Settings menu): an engine dropDown (male/objects.js) drawn by hand in the panel
@@ -15122,7 +15179,7 @@ function drawLanguageList(){
     }
 }
 /** The settings menu's panel, top-left at (x, y). */
-function drawSettingsPanel(x, y, w, h, rowH, devH, diffH){
+function drawSettingsPanel(x, y, w, h, rowH, devH, diffH, uiH){
     panel(x, y, w, h);
     noStroke(); fill(255); textAlign(CENTER, TOP); textStyle(BOLD); textSize(22);
     text(T('settings.title'), x + w / 2, y + 16);
@@ -15132,8 +15189,11 @@ function drawSettingsPanel(x, y, w, h, rowH, devH, diffH){
     fill(140); textSize(10.5); text(T('settings.languageHelp'), x + 30, y + 76);
     const bx = x + 30, bw = w - 60;
     drawLanguagePicker(bx, y + 96, bw);   // (its open list is drawn at the end, on top)
+    // UI scale (UiScale): how big the HUD and the menus are
+    const uy = y + 96 + rowH + 8;
+    drawSettingSlider('uiScale', bx, uy, bw, T('settings.uiScale'), T('settings.uiScaleHelp'));
     // input device (InputDevice): automatic / keyboard & mouse only / controller only; the picked one is drawn like a selected tab
-    const iy = y + 96 + rowH + 8, mode = InputDevice.mode, sw = (bw - 16) / 3;
+    const iy = uy + uiH, mode = InputDevice.mode, sw = (bw - 16) / 3;
     fill(220); noStroke(); textSize(13); textAlign(LEFT, TOP); text(T('settings.inputDevice'), bx, iy);
     fill(140); textSize(10.5); text(T('settings.deviceHelp.' + mode), bx, iy + 18, bw);
     InputDevice.modes.forEach((m, k) => {
@@ -15175,10 +15235,13 @@ function drawDifficultyPicker(x, y, w){
     });
 }
 /**
- * Menu sliders: id ->{ get(), set(v), min, max, step, show(v) }. Drag one with the left mouse button (or the
- * controller's click); the settings are saved when it's let go (handlePausedInput).
+ * Menu sliders: id ->{ get(), set(v), min, max, step, show(v), done() }. Drag one with the left mouse button (or the
+ * controller's click); the settings are saved when it's let go (handlePausedInput), after its `done()` if it has one.
  */
 const SLIDERS = {
+    // (UiScale: get() is the value being dragged while it's dragged; it takes effect when let go)
+    uiScale:     { get: () => UiScale.shown(), set: v => UiScale.set(v), ...Settings.uiScaleRange,
+                   show: v => T('settings.percent', { n: Math.round(v * 100) }), done: () => UiScale.done() },
     doubleClick: { get: () => DoubleClick.wait, set: v => { Settings.data.doubleClickMs = v; }, ...Settings.doubleClickRange,
                    show: v => v > 0 ? T('settings.ms', { n: v }) : T('settings.off') },
     cursorSpeed: { get: () => Settings.cursorSpeed(), set: v => { Settings.data.cursorSpeed = v; }, ...Settings.cursorSpeedRange,
@@ -15216,6 +15279,51 @@ function setSliderAt(r, mx){
     const S = SLIDERS[r.id], k = Math.max(0, Math.min(1, (mx - r.sx) / r.sw));
     S.set(Math.round((S.min + k * (S.max - S.min)) / S.step) * S.step);
 }
+
+/**
+ * The UI scale (pause menu > Settings > UI scale, saved as Settings.data.uiScale, 50%..200%): how big the HUD, the menus
+ * and their text are. world.setUiScale gives the canvas fewer, bigger pixels, so everything drawn in screen space grows
+ * and layouts that read width / height get less room; the world is drawn exactly as before (VIEW is measured in the
+ * screen's own pixels), and so is the rain (_precipitation). While the slider is dragged only its number and knob
+ * follow the mouse (the menu would move under it); the new size takes effect when it's let go. A controller step
+ * takes effect at once and puts the cursor back on the slider once the menu is drawn at its new size (afterDraw).
+ */
+const UiScale = {
+    pending: null,    // the value being dragged (applied when the slider is let go)
+    refocus: false,   // the controller's cursor goes back on the slider after the next draw
+    get(){ return Settings.uiScale(); },
+    shown(){ return this.pending ?? this.get(); },
+    set(v){
+        v = Math.round(v * 100) / 100;
+        if(GameUI.sliderDrag && GameUI.sliderDrag.id === 'uiScale'){ this.pending = v; return; }
+        Settings.data.uiScale = v;
+        this.apply();
+        if(Pad.active) this.refocus = true;
+    },
+    /** The slider was let go: the dragged value takes effect. */
+    done(){
+        if(this.pending == null) return;
+        Settings.data.uiScale = this.pending;
+        this.pending = null;
+        this.apply();
+    },
+    /** Use the saved UI scale now (setup(), and after a change). The controller's cursor stays where it is on the screen. */
+    apply(){
+        const w = World.active;
+        if(!w || typeof w.setUiScale !== 'function') return;
+        const before = World.canvasCssScale;   // CSS px per canvas px
+        w.setUiScale(this.get());
+        const k = before / World.canvasCssScale;   // old canvas px -> new canvas px
+        if(Pad.active && k !== 1 && Number.isFinite(k)) Pad.moveTo(Pad.x * k, Pad.y * k);
+    },
+    /** hudLayer.render, once everything is drawn: after a controller step, its cursor goes back on the slider (now at its new size). */
+    afterDraw(){
+        if(!this.refocus) return;
+        this.refocus = false;
+        const r = Pad.active && GameUI.regions.find(q => q.kind === 'slider' && q.id === 'uiScale');
+        if(r) PadNav.focus(r);
+    },
+};
 
 /* ----- Settings > Audio: how loud each kind of sound is, a slider per sound tag (an audio object's `tag` in
  * THEAYA_SOUNDS, world_of_theaya_sounds.js). A slider is the volume of its tag's loudest sound and starts there
@@ -15373,6 +15481,7 @@ const hudLayer = {
         if(GameUI.paused) GameUI.settingsOpen ? drawSettingsMenu() : drawPauseMenu();   // settings replace the pause menu while open
         else { ZeawendTester.draw(); AdminConsole.draw(); drawQuickHint(); drawTooltip(); }   // (the admin console first: no hint or tooltip shows through it)
         if(GameUI.paused) GameUI.quick = null;
+        UiScale.afterDraw();   // (a controller step on the UI scale: the cursor back on its slider, now at the new size)
         PadSnap.drawFocus();   // (snap mode: the ring around the selected option, on top of everything)
         Cursor.update();
         pop();
@@ -15459,7 +15568,8 @@ const Menu = {
         const el = this.ensureInput(), cv = document.querySelector('canvas');
         const r = cv ? cv.getBoundingClientRect() : { left:0, top:0, width, height };
         const sx = r.width / width, sy = r.height / height;
-        Object.assign(el.style, { display:'block', left:(r.left + x * sx) + 'px', top:(r.top + y * sy) + 'px', width:(w * sx) + 'px', height:(h * sy) + 'px' });
+        Object.assign(el.style, { display:'block', left:(r.left + x * sx) + 'px', top:(r.top + y * sy) + 'px', width:(w * sx) + 'px', height:(h * sy) + 'px',
+            fontSize:(16 * sy) + 'px', padding:`0 ${12 * sx}px`, borderRadius:(6 * sy) + 'px' });   // (canvas px -> CSS px: the same size at any page zoom, see World.lockZoom)
         if(!this._focused){ this._focused = true; el.focus(); }
     },
     hideInput(){ if(this.input) this.input.style.display = 'none'; this._focused = false; },
