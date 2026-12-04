@@ -7,8 +7,6 @@
 //   UnitTests.report(r)  -> logs a results object to console
 //                           and queues it as one Message
 //   runUnitTests()       -> convenience: run() + report()
-//
-// Excluded from testing: blank.js, main.js (per project spec).
 // ============================================================
 
 const UnitTests = (function () {

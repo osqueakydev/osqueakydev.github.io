@@ -24,7 +24,7 @@
 
 ## Debug Console (`male/devConsole.js`)
 
-Available when the world is in **debug mode**: `world.setDebugMode(true)` (main.js does this for the debugger scene).
+Available when the world is in **debug mode**: `world.setDebugMode(true)`.
 
 | Key | Action |
 |---|---|
