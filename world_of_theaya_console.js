@@ -1776,7 +1776,7 @@ const AdminConsole = {
         text(T('console.title'), L.x + 12, L.y + 16);
         textStyle(NORMAL); textSize(10.5); fill(150); textAlign(RIGHT, CENTER);
         const mc = areaZones.home.toCell(mouse.x, mouse.y);
-        text((mc ? T('console.mouseAt', { x: mc.x, y: mc.y }) + '   ' : '') + (typing ? T('console.keysShort') : T('console.unfocused', { key: bindLabel(Binds.get('console')) })), L.x + L.w - 12, L.y + 16);
+        text((mc ? T('console.mouseAt', { x: mc.x, y: mc.y }) + '   ' : '') + (typing ? T('console.keysShort') : T('console.unfocused', { key: bindText(Binds.get('console')) })), L.x + L.w - 12, L.y + 16);
         // what it said: the newest at the bottom, scrolled up by `scroll` lines
         textFont(font); textSize(12.5); textAlign(LEFT, TOP);
         const lw = L.w - 24, lines = [];
