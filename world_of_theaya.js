@@ -2250,7 +2250,9 @@ for(const id of Object.keys(groundTypes)) translatedName(groundTypes[id], id);  
  * share of the biome's cells with one block (the desert is mostly sand).
  * `dunes` turns that share of the biome's cells into ridges of another block
  * (sand dunes you can't walk over; the loose sand around them is walkable).
- * `floorColor` tints the grass floor. The cave biome generates INSIDE the
+ * `baseColor` = the biome's own color: its grass floor is drawn in it, and the
+ * foliage map (FOLIAGE_MAP, below) tints vegetation blocks with
+ * `useColorMapping: true` from it. The cave biome generates INSIDE the
  * biomes in `within`: `wall` blocks with tunnels (`openness` = walkable share),
  * ores in the walls (`oreChance`, higher tiers further from spawn) and
  * `wallMix` (other wall blocks). `shoreClay` = chance a land cell next to
@@ -2264,7 +2266,7 @@ for(const id of Object.keys(groundTypes)) translatedName(groundTypes[id], id);  
  */
 const biomes = {
     plains: {
-        floor: FLOOR,
+        floor: FLOOR, baseColor: NATURE_COLORS.grass,
         floorResource: 'dirt',
         temprature:20,
         shoreClay:0.34,
@@ -2272,7 +2274,7 @@ const biomes = {
         resources: { oak_tree:0.03, cedar_tree:0.02, ash_tree:0.006, berry_bush:0.025, fern:0.05, dirt:0.02, stone:0.012, gravel:0.006 },
     },
     forest: {
-        floor: FLOOR, floorColor: '#4d8a39',
+        floor: FLOOR, baseColor: '#4d8a39',
         floorResource: 'dirt',
         temprature:17,
         shoreClay:0.15,
@@ -2280,7 +2282,7 @@ const biomes = {
         resources: { oak_tree:0.08, ash_tree:0.06, pine_tree:0.05, cedar_tree:0.025, berry_bush:0.03, fern:0.08, dirt:0.015 },
     },
     desert: {
-        floor: FLOOR, floorColor: '#a7a25c',
+        floor: FLOOR, baseColor: '#a7a25c',
         floorResource: 'sand',
         temprature:28,
         shoreClay:0.2,
@@ -2289,7 +2291,7 @@ const biomes = {
         resources: { cedar_tree:0.03, fern:0.006, stone:0.02, gravel:0.02 },
     },
     ocean: {
-        floor: 'water',
+        floor: 'water', baseColor: '#3f8a6a',   // (its floor is water: only the foliage map uses this)
         floorResource: 'sand',
         temprature:16,
         resources: {},
@@ -2297,7 +2299,7 @@ const biomes = {
     cave: {
         within: ['plains', 'forest', 'desert'],
         temprature:15,
-        floor: FLOOR, floorColor: '#dadada',
+        floor: FLOOR, baseColor: '#dadada',
         floorResource: 'stone',
         waterBodies: { lakes:0.03, rivers:0.025 },   // underground pools and streams
         wall: 'stone',
@@ -2307,11 +2309,30 @@ const biomes = {
         resources: {},
     },
 };
-/*
 
-    
-
-*/
+/**
+ * Foliage map: how vegetation blocks with `useColorMapping: true` (ferns) take on the biome of their cell. The
+ * block's own `color` is the starting point; its `colorMapMode` says what the biome's foliage color does to it
+ * (Foliage.colorAt, section 9):
+ *   'light'  keeps the block's hue and brings its lightness close to the biome's foliage color, ending up
+ *            slightly lighter (by `contrast`), so it fits the ground and still stands out from it. A darker
+ *            block is raised to that; a much lighter one is pulled down near it (keeping `keep` of the extra gap).
+ *   'dark'   the same, ending up slightly darker than the biome's foliage color.
+ *   'blend'  (the default) gives the block the biome's hue (by `blend`), keeping its own saturation and lightness.
+ * A biome's foliage color is its entry in `biomes` here, else its `baseColor`. Icons and anything drawn outside a
+ * cell keep `color`.
+ */
+const FOLIAGE_MAP = {
+    contrast: 0.2,   // 'light' / 'dark': how much lighter / darker than the biome's the block ends up (0..1 of HSL lightness)
+    keep: 0.2,        // 'light' / 'dark': a block already further out than that keeps this share of the extra gap (0 = none)
+    blend: 0.8,       // 'blend': how much of the biome's hue the block takes (0 = its own hue, 1 = the biome's)
+    vary: 0.01,       // each cell is up to this much lighter or darker, so a patch of ferns isn't one flat color (0 = none)
+    biomes: {         // biome id -> its own foliage color instead of its baseColor
+        cave: '#6f8f5a',   // the cave floor is pale grey: cave plants are measured against a dim green instead
+    },
+};
+/** The modes a block's `colorMapMode` can be (see FOLIAGE_MAP). */
+const COLOR_MAP_MODES = ['light', 'dark', 'blend'];
 
 
 /** Ores that drop the material itself instead of a raw ore to smelt. */
@@ -2739,6 +2760,13 @@ const __customDefine = {
         onPlace: null,      //(x, y, block) => after the player places it
         draw: null,         //(g, def, block, c, poly, i) => its own look on the terrain buffer (g), c = the cell's center.
                             //  Used when there's no texture
+        useColorMapping:false, //vegetation: true = its `color` is changed by the biome it stands in (the foliage map,
+                            //  FOLIAGE_MAP in section 4), so it fits and stands out from the ground (ferns).
+                            //  A custom `draw` gets the mapped color as def.color. The item icon keeps `color`
+        colorMapMode:'blend',//with useColorMapping, what the biome's foliage color does to the block's own color:
+                            //  'light' = its own hue, brought close to the biome's color but left slightly lighter
+                            //  'dark'  = its own hue, brought close to the biome's color but left slightly darker
+                            //  'blend' = takes on the biome's hue, keeping its own saturation and lightness
         station:'',         //a block with a menu of its own (farmland): its station key; the menu's title is its name
         tree:'',            //trees and saplings: the wood type ('oak'), for regrowth and the tree's look
         conifer:false,      //trees: drawn as a conifer
@@ -3287,6 +3315,8 @@ const Textures = {
  *               passableFor (movers or selectors: ['player'], ['#entity[!player]'], see passMovers), fuel (its item burns),
  *               tree / conifer / material / crop / station (kept on the block), block:{ any other block fields }
  *               draw(g, def, block, c, poly, i) = its own look on the terrain (g = the terrain buffer, c = the cell's center)
+ *               useColorMapping (true = the biome changes its color, see FOLIAGE_MAP; vegetation like ferns) with
+ *               colorMapMode ('light' | 'dark': its own hue, lighter / darker than the biome's; 'blend': the biome's hue)
  *               terrain also takes biome + spawn (fraction of that biome's free land cells it appears on). `item:false` = no item.
  *   crop        require ('farmland'|'none'|'water'), thirst (water per day), growth:{ stages:[{ yeild, time, done, rot }] },
  *               crop (the harvested item id, default: the id), seed, seeds:[min, max], tier (hoe tier), regrow, rarity, biomes,
@@ -3466,7 +3496,7 @@ const BEHAVIOR = {   // cellBehavior -> Blocks fields
 };
 /** Block fields a block spec hands on as they are. */
 const BLOCK_FIELDS = ['accent', 'siege', 'solid', 'passableFor', 'replaceable', 'grow', 'init', 'placeState', 'onPlace', 'safe', 'built',
-                      'dropsFor', 'biome', 'draw', 'tree', 'conifer', 'material', 'crop', 'station'];
+                      'dropsFor', 'biome', 'draw', 'tree', 'conifer', 'material', 'crop', 'station', 'useColorMapping', 'colorMapMode'];
 ELEMENT_TYPES.block = (o, type) => {
     const tool = o.tool ?? null;
     const def = {
@@ -3475,6 +3505,7 @@ ELEMENT_TYPES.block = (o, type) => {
         hardness: o.tier === -1 ? 10 : (o.hardness ?? 1), tier: Math.max(0, o.tier ?? 0),
         drops: normDrops(o.drop, o.id),
     };
+    if(o.colorMapMode != null && !COLOR_MAP_MODES.includes(o.colorMapMode)) console.warn(`defineElement('${o.id}'): unknown colorMapMode '${o.colorMapMode}' (use ${COLOR_MAP_MODES.join(', ')}); using 'blend'.`);
     if(o.textureType && !TEXTURE_KIND[o.textureType] && !o.kind) console.warn(`defineElement('${o.id}'): textureType '${o.textureType}' can't be drawn for a custom block yet; using a plain block (set kind).`);
     Object.assign(def, BEHAVIOR[o.cellBehavior]);
     if(type === 'terrain') def.natural = true;   // creatures can dig through it (see siegeSeconds)
@@ -3812,7 +3843,7 @@ defineElements([
     },
     {   // walk-through ground cover: gather it for plant fiber (and now and then a seed, see FARM.fernSeedChance)
         id:'fern', type:'block', item:false, kind:'fern', tags:['#plant'], cellBehavior:'empty',
-        tool:'hoe', hardness:-1, color:'#4f9a46', drop:'plant_fiber',
+        tool:'hoe', hardness:-1, color:'#3ca82f', useColorMapping:true, colorMapMode:'blend', drop:'plant_fiber',
     },
 ]);
 
@@ -8709,7 +8740,7 @@ function gameTick(dt){
  *   To ship a change: bump GAME_VERSION and, when old saves need fixing up, add
  *   SAVE_PATCHES['<new version>'] = data => { ...edit data in place... }.
  */
-const GAME_VERSION = '1.1.51'; //user data patching
+const GAME_VERSION = '1.1.52'; //user data patching
 const GAME_VERSION_NAME = 'It comes to Life';   // 1.1.X
 /** Save fix-ups by version: SAVE_PATCHES['1.1.0'] turns an older save into a 1.1.0 one (edits `data` in place). */
 const SAVE_PATCHES = {
@@ -10010,7 +10041,7 @@ const ZeawendTester = {
             region(cx, cy, cw - 4, 54, { kind:'zeawend', letter: Lt.latin });
         });
         textSize(10.5); fill(140, 148, 165); textAlign(LEFT, TOP);
-        text(T('dev.zeawend.keys', { key: 'U' }), L.x + 14, L.y + L.h - 20);
+        text(T('dev.zeawend.keys', { key: onDevice('keyboard', 'U') }), L.x + 14, L.y + L.h - 20);
         pop();
     },
 };
@@ -10173,16 +10204,16 @@ const Binds = {
         if(!action) return;
         const r = this.set(action, input, true, device);
         if(!r.ok){
-            if(r.reason === 'mouse') this.flash(T('bind.mouseOnly', { left: bindLabel('mouse@left'), right: bindLabel('mouse@right') }), '#ffb070');
+            if(r.reason === 'mouse') this.flash(T('bind.mouseOnly', { left: bindText('mouse@left'), right: bindText('mouse@right') }), '#ffb070');
             else if(r.reason === 'stick') this.flash(T(action === 'cursor' ? 'bind.cursorStick' : 'bind.stickCursorOnly', { action: bindName('cursor') }), '#ffb070');
-            else if(r.reason === 'reserved') this.flash(T('bind.padReserved', { key: bindLabel(input) }), '#ffb070');
-            else if(r.reason === 'swap') this.flash(T('bind.cantSwap', { key: bindLabel(input), other: bindName(r.other) }), '#ffb070');
+            else if(r.reason === 'reserved') this.flash(T('bind.padReserved', { key: bindText(input) }), '#ffb070');
+            else if(r.reason === 'swap') this.flash(T('bind.cantSwap', { key: bindText(input), other: bindName(r.other) }), '#ffb070');
             return;   // keep listening: try another one
         }
         this.listening = null;
         Keys.mute.add(input);   // what was just pressed doesn't also do its new action
-        if(r.other) this.flash(T('bind.swapped', { action: bindName(action), key: bindLabel(input), other: bindName(r.other), old: bindLabel(r.old) }), '#ffd75e');
-        else this.flash(T('bind.set', { action: bindName(action), key: bindLabel(input) }), '#8fe39a');
+        if(r.other) this.flash(T('bind.swapped', { action: bindName(action), key: bindText(input), other: bindName(r.other), old: bindText(r.old) }), '#ffd75e');
+        else this.flash(T('bind.set', { action: bindName(action), key: bindText(input) }), '#8fe39a');
     },
     flash(text, color){ this.status = { text, color, until: performance.now() + 5000 }; },
 };
@@ -10202,18 +10233,24 @@ function bindLabel(input){
     if(known) return known.startsWith('@') ? T(known.slice(1)) : known;
     return name.length === 1 ? name.toUpperCase() : name.charAt(0).toUpperCase() + name.slice(1);
 }
+/** What a bind is on: 'keyboard', 'mouse' or 'controller' (null for none). */
+const bindDevice = input => !input ? null : input.startsWith('mouse@') ? 'mouse' : /^(button|trigger|bumper|dpad|stick)@/.test(input) ? 'controller' : 'keyboard';
+/** A label with the device it is on, for naming a key in a sentence ('key.on.*': Japanese 'キーボードのE' / 'コントローラーのAボタン', English and Dutch just 'E'). */
+const onDevice = (device, label) => T('key.on.' + device, { key: label });
+/** A bind named in text: bindLabel plus its device (mouse binds already say "click", so they stay as they are). Use bindLabel where the device is already clear (the Controls panel's key buttons). */
+function bindText(input){ const d = bindDevice(input), s = bindLabel(input); return d && d !== 'mouse' ? onDevice(d, s) : s; }
 /**
  * The current binds of the actions, as text placeholders: T('station.close', keyVars()) -> 'Tab / E / Esc to close'.
  * While the controller is in use, its buttons are shown instead (actions it has no bind for keep the keyboard's).
  */
-const keyVars = () => Object.fromEntries(Binds.buttonActions.map(a => [a, bindLabel(Binds.shown(a))]));
+const keyVars = () => Object.fromEntries(Binds.buttonActions.map(a => [a, bindText(Binds.shown(a))]));
 /** An action's name in the Controls panel ('Hotbar slot 3'). */
 const bindName = action => /^hotbar\d$/.test(action) ? T('bind.hotbar', { n: action.slice(6) }) : T('bind.' + action);
 /** The hotbar keys, short: '1-7' for the defaults, else every key in order ('LB / RB' with a controller). */
 function hotbarKeysLabel(){
-    if(Pad.active) return `${bindLabel(Binds.get('hotbarprev', 'controller'))} / ${bindLabel(Binds.get('hotbarnext', 'controller'))}`;
+    if(Pad.active) return onDevice('controller', `${bindLabel(Binds.get('hotbarprev', 'controller'))} / ${bindLabel(Binds.get('hotbarnext', 'controller'))}`);
     const keys = HOTBAR_ACTIONS.map(a => bindLabel(Binds.get(a)));
-    return keys.join('') === '1234567' ? '1-7' : keys.join(' ');
+    return onDevice('keyboard', keys.join('') === '1234567' ? '1-7' : keys.join(' '));
 }
 
 /**
@@ -11636,9 +11673,82 @@ function groundColorAt(i){
     }
     if(Theaya.dried.has(i)) return '#9c8a62';           // cracked, dried-up water bed
     const b = biomes[Theaya.biome[i]];
-    const base = (b && b.floor === gid && b.floorColor) || gt.color;
+    const base = (b && b.floor === gid && b.baseColor) || gt.color;
     return Theaya.mud.has(i) ? lerpColor(color(base), color('#5e4630'), 0.55).toString() : base;
 }
+/**
+ * The foliage map at work (FOLIAGE_MAP, section 4): the colors of vegetation blocks with `useColorMapping`, worked
+ * out in HSL from the block's own color and its `colorMapMode`. Colors are cached (by block color, mode, biome and
+ * the cell's light / dark step), so drawing stays cheap.
+ */
+const Foliage = {
+    _biome: new Map(), _colors: new Map(), _views: new Map(),
+    /** A biome's foliage color as HSL (its FOLIAGE_MAP entry, else its baseColor), or null. */
+    biomeHsl(id){
+        if(!this._biome.has(id)){
+            const b = biomes[id], c = FOLIAGE_MAP.biomes[id] ?? (b && b.baseColor);
+            this._biome.set(id, c ? this.toHsl(c) : null);
+        }
+        return this._biome.get(id);
+    },
+    /** Any p5 color -> [h 0..360, s 0..1, l 0..1]. */
+    toHsl(c){
+        const [r, g, b] = color(c).levels.map(v => v / 255);
+        const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2, d = max - min;
+        if(!d) return [0, 0, l];
+        const s = d / (1 - Math.abs(2 * l - 1));
+        const h = max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+        return [h * 60, s, l];
+    },
+    /** [h, s, l] -> an 'rgb(r, g, b)' string. */
+    fromHsl([h, s, l]){
+        const C = (1 - Math.abs(2 * l - 1)) * s, X = C * (1 - Math.abs((h / 60) % 2 - 1)), m = l - C / 2;
+        const [r, g, b] = h < 60 ? [C, X, 0] : h < 120 ? [X, C, 0] : h < 180 ? [0, C, X] : h < 240 ? [0, X, C] : h < 300 ? [X, 0, C] : [C, 0, X];
+        return `rgb(${Math.round((r + m) * 255)}, ${Math.round((g + m) * 255)}, ${Math.round((b + m) * 255)})`;
+    },
+    /** The color def is drawn in at cell i: its own color changed by the cell's biome per its colorMapMode (def.color off the map). */
+    colorAt(def, i){
+        if(!(i >= 0)) return def.color;
+        const biome = Theaya.biome[i], tint = this.biomeHsl(biome);
+        if(!tint) return def.color;
+        const mode = def.colorMapMode ?? 'blend';
+        const step = Math.round((hash2(i, 911, 7) * 2 - 1) * 2);   // -2..2: each cell a little lighter or darker
+        const key = def.color + '|' + mode + '|' + biome + '|' + step;
+        let v = this._colors.get(key);
+        if(!v){
+            const F = FOLIAGE_MAP, own = this.toHsl(def.color);
+            let [h, s, l] = own;
+            if(mode === 'light' || mode === 'dark'){
+                // aim just lighter / darker than the biome: a block on the wrong side is brought up / down to it,
+                // one already further out is pulled most of the way in (keeping `keep` of the gap)
+                const dir = mode === 'light' ? 1 : -1;
+                const target = Math.min(0.92, Math.max(0.08, tint[2] + dir * F.contrast));
+                const out = (l - target) * dir;   // > 0 = further from the biome than the target
+                l = out > 0 ? target + (l - target) * F.keep : target;
+            }
+            else if(tint[1] > 0.02){   // blend: turn toward the biome's hue the short way round the color wheel (a grey biome has none)
+                const dh = ((tint[0] - h + 540) % 360) - 180;
+                h = (h + dh * F.blend + 360) % 360;
+            }
+            l = Math.min(1, Math.max(0, l + F.vary * step / 2));
+            v = this.fromHsl([h, s, l]);
+            this._colors.set(key, v);
+        }
+        return v;
+    },
+    /** def as drawn at cell i: a cached stand-in with the mapped color (def itself when it isn't mapped). */
+    view(def, i){
+        if(!def.useColorMapping) return def;
+        const col = this.colorAt(def, i);
+        if(col === def.color) return def;
+        const key = def.id + '|' + col;
+        let v = this._views.get(key);
+        if(!v){ v = Object.create(def); v.color = col; this._views.set(key, v); }
+        return v;
+    },
+    /** Forget the cached colors (after changing FOLIAGE_MAP or a biome's baseColor while the game runs). */
+    reset(){ this._biome.clear(); this._colors.clear(); this._views.clear(); },
+};
 /** Texture states of a cell's floor, most specific first (see Textures, section 5). */
 function groundStates(i){
     const gt = groundTypes[Theaya.ground[i]];
@@ -11820,6 +11930,7 @@ function drawBlockBody(g, def, b, c, poly, i = -1){
 function drawBlockLook(g, def, b, c, poly, i, tex){
     const h = k => hash2(Math.round(c.x) + k, Math.round(c.y) + k * 3, 7);
     g.strokeWeight(1.5);
+    if(def.useColorMapping) def = Foliage.view(def, i);   // vegetation tinted by its biome (foliage map)
     if(def.draw && def.kind !== 'station'){ def.draw(g, def, b, c, poly, i); return; }   // a block spec's own look (stations: STATION_DRAW)
     switch(def.kind){
         case 'stone':
@@ -14046,8 +14157,8 @@ function drawChoiceConfirm(c){
     colorButton(x + 20, by, bw, 32, T('choice.back'), ready, () => { c.confirm = null; }, '#4a5160');
     colorButton(x + 30 + bw, by, bw, 32, T('choice.confirm'), ready, () => pickChoice(id), '#3d7347');
     fill(140); textSize(10.5); textAlign(CENTER, TOP);
-    text(Pad.active ? T('choice.confirmPad', { close: bindLabel(Binds.shown('close')) })
-                    : T('choice.confirmKeys', { key: bindLabel(Binds.get(HOTBAR_ACTIONS[k])), close: bindLabel(Binds.get('close')) }), x + w / 2, by - 20);
+    text(Pad.active ? T('choice.confirmPad', { close: bindText(Binds.shown('close')) })
+                    : T('choice.confirmKeys', { key: bindText(Binds.get(HOTBAR_ACTIONS[k])), close: bindText(Binds.get('close')) }), x + w / 2, by - 20);
 }
 /** K: every skill and upgrade, with its level. */
 function drawSkills(){
@@ -14210,8 +14321,8 @@ function drawInventory(){
     fill('#bcd6ff'); textSize(10.5); textAlign(CENTER, BOTTOM); text(T('inv.def', { def: playerDefense() }), gx + 32, L.y + L.h - 7);
     noStroke(); fill(150); textSize(10.5); textAlign(LEFT, BOTTOM);
     const shiftHelp = openContainer() ? T('inv.shiftStation', { station: STATION_TITLES[GameUI.station.kind].toLowerCase() }) : T('inv.shiftDefault');
-    const pb = a => bindLabel(Binds.get(a, 'controller'));   // with a controller: its way of moving stacks, the panel stick and the D-pad (PadNav)
-    fitLine(Pad.active ? T('inv.helpPad', { select: pb('move'), quick: pb('sneak'), split: pb('wheel'), panel: T('pad.stick.' + Pad.otherStick()), nav: T('pad.dpad') })
+    const pb = a => bindText(Binds.get(a, 'controller'));   // with a controller: its way of moving stacks, the panel stick and the D-pad (PadNav)
+    fitLine(Pad.active ? T('inv.helpPad', { select: pb('move'), quick: pb('sneak'), split: pb('wheel'), panel: onDevice('controller', T('pad.stick.' + Pad.otherStick())), nav: onDevice('controller', T('pad.dpad')) })
                        : T('inv.help', { shift: shiftHelp }), L.x + 14, L.y + L.h - 7, L.w - 28);
     if(L.craft){
         const c = L.craft;
@@ -14592,10 +14703,10 @@ function drawToasts(){
  * player's current binds (see Binds). Using a held item / attacking a creature follow the `move` bind.
  */
 function controlsList(){
-    const key = a => bindLabel(Binds.shown(a)), walk = key('move'), pad = Pad.active;   // the controller's buttons while it's in use
+    const key = a => bindText(Binds.shown(a)), walk = key('move'), pad = Pad.active;   // the controller's buttons while it's in use
     return [
-        ...(pad ? [[bindLabel(Binds.get('cursor', 'controller')),    T('controls.cursor.what')],
-                   [`${T('pad.dpad')} / ${T('pad.stick.' + Pad.otherStick())}`, T('controls.padMenus.what')]] : []),   // (PadNav)
+        ...(pad ? [[bindText(Binds.get('cursor', 'controller')),    T('controls.cursor.what')],
+                   [onDevice('controller', `${T('pad.dpad')} / ${T('pad.stick.' + Pad.otherStick())}`), T('controls.padMenus.what')]] : []),   // (PadNav)
         [walk,                                                       T('controls.move.what')],
         [T('controls.leftClickTool.key', { key: walk }),             T('controls.leftClickTool.what')],
         [key('wheel'),                                               T('controls.wheel.what')],
@@ -14708,13 +14819,13 @@ function drawControlsBody(x, y, L){
     const st = Binds.status && Binds.status.until > performance.now() ? Binds.status : null;
     const listeningHere = Binds.listening && Binds.device === dev;
     textAlign(CENTER, TOP); textSize(12);
-    if(listeningHere){ fill('#ffd75e'); text(T(dev === 'controller' ? 'bind.padListening' : 'bind.listening', { action: bindName(Binds.listening), cancel: bindLabel(Binds.get('pause', 'controller')) }), x + 20, sy, w - 40); }
+    if(listeningHere){ fill('#ffd75e'); text(T(dev === 'controller' ? 'bind.padListening' : 'bind.listening', { action: bindName(Binds.listening), cancel: bindText(Binds.get('pause', 'controller')) }), x + 20, sy, w - 40); }
     if(st){ fill(st.color); text(st.text, x + 20, sy + (listeningHere ? 17 : 0), w - 40); }
     else if(!listeningHere){ fill(185); text(T(dev === 'controller' ? 'bind.padHint' : 'bind.hint'), x + 20, sy, w - 40); }
-    const pl = a => bindLabel(Binds.get(a, 'controller'));
+    const pl = a => bindText(Binds.get(a, 'controller'));
     const note = dev !== 'controller' ? 'bind.fixedNote' : PadSnap.mode === 'snap' ? 'bind.padNoteSnap' : 'bind.padNote';
     fill(130); textSize(10.5); text(T(note, { walk: bindName('move'), wheel: pl('wheel'), select: pl('move'),
-        stick: T('pad.stick.' + Pad.otherStick()), cursor: T('pad.stick.' + Binds.get('cursor', 'controller').slice(6)),
+        stick: onDevice('controller', T('pad.stick.' + Pad.otherStick())), cursor: onDevice('controller', T('pad.stick.' + Binds.get('cursor', 'controller').slice(6))),
         prev: pl('hotbarprev'), next: pl('hotbarnext') }), x + 20, sy + 40, w - 40);
     // buttons
     const bh = 32, bw = 180, by = y + h - bh - 14;
@@ -15455,7 +15566,7 @@ function tutKeyVars(){
     const v = keyVars();
     v.hotbar = hotbarKeysLabel();
     for(const a of ['move', 'wheel']){
-        const b = Binds.shown(a), s = b.startsWith('mouse@') ? bindLabel(b) : T('tut.keyOn', { key: bindLabel(b) });
+        const b = Binds.shown(a), s = b.startsWith('mouse@') ? bindLabel(b) : T('tut.keyOn', { key: bindText(b) });
         v[a + 'Do'] = s;
         v[a + 'DoLow'] = s.charAt(0).toLowerCase() + s.slice(1);
     }
