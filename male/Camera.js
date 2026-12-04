@@ -632,30 +632,252 @@
 // }
 
 
+// ZOOM, FIXED VIEW AND RENDER RANGE
+//   camera.zoom   the camera's own zoom, like a page zoom: 1 = 100%, 2 = everything twice as
+//                 big (half as much world across), 0.5 = half as big (twice as much across).
+//                 Set it (camera.zoom = 1.5, instant) or ease to it (setZoom, zoomIn / zoomOut,
+//                 zoomBy, resetZoom), between minZoom and maxZoom. See "Zoom" below.
+//   camera.fit    what fixView works out for the window (1 without fixView).
+//   camera.scale  canvas pixels per world unit: fit x zoom. Everything the camera measures in
+//                 the world (width / height, getBounds, superPosition, the link and origin
+//                 points) is in world units; screenWidth / screenHeight are the canvas in pixels.
+//                 screen = (world - superPosition) * scale.
+//   camera.fixView(w, h, opts)  keeps the amount of world on screen (at zoom 1) the same whatever
+//                 the window's size or the browser's zoom (zooming a page out makes its window
+//                 bigger in CSS pixels, which would otherwise show more of the world): `fit` is
+//                 worked out on every update() from the window measured in the screen's own
+//                 pixels, which the page zoom can't change. See fixView.
+//   camera.toWorld(sx, sy) / toScreen(wx, wy)  convert a point between the two.
+//   camera.renderMargin  world units drawn past the view's edges. renderBounds() /
+//                 inRenderRange(x, y, r) say what's worth drawing: Scene.render skips game
+//                 objects outside it (they still update), and games cull their own drawing with it.
 class Camera {
-    constructor(){
-        this.x = 0;
-        this.y = 0;
-        Object.defineProperty(this, 'width', {
-            get: () => world.canvas.width,
-            configurable: true,
-        });
-        Object.defineProperty(this, 'height', {
-            get: () => world.canvas.height,
-            configurable: true,
-        });
+    /**
+     * new Camera(x, y, { zoom, minZoom, maxZoom, zoomSpeed, zoomLevels })
+     * (the World makes its own: world.camera)
+     */
+    constructor(x = 0, y = 0, options = {}){
+        options = options || {};
+        this.x = +x || 0;
+        this.y = +y || 0;
+        this.view = null;          // fixView's settings, or null (fit stays 1)
+        this.renderMargin = 64;    // world units drawn past the view's edges (see renderBounds)
         this.alignment = [CENTER,CENTER];
         this.origin = [LEFT,TOP];
         this.superPosition = {x:0,y:0};
         // Link state, see link(). null = camera is not following anything.
         this.linked = null;
-        
+        // Zoom (see "Zoom" below)
+        this.minZoom = options.minZoom ?? 0.25;
+        this.maxZoom = options.maxZoom ?? 5;
+        this.zoomSpeed = options.zoomSpeed ?? 12;   // how fast setZoom / zoomIn / zoomOut ease (per second; 0 = instant)
+        this.zoomLevels = (options.zoomLevels || Camera.zoomLevels).slice();   // the steps zoomIn / zoomOut go through
+        this._fit = 1;             // fixView's scale (canvas px per world unit at zoom 1)
+        this._zoomNow = 1;         // the zoom shown now
+        this._zoomTo = 1;          // the zoom it's easing to
+        this._zoomAt = null;       // the canvas point that stays on the same world point while zooming (null: the middle)
+        this._zoomShown = 1;       // the zoom x / y were last kept steady for (see _keepZoomAnchor)
+        this._zoomClock = null;
+        this._frameScale = 1;      // the scale of the last update(): what toWorld / toScreen / applyTransform use
+        if(options.zoom != null) this.setZoom(options.zoom, true);
     }
+    /** The canvas size in pixels. */
+    get screenWidth(){ const w = World.active; return w && w.canvas ? w.canvas.width : (typeof width === 'number' ? width : 0); }
+    get screenHeight(){ const w = World.active; return w && w.canvas ? w.canvas.height : (typeof height === 'number' ? height : 0); }
+    /** How much of the world the camera shows, in world units (the canvas size / scale). */
+    get width(){ return this.screenWidth / this.scale; }
+    get height(){ return this.screenHeight / this.scale; }
+    /** fixView's scale for the window: canvas px per world unit at zoom 1 (1 without fixView). */
+    get fit(){ return this._fit; }
+    /** Canvas px per world unit: fit x zoom. */
+    get scale(){ const s = this._fit * this._zoomNow; return s > 0 && isFinite(s) ? s : 1; }
+
+    // ============================================================
+    // ZOOM
+    // ============================================================
+    // Works like a page zoom, on the world only: camera.zoom 2 draws the world twice as big, so
+    // the view shows half as much of it across; 0.5 shows twice as much. It multiplies whatever
+    // fixView worked out, so with a fixed view, zoom 1 is that view. minZoom / maxZoom keep it in
+    // range (setting it outside clamps it).
+    //   camera.zoom = 1.5                 instant
+    //   camera.setZoom(2)                 eases there (zoomSpeed); setZoom(2, true) is instant
+    //   camera.setZoom(2, { at: { x: mouse.rawX, y: mouse.rawY } })   zooms toward that canvas point
+    //   camera.zoomIn() / zoomOut()       the next step up / down zoomLevels, like a browser's
+    //                                     Ctrl + / Ctrl -; zoomIn(0.2) adds 0.2 instead
+    //   camera.zoomBy(1.1)                times 1.1 (a mouse wheel notch)
+    //   camera.resetZoom()                back to 1 (Ctrl 0)
+    // Each takes the same options as setZoom ({ instant, at }). camera.targetZoom is where an
+    // easing zoom is heading. An unlinked camera keeps the world point under `at` (or under the
+    // view's middle) where it is on screen; a linked camera keeps its object at the alignment
+    // point, so it zooms around it. The render range (renderBounds) follows the zoom.
+
+    /** The zoom shown now (1 = 100%). Setting it is instant, clamped to minZoom..maxZoom. */
+    get zoom(){ return this._zoomNow; }
+    set zoom(v){ this.setZoom(v, true); }
+    /** Where an easing zoom is heading (the zoom itself once it got there). Setting it eases there. */
+    get targetZoom(){ return this._zoomTo; }
+    set targetZoom(v){ this.setZoom(v); }
+
+    /**
+     * Zooms to z (clamped to minZoom..maxZoom). Eases there at zoomSpeed, or right away with
+     * setZoom(z, true) / { instant: true }. { at: { x, y } } is a canvas point (say
+     * { x: mouse.rawX, y: mouse.rawY }) that stays over the same world point while it zooms.
+     */
+    setZoom(z, opts = {}){
+        if(typeof opts === 'boolean') opts = { instant: opts };
+        opts = opts || {};
+        const v = this._clampZoom(z, this._zoomTo);
+        this._zoomTo = v;
+        this._zoomAt = opts.at && isFinite(opts.at.x) && isFinite(opts.at.y) ? { x: +opts.at.x, y: +opts.at.y } : null;
+        if(opts.instant || !(this.zoomSpeed > 0)) this._zoomNow = v;
+        return this;
+    }
+    /** The next step up zoomLevels (or the zoom + `step` when it's a number), like a browser's Ctrl +. */
+    zoomIn(step, opts){
+        if(step && typeof step === 'object'){ opts = step; step = opts.step; }
+        const t = this._zoomTo;
+        const next = typeof step === 'number' ? t + step
+            : (this.zoomLevels.find(l => l > t * 1.001 && l <= this.maxZoom) ?? this.maxZoom);
+        return this.setZoom(next, opts);
+    }
+    /** The next step down zoomLevels (or the zoom - `step` when it's a number), like a browser's Ctrl -. */
+    zoomOut(step, opts){
+        if(step && typeof step === 'object'){ opts = step; step = opts.step; }
+        const t = this._zoomTo;
+        const next = typeof step === 'number' ? t - step
+            : (this.zoomLevels.slice().reverse().find(l => l < t / 1.001 && l >= this.minZoom) ?? this.minZoom);
+        return this.setZoom(next, opts);
+    }
+    /** The zoom times `factor` (1.1 = 10% closer, 1 / 1.1 = 10% further). */
+    zoomBy(factor, opts){ return this.setZoom(this._zoomTo * factor, opts); }
+    /** Back to zoom 1 (100%). */
+    resetZoom(opts){ return this.setZoom(1, opts); }
+
+    _clampZoom(v, fallback = 1){
+        v = +v;
+        if(!(v > 0) || !isFinite(v)) return fallback;
+        const lo = this.minZoom > 0 ? this.minZoom : 0, hi = this.maxZoom > 0 ? this.maxZoom : Infinity;
+        return Math.max(lo, Math.min(hi, v));
+    }
+    /** Eases the zoom toward targetZoom (in steps that look even: on a log scale). Called by update(). */
+    _stepZoom(){
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const dt = this._zoomClock == null ? 0 : Math.min(0.1, Math.max(0, (now - this._zoomClock) / 1000));
+        this._zoomClock = now;
+        this._zoomTo = this._clampZoom(this._zoomTo, 1);   // (minZoom / maxZoom may have changed)
+        const z = this._zoomNow, t = this._zoomTo;
+        if(z === t) return;
+        if(!(this.zoomSpeed > 0) || !(z > 0)){ this._zoomNow = t; return; }
+        const k = 1 - Math.exp(-this.zoomSpeed * dt);
+        const next = Math.exp(Math.log(z) + (Math.log(t) - Math.log(z)) * k);
+        this._zoomNow = Math.abs(next / t - 1) < 0.001 ? t : next;
+    }
+    /**
+     * After the zoom changed: an unlinked camera moves x / y so the world point under the zoom's
+     * anchor (setZoom's `at`, else the view's middle) stays where it is on screen. A linked camera
+     * doesn't need it: the link puts its object back at the alignment point.
+     */
+    _keepZoomAnchor(){
+        const z1 = this._zoomNow, z0 = this._zoomShown;
+        this._zoomShown = z1;
+        if(z1 === z0 || this.linked) return;
+        const s0 = this._fit * z0, s1 = this._fit * z1;
+        if(!(s0 > 0 && s1 > 0)) return;
+        const a = this._zoomAt || { x: this.screenWidth / 2, y: this.screenHeight / 2 };
+        const o0 = this._originAt(s0), o1 = this._originAt(s1);
+        const wx = this.x - o0.x + a.x / s0, wy = this.y - o0.y + a.y / s0;   // the world point under the anchor
+        this.x = wx - a.x / s1 + o1.x;
+        this.y = wy - a.y / s1 + o1.y;
+    }
+    /** The origin point (where camera.x / y sits), in world units from the view's top-left, at scale s. */
+    _originAt(s){
+        const W = this.screenWidth / s, H = this.screenHeight / s;
+        return {
+            x: this.origin[0] === CENTER ? W / 2 : this.origin[0] === RIGHT  ? W : 0,
+            y: this.origin[1] === CENTER ? H / 2 : this.origin[1] === BOTTOM ? H : 0,
+        };
+    }
+
+    /**
+     * Fixes how much of the world is on screen, whatever the window's size or the browser's zoom.
+     *   camera.fixView(1920, 1080)                       // shows at most 1920 x 1080 world units
+     *   camera.fixView(1920, 1080, { min: 1 })           // ...and never draws a world unit smaller than 1 screen pixel
+     *   camera.fixView(1920, 1080, { fit: 'contain' })   // shows at least 1920 x 1080 instead
+     *   camera.fixView(null)                             // back to 1 world unit per canvas pixel
+     * That's the view at camera.zoom 1; the camera's own zoom (see "Zoom") goes on top of it.
+     * fit 'cover' (default): the world fills the canvas and one side shows exactly w (or h), the
+     *   other no more than its own value; a bigger window draws the world bigger, not more of it.
+     * fit 'contain': one side shows exactly w (or h), the other at least its own value.
+     * units 'device' (default): the window is measured in the screen's own pixels (CSS size x
+     *   devicePixelRatio). Zooming the page in or out changes the CSS size and devicePixelRatio
+     *   the opposite ways, so the field of view never depends on the page zoom: only on the
+     *   screen's real resolution (and the window's size on it). units 'canvas' measures canvas
+     *   pixels instead, where a page zoom (or the OS's display scaling) shows less or more.
+     * min / max clamp the fit (not camera.zoom), in screen pixels per world unit with 'device'
+     *   units (min: 1 means a screen with fewer pixels than w x h sees less, at 1:1).
+     */
+    fixView(w, h, opts = {}){
+        if(w == null || w === false){ this.view = null; this._fit = 1; return this; }
+        this.view = {
+            width: Math.max(1, +w), height: Math.max(1, +(h ?? w)),
+            fit: opts.fit === 'contain' ? 'contain' : 'cover',
+            units: opts.units === 'canvas' ? 'canvas' : 'device',
+            min: opts.min ?? 0, max: opts.max ?? Infinity,
+        };
+        this._fitView();
+        return this;
+    }
+    /**
+     * Screen (device) pixels per canvas pixel: devicePixelRatio times the canvas's CSS size over
+     * its p5 size (they differ while World.lockZoom makes up for a page zoom). Canvas size x this
+     * = the window in the screen's own pixels, which the page zoom doesn't change.
+     */
+    get deviceScale(){
+        const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+        const c = World.active && World.active.canvas, el = c && c.elt;
+        const cw = el && el.getBoundingClientRect ? el.getBoundingClientRect().width : 0;   // (its CSS size can be fractional)
+        return c && c.width > 0 && cw > 0 ? dpr * cw / c.width : dpr;
+    }
+    /** fixView's fit for the canvas's current size. */
+    _fitView(){
+        const v = this.view;
+        if(!v) return;
+        const k = v.units === 'device' ? this.deviceScale : 1;   // screen px per canvas px
+        const sw = this.screenWidth * k, sh = this.screenHeight * k;
+        if(!(sw > 0 && sh > 0)) return;
+        const kx = sw / v.width, ky = sh / v.height;
+        const z = v.fit === 'contain' ? Math.min(kx, ky) : Math.max(kx, ky);
+        this._fit = Math.max(v.min, Math.min(v.max, z)) / k;     // (worked out in screen px per world unit, kept in canvas px per world unit)
+    }
+
+    /** A canvas pixel -> the world point drawn there (as of the last update()). */
+    toWorld(sx, sy){
+        const s = this._frameScale, sp = this.superPosition;
+        return { x: sx / s + sp.x, y: sy / s + sp.y };
+    }
+    /** A world point -> the canvas pixel it's drawn at (as of the last update()). */
+    toScreen(wx, wy){
+        const s = this._frameScale, sp = this.superPosition;
+        return { x: (wx - sp.x) * s, y: (wy - sp.y) * s };
+    }
+
+    /** getBounds plus renderMargin (+ extra): the part of the world worth drawing this frame. */
+    renderBounds(extra = 0){ return this.getBounds(this.renderMargin + extra); }
+    /** Is a world point, or a circle of radius r around it, inside the render range (renderBounds)? */
+    inRenderRange(x, y, r = 0){
+        const b = this.renderBounds(r);
+        return x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
+    }
+
     // origin    = which point of the canvas camera.x / camera.y is (LEFT/TOP: the
     //             top-left corner, CENTER: the canvas center, RIGHT/BOTTOM: the far corner).
     // superPosition = the world point at the canvas's top-left, i.e. x/y minus
-    //             that origin point. render() translates by -superPosition.
+    //             that origin point. render() scales by `scale` and translates by -superPosition.
     update(){
+        this._fitView();
+        this._stepZoom();
+        this._keepZoomAnchor();
+        this._frameScale = this.scale;
         // Follow the linked object first, so superPosition below is built from
         // the camera x/y that puts the object where `alignment` says.
         if(this.linked) this._applyLink();
@@ -691,8 +913,9 @@ class Camera {
         }
         if(World)
         if(World.mouse){
-            World.mouse.x = World.mouse.rawX + this.x;
-            World.mouse.y = World.mouse.rawY + this.y;
+            const m = this.toWorld(World.mouse.rawX, World.mouse.rawY);
+            World.mouse.x = m.x;
+            World.mouse.y = m.y;
         }
     }
     render(...calls){
@@ -703,6 +926,12 @@ class Camera {
                 e(this);
         });
         resetMatrix();
+        this.applyTransform();
+    }
+    /** Applies the camera (its scale, then -superPosition) on top of the current transform; call resetMatrix() first for the plain world frame. */
+    applyTransform(){
+        const s = this._frameScale;
+        if(s !== 1) scale(s);   // (p5's scale(): the camera's own `scale` is a property)
         translate(-this.superPosition.x,-this.superPosition.y);
     }
     // ============================================================
@@ -811,8 +1040,10 @@ class Camera {
             bottom: top + this.height + err,
         };
     }
-    
+
 }
+/** The steps zoomIn / zoomOut go through by default: a browser's page zoom levels (25% .. 500%). */
+Camera.zoomLevels = [0.25, 1 / 3, 0.5, 2 / 3, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5];
 
 
 

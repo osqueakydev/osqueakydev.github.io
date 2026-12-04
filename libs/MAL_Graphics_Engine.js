@@ -1,5 +1,5 @@
 // ============================================================
-// MALEngine.js  -  v1.7.1
+// MALEngine.js  -  v1.7.2
 // ------------------------------------------------------------
 // A small, dependency-free graphics + audio asset library.
 //
@@ -67,7 +67,7 @@
     // ============================================
     // CONSTANTS / ENVIRONMENT
     // ============================================
-    const VERSION  = '1.7.1';
+    const VERSION  = '1.7.2';
     const HAS_DOM  = typeof document !== 'undefined';
     const IS_FILE  = HAS_DOM && !!root.location && root.location.protocol === 'file:';
     const DEG2RAD  = Math.PI / 180;

@@ -685,18 +685,16 @@ class World {
 
         // ----- Canvas + camera + default scene -----
         frameRate(60);
-        this.canvas = createCanvas(
-            window.innerWidth /** 0.9*/,
-            window.innerHeight /** 0.9 * this.defaults._world.aspect*/
-        );
+        this.fitPage(true);   // the page is the canvas and never scrolls (see fitPage)
+        const page = World.pageSize(true);
+        this.canvas = createCanvas(page.width, page.height);
 
+        // (its view size comes from the canvas; zoom: see "Zoom" in Camera.js)
         this.camera = new Camera(0, 0, {
-            width: this.canvas.width,
-            height: this.canvas.height,
             zoom: 1,
             minZoom: 0.1,
             maxZoom: 2,
-            zoomSpeed: 3,
+            zoomSpeed: 12,   // setZoom / zoomIn / zoomOut ease at this rate per second (0 = instant)
         });
         this._watchResize();
 
@@ -759,6 +757,11 @@ class World {
          * scene scripts run on renders, so they keep going too, just slower).
          */
         const step = (currentTime, draw) => {
+            // the screen's scaling changed (another monitor, or a page zoom with no resize event): fit the canvas again
+            if (draw && this.resizeToWindow && typeof window !== 'undefined' && window.devicePixelRatio !== this._lastDpr) {
+                this._lastDpr = window.devicePixelRatio;
+                this.resizeToWindow();
+            }
             if (this.paused) {
                 lastTime = currentTime;
                 return;
@@ -1014,25 +1017,206 @@ class World {
     }
 
     /**
+     * The size the canvas should be, in whole CSS pixels. With fitPage on, that's the
+     * page's real viewport: documentElement.clientWidth / Height (no scroll bars) and the
+     * visual viewport, rounded down. window.innerWidth / Height count a scroll bar and can
+     * round up past the real viewport at some browser zoom levels and screen scalings,
+     * and that fraction of a pixel was enough to give the page scroll bars.
+     */
+    static pageSize(fit = !World.active || World.active.pageFit !== false) {
+        let w = window.innerWidth, h = window.innerHeight;
+        if (fit && typeof document !== 'undefined' && document.documentElement) {
+            const de = document.documentElement, vv = window.visualViewport;
+            if (de.clientWidth > 0) w = Math.min(w, de.clientWidth);
+            if (de.clientHeight > 0) h = Math.min(h, de.clientHeight);
+            if (vv && vv.scale === 1 && vv.width > 0) { w = Math.min(w, vv.width); h = Math.min(h, vv.height); }   // (not while pinch-zoomed)
+        }
+        return { width: Math.max(1, Math.floor(w)), height: Math.max(1, Math.floor(h)) };
+    }
+
+    /**
+     * fitPage(true) (the default, set when the World is made): the page is just the canvas.
+     * The html / body margins go, overflow is hidden, so the page can't get scroll bars or be
+     * scrolled (by the wheel, the keyboard, or the browser bringing a focused element into
+     * view; anything that still scrolls it is put back), and the canvas is sized by
+     * World.pageSize. fitPage(false) gives the page back its normal styles and scrolling.
+     */
+    fitPage(on = true) {
+        this.pageFit = !!on;
+        if (typeof document === 'undefined') return this;
+        const id = 'male-fit-page';
+        let style = document.getElementById(id);
+        if (on && !style) {
+            style = document.createElement('style');
+            style.id = id;
+            style.textContent =
+                'html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;overscroll-behavior:none}' +
+                'body>main{margin:0;padding:0}canvas.p5Canvas{display:block}';
+            (document.head || document.documentElement).appendChild(style);
+        } else if (!on && style) style.remove();
+        if (on && !this._unscroll) {
+            this._unscroll = () => { if (this.pageFit && (window.scrollX || window.scrollY)) window.scrollTo(0, 0); };
+            window.addEventListener('scroll', this._unscroll);
+        }
+        if (on) this._unscroll();
+        if (this.resizeToWindow) this.resizeToWindow();
+        return this;
+    }
+
+    /**
      * Keeps the canvas the size of the window. When the window is resized the
-     * canvas (and the camera's view size) is resized to match, so growing the
-     * window never leaves an undrawn white strip. The next render frame redraws
-     * it. Hook: world.onResize(width, height), called after the resize.
+     * canvas is resized to match (the camera reads its view size from the canvas),
+     * so growing the window never leaves an undrawn white strip. The next render
+     * frame redraws it. Hook: world.onResize(width, height), called after the resize.
+     * world.resizeToWindow() runs it by hand.
      */
     _watchResize() {
         if (this._resizeWatched) return;
         this._resizeWatched = true;
         this.resizeToWindow = () => {
-            const w = window.innerWidth, h = window.innerHeight;
-            if (!this.canvas || (width === w && height === h)) return;
+            if (!this.canvas) return;
+            const css = World.pageSize(this.pageFit !== false), dpr = window.devicePixelRatio || 1;
+            // canvas px per CSS px: the page zoom made up for (lockZoom), and the UI scale (setUiScale: fewer, bigger canvas pixels)
+            const k = (this.zoomLocked ? World.pageZoom : 1) / this.uiScale;
+            // Whatever k is, the canvas keeps the screen's sharpness: its backing store is exactly one pixel per screen
+            // pixel. It's `bw` screen pixels across (the window, rounded up), so pixelDensity = bw / w, and it gets just
+            // enough rows to cover the window's height (p5 makes it floor(h * pd) tall). Its CSS size is then the backing
+            // store's in CSS px, which can pass the window's edge by part of a pixel: cut off (overflow is hidden, see
+            // fitPage), never a gap, and never stretched by a pixel (that would blur the middle of the screen).
+            const w = Math.max(1, Math.round(css.width * k));
+            const bw = Math.max(1, Math.ceil(css.width * dpr - 1e-6)), needH = Math.max(1, Math.ceil(css.height * dpr - 1e-6));
+            const pd = (bw + 1e-6) / w;   // (p5 truncates w * pd: a hair over bw, so it can't land on bw - 1)
+            let h = Math.max(1, Math.ceil(needH / pd - 1e-6));
+            if (Math.floor(h * pd) < needH) h++;
+            const cssW = bw / dpr + 'px', cssH = Math.floor(h * pd) / dpr + 'px';
+            const el = this.canvas.elt;
+            const styled = !el || (el.style.width === cssW && el.style.height === cssH);
+            if (width === w && height === h && styled && Math.abs(pixelDensity() - pd) < 1e-9) return;
+            if (Math.abs(pixelDensity() - pd) >= 1e-9) pixelDensity(pd);
             resizeCanvas(w, h);
-            if (this.camera) {
-                this.camera.width = w;
-                this.camera.height = h;
+            if (el) { el.style.width = cssW; el.style.height = cssH; }   // (p5 sets the CSS size to w x h)
+            // the pointer's canvas position changed with k: work it out again from where it is on the page
+            const m = this.mouse;
+            if (m && Number.isFinite(m.clientX) && Number.isFinite(m.clientY)) {
+                const c = World.clientToCanvas(m.clientX, m.clientY);
+                m.rawX = c.x; m.rawY = c.y;
             }
+            if (this.camera && typeof this.camera._fitView === 'function') this.camera._fitView();
             if (typeof this.onResize === 'function') this.onResize(w, h);
         };
         window.addEventListener('resize', this.resizeToWindow);
+        if (window.visualViewport) window.visualViewport.addEventListener('resize', this.resizeToWindow);
+        // devicePixelRatio can change without a resize (the window dragged to another screen): watch it too
+        const watchDpr = () => {
+            if (!this._resizeWatched || !window.matchMedia) return;
+            const mq = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+            const on = () => { mq.removeEventListener('change', on); this.resizeToWindow(); watchDpr(); };
+            mq.addEventListener('change', on);
+            this._dprWatch = () => mq.removeEventListener('change', on);
+        };
+        watchDpr();
+    }
+
+    // ==================== PAGE ZOOM ====================
+    // Browsers don't say what the page zoom is: devicePixelRatio is the screen's scaling (set
+    // in the OS) times the page zoom. So the engine tracks it: the first reading is taken as
+    // the zoom Chromium browsers report through outerWidth / innerWidth (else 100%), and from
+    // then on a devicePixelRatio change on the same screen is a zoom change, while one that
+    // comes with a different screen (the window moved to another monitor) keeps the zoom.
+
+    /** The page zoom the engine has tracked (1 = 100%). See the PAGE ZOOM notes. */
+    static get pageZoom() {
+        if (typeof window === 'undefined') return 1;
+        const Z = World._zoomState || (World._zoomState = { base: null, dpr: 0, screen: '' });
+        const dpr = window.devicePixelRatio || 1, scr = World._screenKey();
+        if (Z.base == null) Z.base = dpr / World._guessZoom();
+        else if (dpr !== Z.dpr && scr !== Z.screen) Z.base = dpr / (Z.dpr / Z.base);   // another screen: the same zoom on it
+        Z.dpr = dpr; Z.screen = scr;
+        return dpr / Z.base;
+    }
+    static _screenKey() {
+        const s = window.screen || {};
+        return [s.width, s.height, s.availLeft, s.availTop].join(',');
+    }
+    /** The page zoom at load, from outerWidth / innerWidth (Chromium measures the window outside the page's zoom); 1 when it doesn't add up. */
+    static _guessZoom() {
+        const ow = window.outerWidth, iw = window.innerWidth, oh = window.outerHeight, ih = window.innerHeight;
+        if (!(ow > 0 && iw > 0 && oh > 0 && ih > 0)) return 1;
+        const levels = [0.25, 0.3, 1 / 3, 0.5, 2 / 3, 0.75, 0.8, 0.9, 1, 1.1, 1.2, 1.25, 4 / 3, 1.5, 1.7, 1.75, 2, 2.4, 2.5, 3, 4, 5];
+        const r = ow / iw;
+        let best = 1, err = Infinity;
+        for (const z of levels) { const e = Math.abs(r - z) / z; if (e < err) { err = e; best = z; } }
+        if (best === 1 || err > 0.02) return 1;
+        // at that zoom the window's borders (across) and the browser's bars (above) must make sense, or a side panel fooled it
+        const side = ow - iw * best, top = oh - ih * best;
+        return side >= -4 && side <= 40 && top >= 0 && top <= 220 ? best : 1;
+    }
+
+    /**
+     * lockZoom(true): the browser's page zoom doesn't change the page. Ctrl / Cmd with + - = 0,
+     * Ctrl + mouse wheel and trackpad pinches are stopped while the page has focus; a zoom the
+     * browser applies anyway (its menu, or one it remembered for the page) is undone: the
+     * canvas keeps its size in 100%-zoom pixels (p5's width / height), drawn over the whole
+     * window at full sharpness, so the HUD and menus look the same at any zoom. Mouse positions
+     * go through World.clientToCanvas, so they line up. lockZoom(false) lets the zoom through.
+     * The camera's field of view never follows the page zoom (Camera.fixView, 'device' units).
+     */
+    lockZoom(on = true) {
+        this.zoomLocked = !!on;
+        if (typeof window === 'undefined') return this;
+        if (on && !this._zoomKeys) {
+            this._zoomKeys = (e) => {
+                if (!this.zoomLocked || !(e.ctrlKey || e.metaKey)) return;
+                if (['+', '-', '=', '_', '0'].includes(e.key) || ['Equal', 'Minus', 'Digit0', 'NumpadAdd', 'NumpadSubtract', 'Numpad0'].includes(e.code)) e.preventDefault();
+            };
+            this._zoomWheel = (e) => { if (this.zoomLocked && e.ctrlKey) e.preventDefault(); };   // (a trackpad pinch is a ctrl + wheel)
+            this._zoomGesture = (e) => { if (this.zoomLocked) e.preventDefault(); };            // (Safari's pinch)
+            window.addEventListener('keydown', this._zoomKeys, { capture: true });
+            window.addEventListener('wheel', this._zoomWheel, { capture: true, passive: false });
+            for (const g of ['gesturestart', 'gesturechange']) window.addEventListener(g, this._zoomGesture, { capture: true, passive: false });
+        }
+        if (!on && this.canvas && typeof pixelDensity === 'function') pixelDensity(window.devicePixelRatio || 1);
+        if (this.resizeToWindow) this.resizeToWindow();
+        return this;
+    }
+
+    /**
+     * The UI scale: how big everything drawn in canvas pixels is (HUD, menus, their text), 1 = 100%.
+     * setUiScale(1.25) makes it a quarter bigger: the canvas gets fewer, bigger pixels (p5's width /
+     * height shrink by 1.25, so layouts that read them each frame just get less room), at the same
+     * sharpness. The mouse (World.clientToCanvas) follows, and a camera with a fixView in 'device'
+     * units shows the world exactly as before, so only the UI changes size.
+     */
+    get uiScale() { return this._uiScale > 0 && isFinite(this._uiScale) ? this._uiScale : 1; }
+    set uiScale(s) { this.setUiScale(s); }
+    setUiScale(s) {
+        s = +s;
+        this._uiScale = s > 0 && isFinite(s) ? Math.max(0.1, Math.min(10, s)) : 1;
+        if (this.resizeToWindow) this.resizeToWindow();
+        return this;
+    }
+
+    /** Client (page) coordinates -> canvas pixels (p5's width / height), whatever the canvas's place and CSS size. */
+    static clientToCanvas(cx, cy) {
+        const c = World.active && World.active.canvas, el = c && c.elt;
+        if (!el || !el.getBoundingClientRect) return { x: cx, y: cy };
+        const r = el.getBoundingClientRect();
+        const sx = r.width > 0 ? c.width / r.width : 1, sy = r.height > 0 ? c.height / r.height : 1;
+        return { x: (cx - r.left) * sx, y: (cy - r.top) * sy };
+    }
+    /** Canvas pixels -> client (page) coordinates, for DOM elements placed over the canvas. */
+    static canvasToClient(x, y) {
+        const c = World.active && World.active.canvas, el = c && c.elt;
+        if (!el || !el.getBoundingClientRect) return { x, y };
+        const r = el.getBoundingClientRect();
+        const sx = c.width > 0 ? r.width / c.width : 1, sy = c.height > 0 ? r.height / c.height : 1;
+        return { x: r.left + x * sx, y: r.top + y * sy };
+    }
+    /** CSS px per canvas px (1 unless the zoom lock is making up for a page zoom). */
+    static get canvasCssScale() {
+        const c = World.active && World.active.canvas, el = c && c.elt;
+        const cw = el && el.getBoundingClientRect ? el.getBoundingClientRect().width : 0;   // (its CSS size can be fractional)
+        return c && c.width > 0 && cw > 0 ? cw / c.width : 1;
     }
 
     // ==================== PER-INSTANCE METHODS ====================
@@ -1056,8 +1240,21 @@ class World {
         this._rafHandle = null;
         if (this._bgTimer) this._bgTimer.stop();
         this._bgTimer = null;
-        if (this.resizeToWindow) window.removeEventListener('resize', this.resizeToWindow);
+        if (this.resizeToWindow) {
+            window.removeEventListener('resize', this.resizeToWindow);
+            if (window.visualViewport) window.visualViewport.removeEventListener('resize', this.resizeToWindow);
+        }
         this._resizeWatched = false;
+        if (this._unscroll) window.removeEventListener('scroll', this._unscroll);
+        this._unscroll = null;
+        if (this._dprWatch) this._dprWatch();
+        this._dprWatch = null;
+        if (this._zoomKeys) {
+            window.removeEventListener('keydown', this._zoomKeys, { capture: true });
+            window.removeEventListener('wheel', this._zoomWheel, { capture: true });
+            for (const g of ['gesturestart', 'gesturechange']) window.removeEventListener(g, this._zoomGesture, { capture: true });
+            this._zoomKeys = this._zoomWheel = this._zoomGesture = null;
+        }
 
         if (World._instances) {
             const idx = World._instances.indexOf(this);

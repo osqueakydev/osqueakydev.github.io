@@ -73,10 +73,17 @@ class Mouse {
     }
 
     handleMouseMove(e) {
-        this.rawX = e.clientX;
-        this.rawY = e.clientY;
-        this.x = this.rawX + world.camera.x;
-        this.y = this.rawY + world.camera.y;
+        // rawX / rawY: canvas pixels (p5's width / height), so they line up whatever the canvas's place or CSS size
+        // (World.lockZoom, world.setUiScale); clientX / clientY: where it is on the page, so a resize can work them out again
+        this.clientX = e.clientX;
+        this.clientY = e.clientY;
+        const c = typeof World !== "undefined" && World.clientToCanvas ? World.clientToCanvas(e.clientX, e.clientY) : { x: e.clientX, y: e.clientY };
+        this.rawX = c.x;
+        this.rawY = c.y;
+        const cam = world.camera;   // the world point under the pointer (zoom included)
+        const w = cam && typeof cam.toWorld === "function" ? cam.toWorld(this.rawX, this.rawY) : { x: this.rawX + cam.x, y: this.rawY + cam.y };
+        this.x = w.x;
+        this.y = w.y;
 
         if (this.pressed) {
             this.dragStart.active = true;

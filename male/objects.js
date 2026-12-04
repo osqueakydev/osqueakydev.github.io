@@ -2480,6 +2480,20 @@ class gameObject extends geometryObject {
         return { x: pos.x + cam.x, y: pos.y + cam.y };
     }
 
+    /**
+     * Is this object inside the camera's render range (camera.inRenderRange: the view plus
+     * camera.renderMargin)? Scene.render doesn't draw one that isn't; its update() and scripts
+     * still run. It reaches `renderRadius` world units from its position (default: the diagonal
+     * of its size, so it's still drawn while any part of it can show). `alwaysRender = true`
+     * (or ignoreCamera) draws it wherever it is.
+     */
+    inRenderRange(cam = (typeof World !== 'undefined' ? World.camera : null)) {
+        if (this.alwaysRender || this.ignoreCamera || !cam || typeof cam.inRenderRange !== 'function') return true;
+        const p = this.transform.position, s = this.transform.scale;
+        const r = this.renderRadius ?? Math.hypot(s.x || 0, s.y || 0);
+        return cam.inRenderRange(p.x, p.y, r);
+    }
+
     addHitbox(shape, ...params) {
         let hb;
         if (shape === "triangle") {
@@ -4704,6 +4718,7 @@ class UI extends geometryObject {
 
     /** Client (page) coordinates -> canvas pixels. */
     static toCanvas(x, y) {
+        if (typeof World !== "undefined" && World.clientToCanvas) return World.clientToCanvas(x, y);
         let ox = 0, oy = 0;
         try {
             const el = (typeof World !== "undefined" && World.canvas) ? World.canvas.elt : null;
@@ -4715,6 +4730,27 @@ class UI extends geometryObject {
     /** The camera's world position (the point drawn at the canvas's top-left corner). */
     static _cameraPosition() {
         return (typeof gameObject !== "undefined" && gameObject.cameraPosition) ? gameObject.cameraPosition() : { x: 0, y: 0 };
+    }
+    /** A canvas pixel -> the camera's frame (the world point drawn there, zoom included). */
+    static _toCameraFrame(p) {
+        const cam = (typeof World !== "undefined") ? World.camera : null;
+        if (cam && typeof cam.toWorld === "function") return cam.toWorld(p.x, p.y);
+        const c = UI._cameraPosition();
+        return { x: p.x + c.x, y: p.y + c.y };
+    }
+    /** A point in the camera's frame -> the canvas pixel it's drawn at. */
+    static _fromCameraFrame(p) {
+        const cam = (typeof World !== "undefined") ? World.camera : null;
+        if (cam && typeof cam.toScreen === "function") return cam.toScreen(p.x, p.y);
+        const c = UI._cameraPosition();
+        return { x: p.x - c.x, y: p.y - c.y };
+    }
+    /** After resetMatrix(): moves the drawing into the camera's frame (its zoom and position). */
+    static _applyCamera() {
+        const cam = (typeof World !== "undefined") ? World.camera : null;
+        if (cam && typeof cam.applyTransform === "function") return cam.applyTransform();
+        const c = UI._cameraPosition();
+        translate(-c.x, -c.y);
     }
 
     /**
@@ -4736,18 +4772,18 @@ class UI extends geometryObject {
      *       obj.ignoreCamera === false              -> x / y, the position relative to the camera
      *   - another object: its position
      *   - a plain {x, y}: used as is (you already picked the space)
-     * The Mouse's raw values are client (page) pixels and x / y are client pixels plus the camera
-     * position, so both are shifted by the canvas's page offset to give canvas pixels.
+     * The Mouse keeps rawX / rawY in canvas pixels (World.clientToCanvas) and x / y as the world
+     * point under the pointer, so both are used as they are.
      */
     static pointerOf(src, obj = null) {
         if (!src) return null;
         if (src.transform && src.transform.position) return { x: src.transform.position.x, y: src.transform.position.y };
         if (isFinite(src.rawX) && isFinite(src.rawY)) {
             const screenSpace = !obj || obj.ignoreCamera !== false;
-            if (screenSpace) return UI.toCanvas(src.rawX, src.rawY);
-            if (isFinite(src.x) && isFinite(src.y)) return UI.toCanvas(src.x, src.y);
-            const raw = UI.toCanvas(src.rawX, src.rawY), cam = UI._cameraPosition();   // an event without x / y
-            return { x: raw.x + cam.x, y: raw.y + cam.y };
+            // (rawX / rawY are canvas pixels already: the Mouse and the relay below convert them)
+            if (screenSpace) return { x: src.rawX, y: src.rawY };
+            if (isFinite(src.x) && isFinite(src.y)) return { x: src.x, y: src.y };
+            return UI._toCameraFrame({ x: src.rawX, y: src.rawY });   // an event without x / y
         }
         if (isFinite(src.x) && isFinite(src.y)) return { x: src.x, y: src.y };
         return null;
@@ -4810,7 +4846,7 @@ class UI extends geometryObject {
     /**
      * Listens to the left button's presses and releases. The Mouse class has no event
      * subscription, so UI listens on the window itself and passes _onMouse an event with
-     * the same fields the Mouse keeps (rawX / rawY = client pixels, x / y = plus the camera).
+     * the same fields the Mouse keeps (rawX / rawY = canvas pixels, x / y = the world point there).
      */
     static _bindInput() {
         if (UI._bound) return true;
@@ -4819,9 +4855,8 @@ class UI extends geometryObject {
             m.subscribe((ev) => UI._onMouse(ev));
         } else if (typeof window !== "undefined" && window.addEventListener) {
             const relay = (type) => (e) => {
-                const cam = (typeof world !== "undefined" && world && world.camera) ? world.camera : { x: 0, y: 0 };
-                UI._onMouse({ type, button: e.button, rawX: e.clientX, rawY: e.clientY,
-                              x: e.clientX + (cam.x || 0), y: e.clientY + (cam.y || 0) });
+                const p = UI.toCanvas(e.clientX, e.clientY), w = UI._toCameraFrame(p);
+                UI._onMouse({ type, button: e.button, rawX: p.x, rawY: p.y, x: w.x, y: w.y });
             };
             window.addEventListener("mousedown", relay("down"));
             window.addEventListener("mouseup", relay("up"));
@@ -5111,10 +5146,7 @@ class UI extends geometryObject {
         if (obj.deleted || !obj.active || !obj.rendering.visible) return;
         push();
         resetMatrix();
-        if (obj.ignoreCamera === false) {
-            const cam = UI._cameraPosition();
-            translate(-cam.x, -cam.y);
-        }
+        if (obj.ignoreCamera === false) UI._applyCamera();
         rectMode(CENTER);
         try {
             obj._syncRendering();
@@ -5476,7 +5508,7 @@ class uiTextBox extends UI {
 
     _screenTopLeft() {
         let x = this.x - this.width / 2, y = this.y - this.height / 2;
-        if (this.ignoreCamera === false) { const c = UI._cameraPosition(); x -= c.x; y -= c.y; }
+        if (this.ignoreCamera === false) return UI._fromCameraFrame({ x, y });
         return { x, y };
     }
 
@@ -5530,8 +5562,7 @@ class uiTextBox extends UI {
         uiTextBox._bound = true;
         const pointFor = (box, e) => {
             const p = UI.toCanvas(e.clientX, e.clientY);
-            if (box.ignoreCamera === false) { const c = UI._cameraPosition(); p.x += c.x; p.y += c.y; }
-            return p;
+            return box.ignoreCamera === false ? UI._toCameraFrame(p) : p;
         };
         window.addEventListener("mousedown", (e) => {
             if (e.button !== 0) return;
@@ -5847,8 +5878,7 @@ class dropDown extends UI {
         dropDown._bound = true;
         const pointFor = (dd, e) => {
             const p = UI.toCanvas(e.clientX, e.clientY);
-            if (dd.ignoreCamera === false) { const c = UI._cameraPosition(); p.x += c.x; p.y += c.y; }
-            return p;
+            return dd.ignoreCamera === false ? UI._toCameraFrame(p) : p;
         };
         window.addEventListener("mousedown", (e) => {
             if (e.button !== 0 || UI._consoleOwns(UI.toCanvas(e.clientX, e.clientY))) return;
@@ -5894,7 +5924,7 @@ class dropDown extends UI {
         push();
         if (!this.inPlace) {
             resetMatrix();
-            if (this.ignoreCamera === false) { const c = UI._cameraPosition(); translate(-c.x, -c.y); }
+            if (this.ignoreCamera === false) UI._applyCamera();
         }
         rectMode(CORNER);
         try { fn(); } finally { pop(); }

@@ -159,6 +159,7 @@ class Scene extends shell{
     });
     const preCameraObjects = Scene.renderOrder(active.objects).filter(e => e.rendering?.draw?.ignoreCamera);
     const postCameraObjects = Scene.renderOrder(active.objects).filter(e => !e.rendering?.draw?.ignoreCamera)
+    const cam = World.camera, zoomed = !!cam && cam.scale !== 1 && cam.scale > 0;
     //1) game objects, bottom to top (by layer, then list order)
     preCameraObjects.forEach(o => {
       // o.scripts.forEach(exe => {
@@ -166,15 +167,25 @@ class Scene extends shell{
       // });
       if(typeof o.render == "function"){
         if(world.debugMode)o.debug = true;
-        o.render(active);
+        if(zoomed){
+          // these add the camera's position to their own (effectivePosition) to stay put on
+          // the screen, so they're drawn translated but not scaled: the zoom doesn't size them
+          push(); resetMatrix(); translate(-cam.superPosition.x, -cam.superPosition.y);
+          try { o.render(active); } finally { pop(); }
+        } else o.render(active);
       }
     });
-    
+
+    // RENDER RANGE: a game object outside the camera's render range (the view plus
+    // camera.renderMargin, see gameObject.inRenderRange) isn't drawn this frame. Its
+    // update() and scripts still run every tick. scene.cull = false draws everything.
+    const cull = active.cull !== false && !!cam && typeof cam.inRenderRange === "function";
     postCameraObjects.forEach(o => {
       // o.scripts.forEach(exe => {
       //   if(typeof exe == 'function')exe(o);
       // });
       if(typeof o.render == "function"){
+        if(cull && typeof o.inRenderRange === "function" && !o.inRenderRange(cam)) return;
         if(world.debugMode)o.debug = true;
         o.render(active);
       }

@@ -36,6 +36,15 @@ Script load order matters: `libs/p5.js` → `libs/MAL_Graphics_Engine.js` → `m
 
 ## Engine updates
 
+### 1.7.2: camera zoom, render range, page zoom and UI scale
+- **Camera zoom** (`male/Camera.js`): `camera.zoom` zooms the world like a page zoom (1 = 100%). `setZoom(v)` eases there at `zoomSpeed`, `zoomIn()` / `zoomOut()` step through the browser's 25%..500% levels, `zoomBy(factor)` and `resetZoom()`, all clamped to `minZoom` / `maxZoom`. Convert points with `camera.toWorld(sx, sy)` / `toScreen(wx, wy)`, and enter the world frame after `resetMatrix()` with `camera.applyTransform()`.
+- **Fixed field of view**: `camera.fixView(w, h, { fit, min, max, units })` sets how much of the world shows at zoom 1, whatever the window's size. Measured in the screen's own pixels by default, so the browser's page zoom can't change it.
+- **Render range**: `camera.renderMargin`, `camera.renderBounds()` / `inRenderRange(x, y, r)`. `Scene.render` skips game objects outside it (`gameObject.inRenderRange`, `renderRadius`, `alwaysRender`, `scene.cull = false`); their updates still run.
+- **Page zoom and window fit** (`male/Global.js`): `world.lockZoom(true)` stops the browser's page zoom from changing the page, `world.fitPage(true)` (on by default) makes the page just the canvas with no scroll bars, and the canvas always has one backing pixel per screen pixel (`World.pageSize()`, `World.pageZoom`).
+- **UI scale**: `world.setUiScale(s)` makes everything drawn in screen space (HUD, menus, text) bigger or smaller without changing the world.
+- **Mouse**: `mouse.rawX` / `rawY` are canvas pixels and `mouse.x` / `y` the world point under the pointer, zoom included. Convert client coordinates with `World.clientToCanvas(cx, cy)` and place DOM elements with `World.canvasToClient` / `World.canvasCssScale`. The UI classes and the dev console use them.
+- `libs/MAL_Graphics_Engine.js` is now v1.7.2.
+
 ### 1.7.1: the Zeawend script (new)
 - **`Zeawend`** (`male/zeawend.js`): the custom MAL alphabet as a font and a language. Text is written in its Latin spelling (`zeawend`) and drawn as Zeawend glyphs. Like the other standalone files, it has no engine dependency and also runs in Node.
 - **As a font**: once the file is loaded, `textFont('zeawend')` (or a UI's `format.text.font = 'zeawend'`) draws any p5 `text()` call in glyphs. Without p5, use `Zeawend.draw(ctx, text, x, y, opts)` or `Zeawend.render(ctx, { text, font: 'zeawend', size }, x, y)`. `Zeawend.inline(text)` marks part of any string so only that part is drawn in glyphs, whatever the font.

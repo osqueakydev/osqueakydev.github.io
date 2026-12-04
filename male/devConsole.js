@@ -291,15 +291,7 @@ class DevConsole {
 
     static _pointer() {
         if (typeof mouse === "undefined" || !mouse) return null;
-        let ox = 0, oy = 0;
-        try {
-            const el = World.canvas && World.canvas.elt;
-            if (el && el.getBoundingClientRect) {
-                const r = el.getBoundingClientRect();
-                ox = r.left; oy = r.top;
-            }
-        } catch (e) { /* ignore */ }
-        return { x: mouse.x - ox, y: mouse.y - oy };
+        return { x: mouse.rawX, y: mouse.rawY };   // canvas pixels (the console is drawn in screen space)
     }
 
     static pointerOverUI(p) {
@@ -789,6 +781,7 @@ class DevConsole {
         DevConsole._mouseBound = true;
 
         const local = (e) => {
+            if (World.clientToCanvas) return World.clientToCanvas(e.clientX, e.clientY);
             let ox = 0, oy = 0;
             try {
                 const el = World.canvas && World.canvas.elt;
