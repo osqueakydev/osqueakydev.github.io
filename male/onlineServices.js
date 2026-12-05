@@ -100,6 +100,7 @@
  *    'no_permission'       RLS or a permission said no
  *    'invalid_input'       bad username / slot / stat...    'not_found'       no such account / game / file
  *    'username_taken'      sign-up / rename                 'email_taken'     sign-up
+ *    'displayname_taken'   sign-up / rename (display names are unique)
  *    'wrong_login'         bad email or password            'email_not_confirmed'
  *    'weak_password'       the server's password rules      'rate_limited'    too many requests
  *    'too_big'             save bigger than maxSaveBytes    'needs_http'      provider login on file://
@@ -221,6 +222,7 @@ const MALOnline = (function () {
         permission: s => typeof s === 'string' && RULES.permission.test(s),
         avatar:     s => typeof s === 'string' && RULES.avatar.test(s),
         role:       s => ROLES.includes(s),
+        displayName: s => typeof s === 'string' && s.trim().length >= 1 && s.trim().length <= LIMITS.displayName,
     };
 
     function need(check, value, what) {
@@ -705,9 +707,17 @@ const MALOnline = (function () {
             need('username', username, 'Username');
             if (displayName && String(displayName).length > LIMITS.displayName) fail('invalid_input', 'Display name is too long');
             if (!(await c.auth.usernameAvailable(username))) fail('username_taken', 'The username "' + username + '" is taken');
+            // Display names are unique too (onlineServices_unique_names.sql). Check the name that will be
+            // stored - the given one, or the username when none is given. Skip if the database has no
+            // display_name_available() yet, so sign-up still works without that file.
+            const displayNameToUse = (displayName && String(displayName).trim()) || username;
+            let displayNameFree = true;
+            try { displayNameFree = await c.auth.displayNameAvailable(displayNameToUse); }
+            catch (e) { if (e.code !== 'not_set_up') throw e; }
+            if (!displayNameFree) fail('displayname_taken', 'The display name "' + displayNameToUse + '" is taken');
             const data = await query('Sign up', () => c.supabase.auth.signUp({
                 email, password,
-                options: { data: { username, display_name: displayName || username }, emailRedirectTo: redirectTo || pageUrl() },
+                options: { data: { username, display_name: displayNameToUse }, emailRedirectTo: redirectTo || pageUrl() },
             }));
             if (data.session) await c._setSession(data.session);
             return { user: data.user, needsConfirmation: !data.session };
@@ -716,6 +726,11 @@ const MALOnline = (function () {
         usernameAvailable(name) {
             if (!validate.username(name)) return Promise.resolve(false);
             return query('Check username', () => c.supabase.rpc('username_available', { p_name: name }));
+        },
+
+        displayNameAvailable(name) {
+            if (!validate.displayName(name)) return Promise.resolve(false);
+            return query('Check display name', () => c.supabase.rpc('display_name_available', { p_name: name }));
         },
 
         /** Email + password. Returns the profile. */
@@ -813,6 +828,8 @@ const MALOnline = (function () {
 
         usernameAvailable(name) { return c.auth.usernameAvailable(name); },
 
+        displayNameAvailable(name) { return c.auth.displayNameAvailable(name); },
+
         /** Changes { username, displayName, avatar (a preset name, male/avatars.js), bio } of your profile, or of `user` (moderators). */
         async update(fields = {}, { user } = {}) {
             const uid = await c.needUser();
@@ -828,11 +845,22 @@ const MALOnline = (function () {
                 row[PROFILE_FIELDS[k]] = v;
             }
             if (!Object.keys(row).length) return target === uid ? c.me : c.profiles.get(target);
+            // Display names are unique. For your own profile, check before saving (clear error) when the
+            // name actually changes; the unique index backs up races and moderator edits.
+            if ('display_name' in row && row.display_name !== null && target === uid) {
+                const current = c.me ? String(c.me.displayName || '').trim().toLowerCase() : '';
+                if (current !== String(row.display_name).trim().toLowerCase()) {
+                    let free = true;
+                    try { free = await c.auth.displayNameAvailable(row.display_name); }
+                    catch (e) { if (e.code !== 'not_set_up') throw e; }
+                    if (!free) fail('displayname_taken', 'The display name "' + row.display_name + '" is taken');
+                }
+            }
             let saved;
             try {
                 saved = await query('Update profile', () => c.supabase.from('profiles').update(row).eq('id', target).select().single());
             } catch (e) {
-                if (e.code === 'conflict') e.code = 'username_taken';
+                if (e.code === 'conflict') e.code = ('display_name' in row && !('username' in row)) ? 'displayname_taken' : 'username_taken';
                 if (e.code === 'not_found') e.code = 'no_permission';     // RLS hid the row
                 throw e;
             }
