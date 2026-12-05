@@ -741,6 +741,15 @@ const MALOnline = (function () {
             return c.me;
         },
 
+        /** Resends the sign-up confirmation email to an address that signed up but hasn't confirmed yet.
+         *  (The server stays quiet about whether the address exists or is already confirmed.) */
+        resendConfirmation(email, { redirectTo } = {}) {
+            if (!email) fail('invalid_input', 'An email is needed');
+            return query('Resend confirmation', () => c.supabase.auth.resend({
+                type: 'signup', email, options: { emailRedirectTo: redirectTo || pageUrl() },
+            }));
+        },
+
         /** Emails a one-time sign-in link (existing accounts only). */
         sendLoginLink(email, { redirectTo } = {}) {
             if (!email) fail('invalid_input', 'An email is needed');

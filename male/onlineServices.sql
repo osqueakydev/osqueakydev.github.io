@@ -781,3 +781,118 @@ insert into public.games (id, name) values
     ('world_of_theaya', 'World of Theaya'),
     ('shooter_demo',    'Shooter Demo')
 on conflict (id) do nothing;
+
+
+-- ---------------------------------------------------------------------
+-- Auth email rate limiting  (Send Email Hook)
+-- ---------------------------------------------------------------------
+--  Goal: at most 3 sign-up confirmation emails per account per UTC day
+--  (the automatic one + 2 resends). UNBYPASSABLE: Supabase Auth itself
+--  calls public.send_email() before sending any auth email, so an edited
+--  client that calls auth.resend() directly still goes through it.
+--
+--  !!!  DO NOT register this hook until the SEND block is finished and
+--       tested with a throwaway account.  !!!
+--  Registering it (Dashboard > Authentication > Hooks > Send Email >
+--  "Postgres function" > public.send_email) makes Supabase STOP sending
+--  auth emails itself and hand EVERY one to this function:
+--    * it REPLACES the custom SMTP you configured;
+--    * if this function errors, NO auth emails are sent (new sign-ups
+--      included), not just resends.
+--  The table, policy, grants and rate-limit logic below are safe to run
+--  now; nothing changes until you register the hook.
+--
+--  Before registering, also:
+--    1. Extensions: enable `http` (Dashboard > Database > Extensions).
+--    2. Vault: add a secret 'resend_api_key' (Project Settings > Vault)
+--       and make sure supabase_auth_admin can read it.
+--    3. Resend: verify a sending domain (needed to email arbitrary
+--       testers) and set v_from below to a sender on it.
+--  Sending email from Postgres is fiddly (the `http`-extension schema,
+--  Vault access and the email_data field names all need checking against
+--  your project). If you'd rather, make the hook an Edge Function and keep
+--  only the table + counter here.
+-- ---------------------------------------------------------------------
+
+create table if not exists public.auth_email_sends (
+    user_id uuid    not null,
+    day     date    not null default (now() at time zone 'utc')::date,
+    count   integer not null default 0,
+    primary key (user_id, day)
+);
+alter table public.auth_email_sends enable row level security;
+-- Only Supabase Auth (the hook) touches it; anon / authenticated get nothing.
+drop policy if exists "auth_email_sends: auth admin" on public.auth_email_sends;
+create policy "auth_email_sends: auth admin" on public.auth_email_sends
+    for all to supabase_auth_admin using (true) with check (true);
+
+-- GoTrue calls this before sending each auth email. event shape:
+--   { "user": { "id", "email", ... },
+--     "email_data": { "token_hash", "email_action_type", "redirect_to", "site_url", ... } }
+-- For 'signup' (sign-up confirmation and its resends) it counts the day's sends and
+-- refuses past the cap; every other auth email passes straight through.
+create or replace function public.send_email(event jsonb)
+returns jsonb
+language plpgsql
+as $$
+declare
+    v_user   uuid := (event -> 'user' ->> 'id')::uuid;
+    v_email  text := event -> 'user' ->> 'email';
+    v_action text := event -> 'email_data' ->> 'email_action_type';
+    v_hash   text := event -> 'email_data' ->> 'token_hash';
+    v_to     text := coalesce(event -> 'email_data' ->> 'redirect_to', 'https://osqueakydev.github.io');
+    v_max    int  := 3;      -- confirmation emails per account per day: 1 sign-up + 2 resends. Change to taste.
+    v_count  int;
+    v_key    text;
+    v_from   text := 'MAL Engine <accounts@YOUR-VERIFIED-DOMAIN>';   -- a verified Resend sender
+    v_link   text;
+begin
+    if v_action = 'signup' then
+        insert into public.auth_email_sends (user_id, count) values (v_user, 1)
+        on conflict (user_id, day) do update set count = public.auth_email_sends.count + 1
+        returning count into v_count;
+        if v_count > v_max then
+            -- Over today's limit: GoTrue surfaces this as a failed send.
+            return jsonb_build_object('error', jsonb_build_object(
+                'http_code', 429,
+                'message', 'You have already been sent today''s confirmation emails. Please try again tomorrow.'));
+        end if;
+    end if;
+
+    -- ============ SEND THE EMAIL  (complete + TEST before registering the hook) ============
+    -- The confirmation link GoTrue would have embedded (verify endpoint on your project):
+    v_link := 'https://qhhnfqmnptjymvxacqio.supabase.co/auth/v1/verify'
+              || '?token='       || v_hash
+              || '&type='        || v_action
+              || '&redirect_to=' || v_to;
+
+    -- Resend API key from Vault:
+    select decrypted_secret into v_key from vault.decrypted_secrets where name = 'resend_api_key';
+    if v_key is null then
+        raise exception 'send_email hook: no resend_api_key in Vault - finish setup before registering the hook';
+    end if;
+
+    -- POST to Resend via the `http` extension (schema-qualify to where you enabled it; usually extensions.*):
+    perform extensions.http((
+        'POST',
+        'https://api.resend.com/emails',
+        array[extensions.http_header('Authorization', 'Bearer ' || v_key)],
+        'application/json',
+        jsonb_build_object(
+            'from',    v_from,
+            'to',      array[v_email],
+            'subject', 'Confirm your MAL Engine account',
+            'html',    '<p>Confirm your email address to finish creating your account.</p>'
+                       || '<p><a href="' || v_link || '">Confirm email address</a></p>'
+        )::text
+    )::extensions.http_request);
+    -- =======================================================================================
+
+    return '{}'::jsonb;   -- success: the email was sent
+end $$;
+
+-- Only Supabase Auth may run the hook; keep it off the public Data APIs.
+grant usage    on schema   public              to supabase_auth_admin;
+grant execute  on function public.send_email(jsonb) to supabase_auth_admin;
+revoke execute on function public.send_email(jsonb) from anon, authenticated, public;
+grant all      on public.auth_email_sends      to supabase_auth_admin;

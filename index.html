@@ -338,6 +338,7 @@
       </form>
 
       <p class="message" id="message" role="status" aria-live="polite"></p>
+      <button class="link" type="button" id="resend" hidden>Resend verification email</button>
 
       <div class="guest" id="guest">
         <button class="btn quiet" type="button" id="guest-button">Play as guest</button>
@@ -382,6 +383,7 @@
       let online = null;
       let view = 'signin';
       let recovering = false;   // opened from a password reset email: ask for the new password first
+      let pendingEmail = null;  // an address that signed up / tried to sign in but hasn't confirmed its email yet
 
       // ---- what the page shows ----
 
@@ -401,8 +403,15 @@
         $('tab-signin').setAttribute('aria-selected', String(name === 'signin'));
         $('tab-signup').setAttribute('aria-selected', String(name === 'signup'));
         el.guest.hidden = name === 'newpassword';
+        $('resend').hidden = true; pendingEmail = null;   // the "resend confirmation" offer is per-attempt
         const first = forms[name].querySelector('input');
         if (first) first.focus();
+      }
+
+      /** Shows the "Resend verification email" button for `email` (an address awaiting confirmation). */
+      function offerResend(email) {
+        pendingEmail = (email || '').trim() || null;
+        $('resend').hidden = !pendingEmail;
       }
 
       function displayName() {
@@ -479,7 +488,10 @@
         const button = form.querySelector('button[type="submit"]');
         button.disabled = true;
         try { await fn(); }
-        catch (e) { show(explain(e), 'bad'); }
+        catch (e) {
+          show(explain(e), 'bad');
+          if (e && e.code === 'email_not_confirmed' && form.elements.email) offerResend(form.elements.email.value);
+        }
         finally { button.disabled = false; }
       }
 
@@ -517,6 +529,7 @@
             showView('signin');
             forms.signin.elements.email.value = email;
             say('Almost done: we sent a link to ' + email + '. Open it to confirm your account, then sign in here.', 'good');
+            offerResend(email);
           } else {
             say('');
             setGuest(false);
@@ -564,6 +577,18 @@
       document.querySelectorAll('[data-go]').forEach(b => b.addEventListener('click', () => { say(''); showView(b.dataset.go); }));
 
       $('guest-button').addEventListener('click', () => { setGuest(true); say(''); render(); });
+
+      // "Resend verification email": re-send the sign-up confirmation to an address awaiting confirmation.
+      $('resend').addEventListener('click', () => {
+        if (!pendingEmail || !online) return;
+        const btn = $('resend');
+        btn.disabled = true;
+        say('Sending a new link...');
+        online.auth.resendConfirmation(pendingEmail)
+          .then(() => say('Sent. Check your inbox (and spam) for the confirmation link for ' + pendingEmail + '.', 'good'))
+          .catch(e => say(explain(e), 'bad'))
+          .finally(() => { btn.disabled = false; });
+      });
 
       el.accountButton.addEventListener('click', async () => {
         if (online.signedIn) {
