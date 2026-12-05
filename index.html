@@ -2,12 +2,14 @@
 <html lang="en">
   <head>
     <!--
-      Home page / game picker. Plain HTML + CSS with relative links, so it works on
-      GitHub Pages and straight from disk (file://). Each game lives on its own page;
-      their pause menus link back here.
+      Home page / game picker, with sign-in. Plain HTML + CSS + JS with relative
+      links, so it works on GitHub Pages and straight from disk (file://).
+      Each game lives on its own page; their pause menus link back here.
 
-      Accounts and the online database are disabled: this page loads no Supabase
-      scripts and makes no network calls.
+      Accounts (optional): MALOnline (male/onlineServices.js) on the Supabase
+      project in onlineConfig.js. Players sign in or sign up here, or play as a
+      guest; every game on this site shares the sign-in. While onlineConfig.js
+      is empty, accounts are off and the game list shows right away.
     -->
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -22,6 +24,9 @@
         --text: #eceef7;
         --muted: #9aa0bb;
         --accent: #ffd75e;
+        --good: #8fe39a;
+        --bad: #ff8a7a;
+        --field: #141622;
       }
       * { box-sizing: border-box; }
       html, body { margin: 0; padding: 0; }
@@ -36,9 +41,61 @@
         justify-content: center;
         padding: 48px 20px;
       }
+      [hidden] { display: none !important; }
       header { text-align: center; margin-bottom: 40px; }
       h1 { margin: 0 0 8px; font-size: 2.4rem; letter-spacing: 0.04em; }
       header p { margin: 0; color: var(--muted); }
+
+      /* ----- account bar (top right) ----- */
+      .account {
+        position: fixed; top: 14px; right: 18px;
+        display: flex; align-items: center; gap: 10px;
+        color: var(--muted); font-size: 0.9rem;
+      }
+      .account strong { color: var(--text); font-weight: 600; }
+
+      /* ----- sign in / sign up card ----- */
+      .auth {
+        width: 100%; max-width: 380px;
+        background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+        padding: 26px 26px 22px;
+      }
+      .tabs { display: flex; gap: 6px; margin-bottom: 20px; }
+      .tab {
+        flex: 1; padding: 9px 0; border: 1px solid var(--border); border-radius: 6px;
+        background: transparent; color: var(--muted); font: inherit; font-weight: 600; cursor: pointer;
+      }
+      .tab[aria-selected="true"] { background: var(--panel-hover); color: var(--text); border-color: var(--accent); }
+      form { display: flex; flex-direction: column; gap: 12px; }
+      form h2 { margin: 0 0 4px; font-size: 1.15rem; }
+      form p.info { margin: 0; color: var(--muted); font-size: 0.88rem; line-height: 1.4; }
+      label { display: flex; flex-direction: column; gap: 5px; font-size: 0.85rem; color: var(--muted); }
+      label small { color: #747a95; }
+      input {
+        padding: 10px 12px; border-radius: 6px; border: 1px solid var(--border);
+        background: var(--field); color: var(--text); font: inherit; font-size: 0.95rem;
+      }
+      input:focus { outline: none; border-color: var(--accent); }
+      /* "Show password" box: makes the form's password fields readable */
+      label.show { flex-direction: row; align-items: center; gap: 8px; cursor: pointer; user-select: none; }
+      label.show input { width: 16px; height: 16px; margin: 0; padding: 0; accent-color: var(--accent); cursor: pointer; }
+      .btn {
+        padding: 10px 18px; border-radius: 6px; border: none; cursor: pointer;
+        background: var(--accent); color: #1a1a1a; font: inherit; font-weight: 600;
+      }
+      .btn:disabled { opacity: 0.55; cursor: default; }
+      .btn.quiet { background: transparent; color: var(--muted); border: 1px solid var(--border); font-weight: 500; }
+      .btn.quiet:hover { color: var(--text); border-color: var(--muted); }
+      .link {
+        background: none; border: none; padding: 0; cursor: pointer;
+        color: var(--muted); font: inherit; font-size: 0.85rem; text-decoration: underline; align-self: flex-start;
+      }
+      .link:hover { color: var(--text); }
+      .message { min-height: 1.2em; margin: 4px 0 0; font-size: 0.88rem; line-height: 1.4; }
+      .message.good { color: var(--good); }
+      .message.bad { color: var(--bad); }
+      .guest { display: flex; flex-direction: column; align-items: center; gap: 6px; margin-top: 18px; }
+      .guest p { margin: 0; color: var(--muted); font-size: 0.82rem; text-align: center; }
 
       /* ----- game list ----- */
       .games {
@@ -78,16 +135,217 @@
         color: #1a1a1a;
         font-weight: 600;
       }
+      .checking { color: var(--muted); }
+
+      /* ----- avatars (MALAvatars presets) ----- */
+      .avatar { width: 56px; height: 56px; border-radius: 50%; display: block; flex: none; }
+      .avatar.small { width: 28px; height: 28px; }
+      .avatar.mid { width: 38px; height: 38px; }
+
+      /* ----- "My profile" menu ----- */
+      dialog#me {
+        width: min(600px, 94vw); max-height: 88vh; overflow: auto; padding: 22px 24px 24px;
+        border: 1px solid var(--border); border-radius: 12px; background: var(--panel); color: var(--text);
+      }
+      dialog#me::backdrop { background: rgba(5, 6, 12, 0.72); }
+      .me-head { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }
+      .me-head h2 { margin: 0; font-size: 1.3rem; }
+      .me-head p { margin: 2px 0 0; color: var(--muted); font-size: 0.88rem; }
+      .me-head .grow { flex: 1; min-width: 0; }
+      .badge { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: var(--accent); color: #1a1a1a; font-size: 0.72rem; font-weight: 700; vertical-align: middle; }
+      .close { background: none; border: none; color: var(--muted); font-size: 1.6rem; line-height: 1; cursor: pointer; padding: 4px 8px; }
+      .close:hover { color: var(--text); }
+      dialog#me section { display: flex; flex-direction: column; gap: 18px; }
+      dialog#me section[hidden] { display: none; }
+      dialog#me h3 { margin: 6px 0 0; font-size: 0.95rem; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; }
+      fieldset { border: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+      legend { color: var(--muted); font-size: 0.85rem; margin-bottom: 8px; padding: 0; }
+      textarea, select {
+        padding: 10px 12px; border-radius: 6px; border: 1px solid var(--border);
+        background: var(--field); color: var(--text); font: inherit; font-size: 0.95rem;
+      }
+      textarea { resize: vertical; min-height: 84px; }
+      textarea:focus, select:focus { outline: none; border-color: var(--accent); }
+      .avatar-grid { display: grid; grid-template-columns: repeat(auto-fill, 60px); gap: 10px; }
+      .avatar-choice { padding: 2px; border: 2px solid transparent; border-radius: 50%; background: none; cursor: pointer; }
+      .avatar-choice:hover { border-color: var(--border); }
+      .avatar-choice[aria-pressed="true"] { border-color: var(--accent); }
+      label.choice { flex-direction: row; align-items: center; gap: 10px; color: var(--text); font-size: 0.95rem; cursor: pointer; }
+      label.choice input { margin: 0; accent-color: var(--accent); }
+      label.choice small { color: var(--muted); }
+      .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: none; background: #6b7089; }
+      .dot.online { background: #4cd964; }
+      .dot.away { background: #ffcc4d; }
+      .dot.busy { background: #ff6b5e; }
+      .dot.invisible, .dot.offline { background: #6b7089; }
+      .dot.hidden { background: transparent; border: 1px solid #6b7089; }
+      #me-addfriend { flex-direction: row; }
+      #friends-msg:empty { display: none; }
+      #me-addfriend input { flex: 1; min-width: 0; }
+      .friend { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+      .friend:last-child { border-bottom: none; }
+      .friend .who { flex: 1; min-width: 0; }
+      .friend .who strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .friend .who span { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 0.82rem; margin-top: 2px; }
+      .friend .actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+      .btn.small { padding: 6px 11px; font-size: 0.82rem; }
+      .btn.danger { background: #d8433b; color: #fff; }
+      .empty { color: #747a95; font-size: 0.88rem; margin: 0; }
+      .danger-zone { border-top: 1px solid var(--border); padding-top: 18px; display: flex; flex-direction: column; gap: 18px; }
       footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; text-align: center; }
     </style>
   </head>
   <body>
+    <div class="account" id="account" hidden>
+      <img class="avatar small" id="account-avatar" alt="" hidden>
+      <span id="account-text"></span>
+      <button class="btn quiet" id="profile-button" type="button" hidden>My profile</button>
+      <button class="btn quiet" id="account-button" type="button"></button>
+    </div>
+
+    <!-- "My profile": profile, status, friends and account settings of the signed-in player -->
+    <dialog id="me" aria-labelledby="me-name">
+      <div class="me-head">
+        <img class="avatar" id="me-avatar" alt="">
+        <div class="grow"><h2 id="me-name"></h2><p id="me-sub"></p></div>
+        <button class="close" id="me-close" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div class="tabs" role="tablist" id="me-tabs">
+        <button class="tab" type="button" role="tab" data-tab="profile">Profile</button>
+        <button class="tab" type="button" role="tab" data-tab="status">Status</button>
+        <button class="tab" type="button" role="tab" data-tab="friends">Friends</button>
+        <button class="tab" type="button" role="tab" data-tab="account">Account</button>
+      </div>
+
+      <section data-panel="profile">
+        <form id="me-profile" novalidate>
+          <fieldset><legend>Picture</legend><div class="avatar-grid" id="avatar-grid"></div></fieldset>
+          <label>Display name <small>what other players see</small>
+            <input type="text" name="displayName" maxlength="48" autocomplete="nickname"></label>
+          <label>Username <small>3-24 letters, numbers or _ (players find you by it)</small>
+            <input type="text" name="username" maxlength="24" autocomplete="username"></label>
+          <label>Bio <small id="bio-count"></small>
+            <textarea name="bio" maxlength="500" rows="4"></textarea></label>
+          <button class="btn" type="submit">Save profile</button>
+          <p class="message" data-msg role="status"></p>
+        </form>
+      </section>
+
+      <section data-panel="status" hidden>
+        <form id="me-status" novalidate>
+          <fieldset><legend>Your status</legend>
+            <label class="choice"><input type="radio" name="status" value="online"><span class="dot online"></span> Online</label>
+            <label class="choice"><input type="radio" name="status" value="away"><span class="dot away"></span> Away</label>
+            <label class="choice"><input type="radio" name="status" value="busy"><span class="dot busy"></span> Busy <small>(do not disturb)</small></label>
+            <label class="choice"><input type="radio" name="status" value="invisible"><span class="dot invisible"></span> Invisible <small>(you appear offline)</small></label>
+          </fieldset>
+          <label>Who can see your status
+            <select name="visibleTo">
+              <option value="everyone">Everyone</option>
+              <option value="friends">Friends only</option>
+              <option value="nobody">Nobody</option>
+            </select></label>
+          <p class="info">You show up as online while you're signed in and a page of this site is open, along with the game you're playing.</p>
+          <p class="info" id="me-installation"></p>
+          <button class="btn" type="submit">Save status</button>
+          <p class="message" data-msg role="status"></p>
+        </form>
+      </section>
+
+      <section data-panel="friends" hidden>
+        <form id="me-addfriend" novalidate>
+          <input type="text" name="username" maxlength="24" placeholder="A player's username" autocomplete="off" aria-label="Username">
+          <button class="btn" type="submit">Send request</button>
+        </form>
+        <p class="message" id="friends-msg" role="status"></p>
+        <div id="friends-lists"></div>
+      </section>
+
+      <section data-panel="account" hidden>
+        <form id="me-email" novalidate>
+          <p class="info">Email: <strong id="me-email-now"></strong></p>
+          <label>New email <input type="email" name="email" autocomplete="email"></label>
+          <button class="btn" type="submit">Change email</button>
+          <p class="message" data-msg role="status"></p>
+        </form>
+        <form id="me-password" novalidate>
+          <label>New password <input type="password" name="password" autocomplete="new-password"></label>
+          <label>Repeat it <input type="password" name="password2" autocomplete="new-password"></label>
+          <label class="show"><input type="checkbox" data-show-password> Show passwords</label>
+          <button class="btn" type="submit">Change password</button>
+          <p class="message" data-msg role="status"></p>
+        </form>
+        <div class="danger-zone">
+          <button class="btn quiet" type="button" id="me-signout-all">Sign out on every device</button>
+          <form id="me-delete" novalidate>
+            <p class="info">Deleting your account removes your profile, friends, cloud saves and stats for good.</p>
+            <label>Type your username to confirm <input type="text" name="confirm" autocomplete="off"></label>
+            <button class="btn danger" type="submit">Delete my account</button>
+            <p class="message" data-msg role="status"></p>
+          </form>
+        </div>
+      </section>
+    </dialog>
+
     <header>
       <h1>MAL Engine</h1>
-      <p>Choose a game to play</p>
+      <p id="subtitle">Choose a game to play</p>
     </header>
 
-    <main class="games">
+    <p class="checking" id="checking" hidden>Checking your account...</p>
+
+    <!-- Sign in / sign up (shown before the game list until the player signs in or picks "Play as guest") -->
+    <section class="auth" id="auth" hidden>
+      <div class="tabs" role="tablist" id="auth-tabs">
+        <button class="tab" type="button" role="tab" id="tab-signin" data-view="signin">Sign in</button>
+        <button class="tab" type="button" role="tab" id="tab-signup" data-view="signup">Create account</button>
+      </div>
+
+      <form id="form-signin" data-view="signin" novalidate>
+        <label>Email <input type="email" name="email" autocomplete="email" required></label>
+        <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+        <label class="show"><input type="checkbox" data-show-password> Show password</label>
+        <button class="btn" type="submit">Sign in</button>
+        <button class="link" type="button" data-go="forgot">Forgot your password?</button>
+      </form>
+
+      <form id="form-signup" data-view="signup" novalidate hidden>
+        <label>Username <small>3-24 letters, numbers or _ (shown to other players)</small>
+          <input type="text" name="username" autocomplete="username" maxlength="24" required></label>
+        <label>Display name <small>optional</small>
+          <input type="text" name="displayName" autocomplete="nickname" maxlength="48"></label>
+        <label>Email <input type="email" name="email" autocomplete="email" required></label>
+        <label>Password <input type="password" name="password" autocomplete="new-password" required></label>
+        <label>Repeat the password <input type="password" name="password2" autocomplete="new-password" required></label>
+        <label class="show"><input type="checkbox" data-show-password> Show passwords</label>
+        <button class="btn" type="submit">Create account</button>
+      </form>
+
+      <form id="form-forgot" data-view="forgot" novalidate hidden>
+        <h2>Reset your password</h2>
+        <p class="info">We'll email you a link. Open it to choose a new password.</p>
+        <label>Email <input type="email" name="email" autocomplete="email" required></label>
+        <button class="btn" type="submit">Send the link</button>
+        <button class="link" type="button" data-go="signin">Back to sign in</button>
+      </form>
+
+      <form id="form-newpassword" data-view="newpassword" novalidate hidden>
+        <h2>Choose a new password</h2>
+        <label>New password <input type="password" name="password" autocomplete="new-password" required></label>
+        <label>Repeat it <input type="password" name="password2" autocomplete="new-password" required></label>
+        <label class="show"><input type="checkbox" data-show-password> Show passwords</label>
+        <button class="btn" type="submit">Save the password</button>
+      </form>
+
+      <p class="message" id="message" role="status" aria-live="polite"></p>
+
+      <div class="guest" id="guest">
+        <button class="btn quiet" type="button" id="guest-button">Play as guest</button>
+        <p>Guests can play every game; saves stay in this browser.</p>
+      </div>
+    </section>
+
+    <main class="games" id="games" hidden>
       <a class="game" href="shooter_demo.html">
         <h2>Shooter Demo</h2>
         <p>Survive waves of enemies with guns and a melee swing.</p>
@@ -100,6 +358,558 @@
       </a>
     </main>
 
-    <footer>Saves stay in this browser or in a file you download.</footer>
+    <footer id="footer">Open a game's pause menu to come back here.</footer>
+
+    <!-- Accounts: supabase-js, the engine's Global.js (onlineError) and MALOnline, and the project settings -->
+    <script src="libs/supabase.js"></script>
+    <script src="male/Global.js"></script>
+    <script src="male/onlineServices.js"></script>
+    <script src="male/avatars.js"></script>
+    <script src="onlineConfig.js"></script>
+    <script>
+    (function () {
+      'use strict';
+      const GUEST_KEY = 'male.guest';     // sessionStorage: "Play as guest" was picked (asked again in a new session)
+      const $ = id => document.getElementById(id);
+      const el = {
+        account: $('account'), accountText: $('account-text'), accountButton: $('account-button'),
+        subtitle: $('subtitle'), checking: $('checking'), auth: $('auth'), games: $('games'),
+        message: $('message'), guest: $('guest'), footer: $('footer'),
+      };
+      const forms = {
+        signin: $('form-signin'), signup: $('form-signup'), forgot: $('form-forgot'), newpassword: $('form-newpassword'),
+      };
+      let online = null;
+      let view = 'signin';
+      let recovering = false;   // opened from a password reset email: ask for the new password first
+
+      // ---- what the page shows ----
+
+      function guestChosen() { try { return sessionStorage.getItem(GUEST_KEY) === '1'; } catch (e) { return false; } }
+      function setGuest(on) { try { on ? sessionStorage.setItem(GUEST_KEY, '1') : sessionStorage.removeItem(GUEST_KEY); } catch (e) {} }
+
+      function say(text, kind) {
+        el.message.textContent = text || '';
+        el.message.className = 'message' + (kind ? ' ' + kind : '');
+      }
+
+      function showView(name) {
+        view = name;
+        for (const key in forms) forms[key].hidden = key !== name;
+        const tabbed = name === 'signin' || name === 'signup';
+        $('auth-tabs').hidden = !tabbed;
+        $('tab-signin').setAttribute('aria-selected', String(name === 'signin'));
+        $('tab-signup').setAttribute('aria-selected', String(name === 'signup'));
+        el.guest.hidden = name === 'newpassword';
+        const first = forms[name].querySelector('input');
+        if (first) first.focus();
+      }
+
+      function displayName() {
+        const me = online && online.me, user = online && online.user;
+        return (me && (me.displayName || me.username)) || (user && user.email) || 'your account';
+      }
+
+      /** Shows the sign-in card or the game list, and the account bar, from the current state. */
+      function render() {
+        el.checking.hidden = true;
+        if (!online) {   // accounts are off (or couldn't start): straight to the games
+          el.auth.hidden = true; el.games.hidden = false; el.account.hidden = true;
+          el.subtitle.textContent = 'Choose a game to play';
+          return;
+        }
+        const signedIn = online.signedIn && !recovering;
+        const picking = signedIn || (guestChosen() && !recovering);
+        el.auth.hidden = picking;
+        el.games.hidden = !picking;
+        el.subtitle.textContent = picking ? 'Choose a game to play' : 'Sign in to keep your saves and stats on your account';
+        el.account.hidden = !picking;
+        const avatarImg = $('account-avatar');
+        $('profile-button').hidden = !signedIn;
+        avatarImg.hidden = !signedIn || typeof MALAvatars === 'undefined';
+        if (signedIn) {
+          el.accountText.textContent = 'Signed in as ';
+          const name = document.createElement('strong');
+          name.textContent = displayName();
+          el.accountText.appendChild(name);
+          el.accountButton.textContent = 'Sign out';
+          if (!avatarImg.hidden) avatarImg.src = MALAvatars.toDataURL(online.me && online.me.avatar, 56);
+        } else {
+          el.accountText.textContent = 'Playing as a guest';
+          el.accountButton.textContent = 'Sign in';
+          if (Me.dialog.open) Me.dialog.close();
+        }
+        if (!picking && view === 'newpassword' && !recovering) showView('signin');
+      }
+
+      // ---- errors -> words ----
+
+      function explain(err) {
+        const code = err && err.code;
+        const words = {
+          wrong_login: 'That email and password don\'t match an account.',
+          email_not_confirmed: 'Confirm your email first: open the link we sent you.',
+          email_taken: 'There is already an account with that email. Sign in instead.',
+          username_taken: 'That username is taken. Try another one.',
+          weak_password: 'That password is too weak. Use a longer one.',
+          rate_limited: 'Too many tries. Wait a minute and try again.',
+          network: 'Can\'t reach the server. Check your internet connection.',
+          // the server's own words (without the "What was being done: " that MALOnline puts in front)
+          invalid_input: serverWords(err) || 'Something in the form isn\'t right.',
+          not_found: serverWords(err) || 'Not found.',
+          no_permission: 'This account isn\'t allowed to do that.',
+          not_signed_in: 'Your session ended. Sign in again.',
+          not_set_up: 'The account server isn\'t set up yet (its database is missing). You can still play as a guest.',
+        };
+        if (code === 'not_set_up') console.error('Accounts: the Supabase project has no MALE tables. Run male/onlineServices.sql in its SQL Editor.', err);
+        if (words[code]) return words[code];
+        console.error(err);
+        return 'Something went wrong. Try again in a moment.';
+      }
+
+      function serverWords(err) {
+        if (!err || !err.message) return '';
+        const m = err.message, i = m.indexOf(': ');
+        return err.cause !== undefined && i > 0 ? m.slice(i + 2) : m;   // a server error: drop MALOnline's "Action: "
+      }
+
+      /** Runs a form's action with its button disabled, and shows what went wrong (`show`: default the sign-in card's message). */
+      async function busy(form, fn, show = say) {
+        const button = form.querySelector('button[type="submit"]');
+        button.disabled = true;
+        try { await fn(); }
+        catch (e) { show(explain(e), 'bad'); }
+        finally { button.disabled = false; }
+      }
+
+      const value = (form, name) => (form.elements[name].value || '').trim();
+
+      // ---- the forms ----
+
+      forms.signin.addEventListener('submit', e => {
+        e.preventDefault();
+        const f = forms.signin, email = value(f, 'email'), password = f.elements.password.value;
+        if (!email || !password) { say('Enter your email and password.', 'bad'); return; }
+        busy(f, async () => {
+          say('Signing in...');
+          await online.auth.signIn({ email, password });
+          f.reset(); say('');
+          setGuest(false);
+          render();
+        });
+      });
+
+      forms.signup.addEventListener('submit', e => {
+        e.preventDefault();
+        const f = forms.signup;
+        const username = value(f, 'username'), displayName = value(f, 'displayName'), email = value(f, 'email');
+        const password = f.elements.password.value, password2 = f.elements.password2.value;
+        if (!MALOnline.validate.username(username)) { say('A username is 3-24 letters, numbers or _ (no spaces).', 'bad'); return; }
+        if (!email) { say('Enter your email.', 'bad'); return; }
+        if (password.length < 6) { say('Use a password of at least 6 characters.', 'bad'); return; }
+        if (password !== password2) { say('The two passwords are different.', 'bad'); return; }
+        busy(f, async () => {
+          say('Creating your account...');
+          const r = await online.auth.signUp({ email, password, username, displayName: displayName || undefined });
+          f.reset();
+          if (r.needsConfirmation) {
+            showView('signin');
+            forms.signin.elements.email.value = email;
+            say('Almost done: we sent a link to ' + email + '. Open it to confirm your account, then sign in here.', 'good');
+          } else {
+            say('');
+            setGuest(false);
+            render();
+          }
+        });
+      });
+
+      forms.forgot.addEventListener('submit', e => {
+        e.preventDefault();
+        const f = forms.forgot, email = value(f, 'email');
+        if (!email) { say('Enter your email.', 'bad'); return; }
+        busy(f, async () => {
+          await online.auth.resetPassword(email);
+          say('If there is an account for ' + email + ', a reset link is on its way.', 'good');
+        });
+      });
+
+      forms.newpassword.addEventListener('submit', e => {
+        e.preventDefault();
+        const f = forms.newpassword, password = f.elements.password.value;
+        if (password.length < 6) { say('Use a password of at least 6 characters.', 'bad'); return; }
+        if (password !== f.elements.password2.value) { say('The two passwords are different.', 'bad'); return; }
+        busy(f, async () => {
+          await online.auth.setPassword(password);
+          f.reset();
+          recovering = false;
+          say('');
+          render();
+        });
+      });
+
+      // "Show password" boxes: switch every password field of their form between hidden and readable.
+      // A form reset (after a sign-in / sign-up) unticks the box, so the fields go back to hidden too.
+      for (const form of document.querySelectorAll('form')) {
+        const box = form.querySelector('[data-show-password]');
+        if (!box) continue;
+        const fields = form.querySelectorAll('input[name^="password"]');
+        const apply = () => fields.forEach(f => { f.type = box.checked ? 'text' : 'password'; });
+        box.addEventListener('change', apply);
+        form.addEventListener('reset', () => setTimeout(apply, 0));   // after the reset has unticked the box
+      }
+
+      document.querySelectorAll('#auth-tabs .tab').forEach(t => t.addEventListener('click', () => { say(''); showView(t.dataset.view); }));
+      document.querySelectorAll('[data-go]').forEach(b => b.addEventListener('click', () => { say(''); showView(b.dataset.go); }));
+
+      $('guest-button').addEventListener('click', () => { setGuest(true); say(''); render(); });
+
+      el.accountButton.addEventListener('click', async () => {
+        if (online.signedIn) {
+          el.accountButton.disabled = true;
+          try { await online.auth.signOut(); } catch (e) { console.error(e); }
+          el.accountButton.disabled = false;
+          setGuest(false);
+          showView('signin');
+        } else {
+          setGuest(false);
+          showView('signin');
+        }
+        say('');
+        render();
+      });
+
+      // ---- "My profile": profile, status, friends, account ----
+
+      const Me = {
+        dialog: $('me'),
+        tab: 'profile',
+        avatar: null,          // the preset picked in the Profile tab (saved with Save profile)
+        friendsTimer: null,    // the Friends tab refreshes while it's open
+        gameNames: null,       // game id -> name, for "playing World of Theaya"
+
+        open(tab = 'profile') {
+          if (!online || !online.signedIn) return;
+          this.fillHead();
+          this.fillProfile();
+          if (!this.dialog.open) this.dialog.showModal();
+          this.show(tab);
+        },
+
+        /** Writes a message under a form (or into an element). */
+        say(target, text, kind) {
+          const m = target.matches && target.matches('form') ? target.querySelector('[data-msg]') : target;
+          m.textContent = text || '';
+          m.className = 'message' + (kind ? ' ' + kind : '');
+        },
+
+        show(tab) {
+          this.tab = tab;
+          this.dialog.querySelectorAll('[data-panel]').forEach(p => { p.hidden = p.dataset.panel !== tab; });
+          this.dialog.querySelectorAll('[data-tab]').forEach(t => t.setAttribute('aria-selected', String(t.dataset.tab === tab)));
+          clearInterval(this.friendsTimer); this.friendsTimer = null;
+          if (tab === 'status') this.loadStatus();
+          if (tab === 'friends') {
+            this.loadFriends();
+            this.friendsTimer = setInterval(() => this.loadFriends(true), 30000);
+          }
+          if (tab === 'account') $('me-email-now').textContent = (online.user && online.user.email) || '';
+        },
+
+        fillHead() {
+          const me = online.me || {};
+          $('me-avatar').src = avatarURL(this.avatar || me.avatar, 112);
+          $('me-name').textContent = me.displayName || me.username || 'My profile';
+          const sub = $('me-sub');
+          sub.textContent = me.username ? '@' + me.username : '';
+          if (me.role === 'admin' || me.role === 'moderator') {
+            const b = document.createElement('span');
+            b.className = 'badge';
+            b.textContent = me.role === 'admin' ? 'Admin' : 'Moderator';
+            sub.appendChild(b);
+          }
+        },
+
+        // -- Profile --
+        fillProfile() {
+          const me = online.me || {}, f = $('me-profile');
+          this.avatar = me.avatar || null;
+          f.elements.displayName.value = me.displayName || '';
+          f.elements.username.value = me.username || '';
+          f.elements.bio.value = me.bio || '';
+          this.bioCount();
+          this.say(f, '');
+          this.markAvatar();
+        },
+        buildAvatarGrid() {
+          const grid = $('avatar-grid');
+          if (typeof MALAvatars === 'undefined') { grid.closest('fieldset').hidden = true; return; }
+          for (const p of MALAvatars.list()) {
+            const b = document.createElement('button');
+            b.type = 'button'; b.className = 'avatar-choice'; b.dataset.avatar = p.id; b.title = p.name;
+            b.setAttribute('aria-label', p.name);
+            const img = document.createElement('img');
+            img.className = 'avatar'; img.alt = ''; img.src = MALAvatars.toDataURL(p.id, 112);
+            b.appendChild(img);
+            b.addEventListener('click', () => { this.avatar = p.id; this.markAvatar(); this.fillHead(); });
+            grid.appendChild(b);
+          }
+        },
+        markAvatar() {
+          if (typeof MALAvatars === 'undefined') return;
+          const current = this.avatar || MALAvatars.DEFAULT;
+          $('avatar-grid').querySelectorAll('[data-avatar]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.avatar === current)));
+        },
+        bioCount() { $('bio-count').textContent = $('me-profile').elements.bio.value.length + ' / 500'; },
+        async saveProfile() {
+          const f = $('me-profile'), me = online.me || {}, changes = {};
+          const displayName = value(f, 'displayName'), username = value(f, 'username'), bio = f.elements.bio.value.trim();
+          if (!MALOnline.validate.username(username)) { this.say(f, 'A username is 3-24 letters, numbers or _ (no spaces).', 'bad'); return; }
+          if ((displayName || null) !== (me.displayName || null)) changes.displayName = displayName;
+          if (username !== me.username) changes.username = username;
+          if ((bio || null) !== (me.bio || null)) changes.bio = bio;
+          if ((this.avatar || null) !== (me.avatar || null)) changes.avatar = this.avatar || '';
+          if (!Object.keys(changes).length) { this.say(f, 'Nothing has changed.'); return; }
+          await busy(f, async () => {
+            this.say(f, 'Saving...');
+            await online.profiles.update(changes);
+            this.fillHead();
+            render();
+            this.say(f, 'Profile saved.', 'good');
+          }, (text, kind) => this.say(f, text, kind));
+        },
+
+        // -- Status --
+        async loadStatus() {
+          const f = $('me-status');
+          // installation_location: where this page runs (World.installation), sent with the online heartbeat
+          $('me-installation').textContent = 'Installation location: ' + (online.installation === 'local'
+            ? 'local (this page runs from a copy of the games on this computer).'
+            : 'global (this page runs on the website).');
+          this.say(f, 'Loading...');
+          try {
+            const p = (await online.presence.get()) || { status: 'online', visibleTo: 'everyone' };
+            f.querySelectorAll('input[name="status"]').forEach(r => { r.checked = r.value === p.status; });
+            f.elements.visibleTo.value = p.visibleTo;
+            this.say(f, '');
+          } catch (e) { this.say(f, explain(e), 'bad'); }
+        },
+        async saveStatus() {
+          const f = $('me-status'), picked = f.querySelector('input[name="status"]:checked');
+          await busy(f, async () => {
+            await online.presence.set({ status: picked ? picked.value : undefined, visibleTo: f.elements.visibleTo.value });
+            this.say(f, 'Status saved.', 'good');
+          }, (text, kind) => this.say(f, text, kind));
+        },
+
+        // -- Friends --
+        async loadFriends(quiet) {
+          const box = $('friends-lists'), msg = $('friends-msg');
+          if (!quiet && !box.childElementCount) this.say(msg, 'Loading...');
+          try {
+            if (!this.gameNames) {
+              this.gameNames = {};
+              try { for (const g of await online.games.list()) this.gameNames[g.id] = g.name; } catch (e) { /* names are optional */ }
+            }
+            const list = await online.friends.list();
+            const friendIds = list.filter(f => f.relation === 'friend').map(f => f.user.id);
+            const status = friendIds.length ? await online.presence.of(friendIds) : {};
+            this.drawFriends(list, status);
+            if (msg.textContent === 'Loading...') this.say(msg, '');
+          } catch (e) { if (!quiet) this.say(msg, explain(e), 'bad'); }
+        },
+        drawFriends(list, status) {
+          const box = $('friends-lists');
+          box.textContent = '';
+          const order = { online: 0, busy: 1, away: 2, offline: 3 };
+          const name = u => u.displayName || u.username || 'Unknown player';
+          const groups = [
+            ['incoming', 'Friend requests', 'No one has asked yet.'],
+            ['friend', 'Friends', 'No friends yet: send a request with a player\'s username above.'],
+            ['outgoing', 'Sent requests', null],
+            ['blocked', 'Blocked', null],
+          ];
+          for (const [relation, title, empty] of groups) {
+            let rows = list.filter(f => f.relation === relation);
+            if (!rows.length && !empty) continue;
+            if (relation === 'friend') rows = rows.sort((a, b) =>
+              (order[(status[a.user.id] || {}).state] ?? 4) - (order[(status[b.user.id] || {}).state] ?? 4) || name(a.user).localeCompare(name(b.user)));
+            const h = document.createElement('h3'); h.textContent = title + (rows.length ? ' (' + rows.length + ')' : '');
+            box.appendChild(h);
+            if (!rows.length) { const p = document.createElement('p'); p.className = 'empty'; p.textContent = empty; box.appendChild(p); continue; }
+            for (const f of rows) box.appendChild(this.friendRow(f, status[f.user.id], name(f.user)));
+          }
+        },
+        friendRow(f, st, shownName) {
+          const row = document.createElement('div'); row.className = 'friend';
+          const img = document.createElement('img'); img.className = 'avatar mid'; img.alt = ''; img.src = avatarURL(f.user.avatar, 76);
+          const who = document.createElement('div'); who.className = 'who';
+          const strong = document.createElement('strong'); strong.textContent = shownName;
+          if (f.user.bio) strong.title = f.user.bio;
+          const line = document.createElement('span');
+          const dot = document.createElement('span');
+          let text;
+          if (f.relation === 'friend') {
+            const state = st ? st.state : 'hidden';
+            dot.className = 'dot ' + state;
+            text = !st ? 'Status hidden'
+              : state === 'offline' ? 'Offline' + (st.lastSeen ? ' · last seen ' + timeAgo(st.lastSeen) : '')
+              : state.charAt(0).toUpperCase() + state.slice(1) + (st.gameId ? ' · playing ' + ((this.gameNames || {})[st.gameId] || st.gameId) : '')
+                + (st.installation ? ' (' + st.installation + ')' : '');   // installation_location: 'local' / 'global'
+            line.appendChild(dot);
+          } else {
+            text = '@' + (f.user.username || '?') + (f.relation === 'incoming' ? ' wants to be friends'
+              : f.relation === 'outgoing' ? ' · waiting for an answer' : '');
+          }
+          line.appendChild(document.createTextNode(text));
+          who.append(strong, line);
+          const actions = document.createElement('div'); actions.className = 'actions';
+          const act = (label, cls, fn, ask) => {
+            const b = document.createElement('button'); b.type = 'button'; b.className = 'btn small ' + cls; b.textContent = label;
+            b.addEventListener('click', async () => {
+              if (ask && !window.confirm(ask)) return;
+              b.disabled = true;
+              try { await fn(); await this.loadFriends(true); }
+              catch (e) { this.say($('friends-msg'), explain(e), 'bad'); b.disabled = false; }
+            });
+            actions.appendChild(b);
+          };
+          const id = f.user.id;
+          if (f.relation === 'incoming') {
+            act('Accept', '', () => online.friends.accept(id));
+            act('Decline', 'quiet', () => online.friends.decline(id));
+            act('Block', 'quiet', () => online.friends.block(id), 'Block ' + shownName + '? They won\'t be able to ask again or see your status.');
+          } else if (f.relation === 'friend') {
+            act('Remove', 'quiet', () => online.friends.remove(id), 'Remove ' + shownName + ' from your friends?');
+            act('Block', 'quiet', () => online.friends.block(id), 'Block ' + shownName + '? This also removes them from your friends.');
+          } else if (f.relation === 'outgoing') {
+            act('Cancel', 'quiet', () => online.friends.remove(id));
+          } else {
+            act('Unblock', 'quiet', () => online.friends.unblock(id));
+          }
+          row.append(img, who, actions);
+          return row;
+        },
+        async addFriend() {
+          const f = $('me-addfriend'), msg = $('friends-msg'), username = value(f, 'username');
+          if (!username) { this.say(msg, 'Type a player\'s username.', 'bad'); return; }
+          if (!MALOnline.validate.username(username)) { this.say(msg, 'There is no player called "' + username + '".', 'bad'); return; }
+          if (online.me && username.toLowerCase() === String(online.me.username).toLowerCase()) { this.say(msg, 'That\'s you!', 'bad'); return; }
+          await busy(f, async () => {
+            const result = await online.friends.request(username);
+            f.reset();
+            this.say(msg, result === 'accepted' ? 'You and ' + username + ' are friends now.' : 'Friend request sent to ' + username + '.', 'good');
+            await this.loadFriends(true);
+          }, (text, kind) => this.say(msg, text, kind));
+        },
+
+        // -- Account --
+        async changeEmail() {
+          const f = $('me-email'), email = value(f, 'email');
+          if (!email) { this.say(f, 'Type the new email.', 'bad'); return; }
+          await busy(f, async () => {
+            await online.auth.setEmail(email);
+            f.reset();
+            this.say(f, 'Almost done: open the confirmation link sent to ' + email + ' (Supabase may also ask you to confirm from your current email).', 'good');
+          }, (text, kind) => this.say(f, text, kind));
+        },
+        async changePassword() {
+          const f = $('me-password'), password = f.elements.password.value;
+          if (password.length < 6) { this.say(f, 'Use a password of at least 6 characters.', 'bad'); return; }
+          if (password !== f.elements.password2.value) { this.say(f, 'The two passwords are different.', 'bad'); return; }
+          await busy(f, async () => {
+            await online.auth.setPassword(password);
+            f.reset();
+            this.say(f, 'Password changed.', 'good');
+          }, (text, kind) => this.say(f, text, kind));
+        },
+        async signOutEverywhere() {
+          if (!window.confirm('Sign out on every device, including this one?')) return;
+          try { await online.auth.signOut({ everywhere: true }); } catch (e) { console.error(e); }
+          this.dialog.close();
+          setGuest(false); showView('signin'); say(''); render();
+        },
+        async deleteAccount() {
+          const f = $('me-delete'), typed = value(f, 'confirm'), me = online.me || {};
+          if (!me.username || typed.toLowerCase() !== me.username.toLowerCase()) { this.say(f, 'Type your username (' + (me.username || '?') + ') to confirm.', 'bad'); return; }
+          if (!window.confirm('Delete your account for good? This can\'t be undone.')) return;
+          await busy(f, async () => {
+            this.say(f, 'Deleting...');
+            await online.auth.deleteAccount();
+            this.dialog.close();
+            setGuest(false); showView('signin'); say('Your account was deleted.', 'good'); render();
+          }, (text, kind) => this.say(f, text, kind));
+        },
+      };
+
+      function avatarURL(id, size) { return typeof MALAvatars !== 'undefined' ? MALAvatars.toDataURL(id, size) : ''; }
+
+      function timeAgo(iso) {
+        const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+        if (s < 90) return 'just now';
+        if (s < 3600) return Math.round(s / 60) + ' min ago';
+        if (s < 86400) return Math.round(s / 3600) + ' h ago';
+        if (s < 86400 * 14) return Math.round(s / 86400) + ' days ago';
+        return new Date(iso).toLocaleDateString();
+      }
+
+      Me.buildAvatarGrid();
+      $('profile-button').addEventListener('click', () => Me.open('profile'));
+      $('me-close').addEventListener('click', () => Me.dialog.close());
+      Me.dialog.addEventListener('close', () => { clearInterval(Me.friendsTimer); Me.friendsTimer = null; });
+      Me.dialog.addEventListener('click', e => { if (e.target === Me.dialog) Me.dialog.close(); });   // a click on the backdrop
+      Me.dialog.querySelectorAll('[data-tab]').forEach(t => t.addEventListener('click', () => Me.show(t.dataset.tab)));
+      $('me-profile').elements.bio.addEventListener('input', () => Me.bioCount());
+      const submit = (id, fn) => $(id).addEventListener('submit', e => { e.preventDefault(); fn(); });
+      submit('me-profile', () => Me.saveProfile());
+      submit('me-status', () => Me.saveStatus());
+      submit('me-addfriend', () => Me.addFriend());
+      submit('me-email', () => Me.changeEmail());
+      submit('me-password', () => Me.changePassword());
+      submit('me-delete', () => Me.deleteAccount());
+      $('me-signout-all').addEventListener('click', () => Me.signOutEverywhere());
+
+      // ---- start ----
+
+      function start() {
+        const cfg = typeof MALE_ONLINE_CONFIG !== 'undefined' ? MALE_ONLINE_CONFIG : null;
+        if (typeof MALOnline === 'undefined' || !cfg || !cfg.url || !cfg.key) {
+          el.footer.textContent = 'Accounts are off (no project in onlineConfig.js). Open a game\'s pause menu to come back here.';
+          render();
+          return;
+        }
+        try {
+          // events: 'now': this page has no World whose ticks would run them
+          online = MALOnline.connect({ url: cfg.url, key: cfg.key, events: 'now', log: false });
+        } catch (e) {
+          console.error('Accounts could not start:', e);
+          el.footer.textContent = 'Accounts are unavailable right now; you can still play as a guest.';
+          online = null;
+          render();
+          return;
+        }
+        online.on('passwordRecovery', () => { recovering = true; showView('newpassword'); say(''); render(); });
+        // online status: shown as online while this page is open and signed in (no game on the home page)
+        online.on('signedIn', () => { online.presence.start({ game: null }); render(); });
+        online.on('signedOut', () => { online.presence.stop(); render(); });
+        online.on('profile', render);
+        el.checking.hidden = false;
+        showView('signin');
+        online.ready().then(() => {
+                              if (online.signedIn && !online.presence.running) online.presence.start({ game: null });
+                              render();
+                              // a game's "My Profile" button opens this page as index.html?open=profile
+                              let wanted = null;
+                              try { wanted = new URLSearchParams(location.search).get('open'); } catch (e) {}
+                              if (wanted === 'profile' && online.signedIn && !recovering) {
+                                Me.open('profile');
+                                try { history.replaceState(null, '', location.pathname + location.hash); } catch (e) {}
+                              }
+                            },
+                            e => { console.error(e); render(); });
+      }
+      start();
+    })();
+    </script>
   </body>
 </html>

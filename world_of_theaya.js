@@ -61,7 +61,7 @@ function setup(){
     // Controls: every action's default bind goes through the engine (world.defineBinds), then the player's
     // saved changes go on top. See THEAYA_BINDS / Binds (section 9, "Controls").
     Binds.install(world);
-    // Accounts and the online database are disabled (TheayaOnline.enabled): saves stay in this browser and in files.
+    // Accounts (MALOnline, onlineConfig.js): cloud auto saves while signed in on the home page. See TheayaOnline (section 8).
     TheayaOnline.connect(world);
 }
 
@@ -9365,15 +9365,13 @@ const SaveGame = {
 
 /**
  * Accounts: the engine's MALOnline (male/onlineServices.js), set up in onlineConfig.js. The player signs in on the
- * home page (index.html); this page shares that sign-in. Accounts are disabled (enabled: false, and no page loads the
- * Supabase scripts): client stays null, there are no online slots and saves stay in this browser or in a file.
+ * home page (index.html); this page shares that sign-in. While MALE_ONLINE_CONFIG is empty (or the scripts are
+ * missing) accounts are off: client stays null, there are no online slots and saves stay in this browser.
  */
 const TheayaOnline = {
     client: null,
-    enabled: false,   // accounts and the online database are off: nothing connects to Supabase
     /** setup(): connect the world (its ticks run the client's events) and look up the account's save slots. */
     connect(world){
-        if(!this.enabled) return null;
         const cfg = typeof MALE_ONLINE_CONFIG !== 'undefined' ? MALE_ONLINE_CONFIG : null;
         if(typeof MALOnline === 'undefined' || !cfg || !cfg.url || !cfg.key) return null;
         try { this.client = world.connectOnline({ url: cfg.url, key: cfg.key, game: SAVE_FILE.game }); }
@@ -14954,10 +14952,12 @@ function drawPauseMenu(){
         [T('pause.gameData'), () => { GameUI.gameDataOpen = !dataOpen; }, true, { drop: true, open: dataOpen }],
         ...(dataOpen ? [   // see SaveSlots / AutoSave / SaveGame (section 8); none of them saves in the tutorial
             [T(Tutorial.active ? 'pause.saveClientTutorial' : 'pause.saveClient'), () => AutoSave.saveNow(), AutoSave.can() && !AutoSave.leaving, sub],
+            [T('pause.slots'), () => openSlots('save'), SaveSlots.on && AutoSave.can() && !AutoSave.leaving, sub],   // pick the account slot to use / replace
             [T(Tutorial.active ? 'pause.saveTutorial' : 'pause.save'), () => SaveGame.download(), SaveGame.canSave(), sub],
             [T('pause.load'), () => openSlots('load'), SaveGame.available(), sub],
         ] : []),
         [T('pause.settings'), () => openSettings()],   // a menu of its own (see drawSettingsMenu)
+        ...(TheayaOnline.signedIn ? [[T('pause.profile'), () => { GameUI.pauseView = 'profile'; ProfileView.open(); }]] : []),   // status and friends (ProfileView)
         [T('pause.restart'), () => { GameUI.pauseView = 'restart'; }],
         // leaving auto saves first (AutoSave, 12c)
         [AutoSave.leaving ? T('autosave.saving') : T('pause.mainMenu'), () => AutoSave.leave(() => relaunch('')), !AutoSave.leaving],
@@ -15034,8 +15034,8 @@ function drawSlotsPanel(x, y, w, h, mode, back){
     // who is signed in, and where this copy runs (World.installation)
     const where = T('slots.where.' + World.installation);
     fill(140); textSize(11);
-    if(SaveSlots.on) text(TheayaOnline.signedIn ? T('slots.account', { name: TheayaOnline.displayName(), where }) : T('slots.signedOut', { where }),
-         x + 24, y + 102, w - 48, 16);   // (accounts off: no line)
+    text(!SaveSlots.on ? T('slots.off') : TheayaOnline.signedIn ? T('slots.account', { name: TheayaOnline.displayName(), where }) : T('slots.signedOut', { where }),
+         x + 24, y + 102, w - 48, 16);
     const bx = x + 20, bw = w - 40;
     let cy = y + 124;
     if(SaveSlots.on) for(const id of SaveSlots.IDS){ drawSlotCard(bx, cy, bw, id, mode); cy += SLOT_ROW_H; }
@@ -15609,7 +15609,8 @@ function drawMenu(){
     if(Menu.view === 'profile'){ Menu.hideInput(); drawProfileMenu(() => { Menu.view = 'main'; ProfileView.confirm = null; }); return; }   // My Profile: status and friends
     const newView = Menu.view === 'new';
     const resume = !newView && AutoSave.localMeta();   // this browser's save to carry on from (AutoSave, 12c), or null
-    const w = 400, h = newView ? 390 : 440 + (resume ? 82 : 0);
+    const profile = !newView && TheayaOnline.signedIn;   // My Profile (ProfileView), above the Home Page row
+    const w = 400, h = newView ? 390 : 440 + (resume ? 82 : 0) + (profile ? 40 : 0);
     const x = Math.round(width / 2 - w / 2), y = Math.round(height / 2 - h / 2);
     panel(x, y, w, h);
     noStroke(); fill('#ffd75e'); textAlign(CENTER, TOP); textStyle(BOLD); textSize(30);
@@ -15642,7 +15643,8 @@ function drawMenu(){
         // the online slots, this browser's save, or a .malengine file (or drop one on the page): the slot list, see SaveSlots in section 8
         entry(T('menu.load'), T('menu.loadDesc'), () => { Menu.view = 'load'; SaveSlots.refresh(); }, SaveGame.available() && !SaveGame.busy);
         const st = SaveGame.shown();
-        if(st){ noStroke(); fill(st.color); textSize(12); textAlign(CENTER, TOP); text(st.text, bx - 20, y + h - 88, bw + 40); }
+        if(st){ noStroke(); fill(st.color); textSize(12); textAlign(CENTER, TOP); text(st.text, bx - 20, y + h - 88 - (profile ? 40 : 0), bw + 40); }
+        if(profile) button(bx, y + h - 92, bw, 30, T('pause.profile'), true, () => { Menu.view = 'profile'; ProfileView.open(); }, true);
         button(bx, y + h - 52, bw - 110, 30, T('menu.home'), true, () => { window.location.href = 'index.html'; }, true);
         // the language can be picked here too, before a game starts (in a game: pause menu > Settings)
         const other = LANGUAGES[(LANGUAGES.findIndex(l => l.id === currentLanguage()) + 1) % LANGUAGES.length];
