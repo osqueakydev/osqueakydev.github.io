@@ -1275,7 +1275,7 @@ const THEAYA_TEXT = {
     'menu.newGame':         { english:'Start a New Game', japanese:'新しいゲームを始める', dutch:'Nieuw spel starten' },
     'menu.newGameDesc':     { english:'Choose a world seed (or leave it blank) and set out.', japanese:'ワールドシードを選んで（空欄でもOK）出発しよう。', dutch:'Kies een wereldseed (of laat het leeg) en ga op pad.' },
     'menu.load':            { english:'Load Saved Game', japanese:'セーブデータを読み込む', dutch:'Opgeslagen spel laden' },
-    'menu.loadDesc':        { english:"Your online save slots, this browser's save, or a .malengine file.", japanese:'オンラインのセーブスロット、このブラウザのセーブ、または.malengineファイルから。', dutch:'Je online opslagslots, de opslag in deze browser of een .malengine-bestand.' },
+    'menu.loadDesc':        { english:"This browser's save, or a .malengine file.", japanese:'このブラウザのセーブ、または.malengineファイルから。', dutch:'De opslag in deze browser of een .malengine-bestand.' },
     'menu.continue':        { english:'Continue', japanese:'つづきから', dutch:'Verder spelen' },
     'menu.continueDesc':    { english:'Day {day} ({when}, {where}).', japanese:'{day}日目（{when}、{where}）。', dutch:'Dag {day} ({when}, {where}).' },
     'menu.where.local':     { english:'in this browser', japanese:'このブラウザ', dutch:'in deze browser' },

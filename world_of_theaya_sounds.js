@@ -622,13 +622,13 @@ const THEAYA_SOUNDS = {
                 //player interaction is 'fill water' or 'milk' (cow)
                 trigger:'player.interaction[fill_water|milk]', 
                 delay:0,
-                volume:0.6,
+                volume:0.4,
                 tag:'item',
             },
             'pour_water.mp3': {
                 loop:false,
                 trigger:'item[bucket].action[dump_water]', //the right click option in the inventory to dump bucket's water
-                volume:0.6,
+                volume:0.4,
                 tag:'item',
             },
         },
@@ -1234,11 +1234,14 @@ const AUDIO_STOP_FADE = 0.12;
 /** Extensions tried, in order, for a file named without one in THEAYA_SOUNDS ('#fist_1'). */
 const AUDIO_GUESS_EXT = ['.mp3', '.wav', '.ogg'];
 /**
- * Which way a sound with `proxy` comes from (TheayaAudio.panOf): a source `width` cells or more to the side of the
- * player is heard from that side, as far as `max` goes (0..1: the far ear still hears a little); nearer ones lean
- * less, and one where the player stands is in both ears. Straight above or below the player is centred.
+ * Which way a sound with `proxy` comes from (TheayaAudio.directionOf). It's heard from the middle of the camera's
+ * view (TheayaAudio.ears), facing up the screen: a source `width` cells or more to the side of it is heard from that
+ * side, as far as `max` goes (0..1: the far ear still hears a little); one `width` cells or more below it (south:
+ * behind) is muffled, as much as `rear` (0..1: 1 = its treble 24 dB quieter, 0 = left / right only); one above it
+ * (north: in front) stays clear. In between it's both (south-west: the left ear, muffled). Nearer sources lean and
+ * muffle less, and one at the middle of the view is in both ears.
  */
-const AUDIO_PAN = { width: 3, max: 0.8 };
+const AUDIO_PAN = { width: 3, max: 0.8, rear: 0.6 };
 
 const TheayaAudio = {
     root: 'Assets/world_of_theaya/audio',
@@ -1846,7 +1849,8 @@ const TheayaAudio = {
         if(!(vol > 0)) return null;   // out of hearing: counts as played, nothing to hear
         const snd = this.sound(this.pick(e));
         if(!snd) return null;
-        const voice = snd.play({ volume: Math.min(1, vol * this.volume), rate: Number(e.cfg.rate) > 0 ? Number(e.cfg.rate) : 1, pan: st.pan || 0 });
+        const dir = st.dir || { pan: 0, rear: 0 };
+        const voice = snd.play({ volume: Math.min(1, vol * this.volume), rate: Number(e.cfg.rate) > 0 ? Number(e.cfg.rate) : 1, pan: dir.pan, rear: dir.rear });
         if(voice){
             // the one before may still be sounding (footsteps overlap): keep it, so pausing the game pauses it too
             if(this.playing(st)) (st.older = (st.older || []).filter(v => v.state !== 'ended')).push(st.voice);
@@ -1867,18 +1871,32 @@ const TheayaAudio = {
         return Theaya.zone.toWorld(a.x, a.y);   // a block or a camp: its cell's middle
     },
     /**
-     * Which way a sound comes from, -1 (left) .. 1 (right): where its source is, seen from the player (the
-     * listener, set every tick), through MALEngine.proximity and AUDIO_PAN. Only for a sound with `proxy`: one
-     * without is heard the same everywhere, so it stays centred, as does proxy:{ pan: false }; pan:0.5 = half as far.
+     * Where sounds are heard from, in world px: the middle of the camera's view (World.camera, which follows the
+     * player), so a sound comes from where it is on the screen: left of the middle in the left ear, right of it in the
+     * right ear, below it from behind (muffled), above it from in front. The player's position while there's no
+     * camera. Set as MALEngine's listener every tick.
      */
-    panOf(cfg, actor){
+    ears(){
+        const cam = typeof World !== 'undefined' ? World.camera : null;
+        if(cam && cam.screenWidth > 0 && cam.screenHeight > 0) return cam.toWorld(cam.screenWidth / 2, cam.screenHeight / 2);
+        const me = player.transform && player.transform.position;
+        return me ? { x: me.x, y: me.y } : null;
+    },
+    /**
+     * Which way a sound comes from, seen from the camera (ears(), the listener): { pan: -1 (left) .. 1 (right),
+     * rear: 0 (in front or beside) .. 1 (straight behind: muffled) }, through MALEngine.proximity and AUDIO_PAN.
+     * Only for a sound with `proxy`: one without is heard the same everywhere, so it stays centred and clear, as does
+     * proxy:{ pan: false }; pan:0.5 = half as strong (half as far to the side, half as muffled from behind).
+     */
+    directionOf(cfg, actor){
         const px = cfg.proxy;
-        if(!px || typeof px !== 'object' || px.pan === false || typeof MALEngine.proximity !== 'function') return 0;
+        if(!px || typeof px !== 'object' || px.pan === false || typeof MALEngine.proximity !== 'function') return { pan: 0, rear: 0 };
         const at = this.whereOf(actor);
-        if(!at) return 0;
+        if(!at) return { pan: 0, rear: 0 };
         const k = typeof px.pan === 'number' ? Math.max(0, Math.min(1, px.pan)) : 1;
         const width = AUDIO_PAN.width * (typeof HEX_W === 'number' ? HEX_W : 40);
-        return k * MALEngine.proximity(at.x, at.y, { range: 0, width, maxPan: AUDIO_PAN.max }).pan;
+        const h = MALEngine.proximity(at.x, at.y, { range: 0, width, maxPan: AUDIO_PAN.max, maxRear: AUDIO_PAN.rear });
+        return { pan: k * h.pan, rear: k * (h.rear || 0) };
     },
     /** soundTagTops, worked out once a tick (Settings > Audio reads it every frame; a volume changed from the
      *  console counts from the next tick). */
@@ -2066,8 +2084,8 @@ const TheayaAudio = {
         st.seen = this.tickNo; st.actor = actor; st.e = e;
         // its `volume` (for what makes it), moved by its tag's slider in Settings > Audio, faded by `proxy` with distance
         const vol = soundVolume(cfg, this.distance(actor), this.volumeKey(cfg, actor), this.tagShift(cfg));
-        st.pan = this.panOf(cfg, actor);   // and heard from where it is
-        if(this.playing(st) && !st.fading) st.voice.adjust({ volume: Math.min(1, vol * this.volume), pan: st.pan });
+        st.dir = this.directionOf(cfg, actor);   // and heard from where it is, seen from the camera
+        if(this.playing(st) && !st.fading) st.voice.adjust({ volume: Math.min(1, vol * this.volume), pan: st.dir.pan, rear: st.dir.rear });
         const edge = w.start && !st.was;
         st.was = w.start;
         if(loop === false){
@@ -2114,8 +2132,8 @@ const TheayaAudio = {
         this.tickNo++;
         this.clock += dt;
         this.pc = pc; this._player = null; this._mobs = null; this._blocks = null;
-        const me = player.transform && player.transform.position;
-        if(me && typeof MALEngine.setListener === 'function') MALEngine.setListener(me.x, me.y);   // sounds are heard from the player
+        const ears = this.ears();
+        if(ears && typeof MALEngine.setListener === 'function') MALEngine.setListener(ears.x, ears.y);   // sounds are heard from the camera
         this.watch();
         // 1. every entry, for every source: does it start / end now?
         const wants = [];

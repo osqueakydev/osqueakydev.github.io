@@ -68,21 +68,25 @@ Global audio: `MAL.setVolume('master' | 'music' | 'sfx' | <group>, 0..1)`, `MAL.
 Browsers refuse sound until the player has clicked / pressed a key / touched the page. Looping sounds (music) and
 `play({queue:true})` wait and start on the first interaction by themselves; one-shot sounds are dropped.
 
-#### Direction and proximity (v1.6)
+#### Direction and proximity (v1.6; from behind: v1.7.3)
 ```js
 boom.play({ pan: -0.6 });                 // -1 left, 0 centre, 1 right; voice.pan / sound.pan change it live
+boom.play({ rear: 0.5 });                 // 0 in front, 1 straight behind (muffled); voice.rear / sound.rear too
 
-setSoundListener(player.x, player.y);     // where the ears are: call it as the listener moves
+setSoundListener(cam.x, cam.y);           // where the ears are (the middle of the view...): call it as it moves
 const v = growl.play({ x: wolf.x, y: wolf.y, range: 500 });   // quieter with distance, from its direction
 v.moveTo(wolf.x, wolf.y);                 // as the wolf moves
 
-const h = soundProximity(x, y, { range: 500 });   // { distance, volume, pan } for your own volume code
+const h = soundProximity(x, y, { range: 500 });   // { distance, volume, pan, rear } for your own volume code
 ```
 Hearing settings (play options, `moveTo(x, y, hearing)`, `soundProximity`): `range`, `near`, `curve(distance, range)`,
-`width` (how far to the side a sound must be for its full direction; nearer ones lean less), `maxPan` (default 0.8).
-Defaults are in `MALEngine.spatial`. Direction is left / right: the listener faces up the screen.
-A sound that pans is routed through Web Audio (a StereoPanner); centred it is exactly as loud as before, and panning
-never makes it louder. `canPanSound(sound)` says whether it can pan on this page (see file:// below). `help('proximity')`.
+`width` (how far away a sound must be for its full direction; nearer ones lean and muffle less), `maxPan` (default 0.8),
+`maxRear` (how muffled a sound straight behind gets, default 0.6; 1 = its treble 24 dB quieter, 0 = left / right only).
+Defaults are in `MALEngine.spatial`. Every direction: the listener faces up the screen, so a sound to its left or right
+pans to that side, one below it is behind it (muffled), and one above it is in front (centred and clear).
+A sound that pans is routed through Web Audio (a high shelf for `rear`, then a StereoPanner); centred and in front it is
+exactly as it was, and panning never makes it louder. `canPanSound(sound)` says whether it can pan on this page (see
+file:// below). `help('proximity')`.
 
 #### Synthesized sounds (v1.7)
 Give `'synth'` instead of a file and the sound is made in the page from layers of waves and noise:

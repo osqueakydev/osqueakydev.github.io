@@ -1,5 +1,5 @@
 // ============================================================
-// MALEngine.js  -  v1.7.2
+// MALEngine.js  -  v1.7.3
 // ------------------------------------------------------------
 // A small, dependency-free graphics + audio asset library.
 //
@@ -34,7 +34,8 @@
 //   SoundObject  - a sound (multi-voice pool, loop, fade, volume groups,
 //                  autoplay-unlock handling, stereo pan, and sounds placed in
 //                  the world that get quieter with distance and come from
-//                  their direction: help('proximity')), or a sound made in
+//                  their direction: left / right, and muffled from behind:
+//                  help('proximity')), or a sound made in
 //                  the page from waves and noise instead of a file:
 //                  new SoundObject('synth', { layers: [...] })  (help('synth'))
 //
@@ -67,15 +68,19 @@
     // ============================================
     // CONSTANTS / ENVIRONMENT
     // ============================================
-    const VERSION  = '1.7.2';
+    const VERSION  = '1.7.3';
     const HAS_DOM  = typeof document !== 'undefined';
     const IS_FILE  = HAS_DOM && !!root.location && root.location.protocol === 'file:';
     const DEG2RAD  = Math.PI / 180;
     // Web Audio, only used to pan sounds (see MAL._route)
     const AUDIO_CTX = HAS_DOM ? (root.AudioContext || root.webkitAudioContext || null) : null;
     const PAN_GLIDE = 0.02;     // seconds: how smoothly a playing sound's direction follows changes
+    // A sound behind the listener (`rear`; the listener faces up the screen, so behind = below it) is muffled, the way
+    // ears hear a sound from behind: a high shelf turns its treble (above about REAR_SHELF_HZ) down, by REAR_DB at
+    // rear 1. At rear 0 the shelf is flat (0 dB), so a sound in front or to the side is exactly as it was.
+    const REAR_SHELF_HZ = 1600, REAR_DB = 24;
     // The hearing settings a placed sound can be given (play({ x, y, range, ... }), voice.moveTo, soundProximity)
-    const HEARING = ['range', 'near', 'curve', 'width', 'maxPan'];
+    const HEARING = ['range', 'near', 'curve', 'width', 'maxPan', 'maxRear'];
     const hearingOf = (o) => { const h = {}; if (o) for (const k of HEARING) if (o[k] != null) h[k] = o[k]; return h; };
 
     // Extension -> mime, used to pick the first playable source of a list.
@@ -816,6 +821,7 @@
             this._loop   = opts.loop != null ? !!opts.loop : null;      // null = follow the sound's own setting, live
             this._rate   = opts.rate != null ? opts.rate : null;        // null = follow the sound's own setting, live
             this._pan    = opts.pan != null ? clamp(+opts.pan || 0, -1, 1) : null;   // null = follow the sound's own pan, live
+            this._rear   = opts.rear != null ? clamp(+opts.rear || 0, 0, 1) : null;  // null = follow the sound's own rear, live
             // placed in the world (play({ x, y })): volume and direction then come from where it is (proximity)
             this._at     = opts.x != null && opts.y != null ? { x: +opts.x || 0, y: +opts.y || 0, hearing: hearingOf(opts) } : null;
             this.onend   = opts.onend || null;
@@ -824,8 +830,8 @@
             this._cancelFade = null;
         }
 
-        // volume / loop / rate / pan update the audio instantly - the playback is never restarted.
-        // loop, rate and pan follow the owning sound until you set them on the voice itself.
+        // volume / loop / rate / pan / rear update the audio instantly - the playback is never restarted.
+        // loop, rate, pan and rear follow the owning sound until you set them on the voice itself.
         get volume() { return this._volume; }
         set volume(v) { this._volume = clamp(v, 0, 1); this._apply(); }
         get loop() { return this._loop != null ? this._loop : this.owner.loop; }
@@ -835,6 +841,10 @@
         // -1 = all the way left, 0 = centre, 1 = all the way right (a placed voice gets it from its direction instead)
         get pan() { return this._pan != null ? this._pan : this.owner.pan; }
         set pan(p) { this._pan = clamp(+p || 0, -1, 1); this._apply(); }
+        // 0 = in front of the listener or beside it, 1 = straight behind it, as muffled as it gets (a placed voice gets
+        // it from its direction instead)
+        get rear() { return this._rear != null ? this._rear : this.owner.rear; }
+        set rear(r) { this._rear = clamp(+r || 0, 0, 1); this._apply(); }
 
         // ---- placed in the world: its volume and direction follow from where it is and where the listener is ----
         get placed() { return !!this._at; }
@@ -843,7 +853,7 @@
         /**
          * Places this playback at (x, y) in the world, or moves it there (call it as the thing making the sound
          * moves); moveTo(null) takes it out of the world again. `hearing` (optional): range, near, curve, width,
-         * maxPan - see soundProximity(). The listener is set with setSoundListener(x, y).
+         * maxPan, maxRear - see soundProximity(). The listener is set with setSoundListener(x, y).
          */
         moveTo(x, y, hearing) {
             if (x == null || y == null) this._at = null;
@@ -862,19 +872,19 @@
         get progress() { const d = this.element.duration; return d > 0 && isFinite(d) ? this.element.currentTime / d : 0; }
         set progress(f) { const d = this.element.duration; if (d > 0 && isFinite(d)) this.seek(clamp(f, 0, 1) * d); }
 
-        // Pushes every live setting (volume, mute, loop, speed, pan) to the <audio> element. A placed voice's volume
-        // and pan also follow its distance and direction from the listener. `instant`: set the pan at once (a new
-        // playback on this element) instead of gliding there from wherever the element's last playback was.
+        // Pushes every live setting (volume, mute, loop, speed, pan, rear) to the <audio> element. A placed voice's
+        // volume, pan and rear also follow its distance and direction from the listener. `instant`: set the direction
+        // at once (a new playback on this element) instead of gliding there from wherever the element's last playback was.
         _apply(instant) {
             const el = this.element;
-            let vol = this._volume * this.owner.volume * MAL._volumeFor(this.owner.group), pan = this.pan;
-            if (this._at) { const p = MAL.proximity(this._at.x, this._at.y, this._at.hearing); vol *= p.volume; pan = p.pan; }
+            let vol = this._volume * this.owner.volume * MAL._volumeFor(this.owner.group), pan = this.pan, rear = this.rear;
+            if (this._at) { const p = MAL.proximity(this._at.x, this._at.y, this._at.hearing); vol *= p.volume; pan = p.pan; rear = p.rear; }
             el.volume = clamp(vol, 0, 1);
             el.muted  = !!(this.owner.muted || MAL.muted);
             const lp = this.loop, rt = this.rate;
             if (el.loop !== lp) el.loop = lp;
             if (el.playbackRate !== rt) el.playbackRate = rt;
-            if (pan || this._at || MAL._routes.has(el)) MAL._panElement(el, pan, instant, !!this._at);
+            if (pan || rear || this._at || MAL._routes.has(el)) MAL._panElement(el, pan, rear, instant, !!this._at);
         }
 
         _start() {
@@ -937,13 +947,15 @@
         setRate(r)    { this.rate = r; return this; }
         setLoop(b)    { this.loop = b; return this; }
         setPan(p)     { this.pan = p; return this; }
+        setRear(r)    { this.rear = r; return this; }
 
-        /** Change several settings at once, live: { volume, rate, loop, pan, x, y (+ hearing), onend }. The playback keeps going from where it is. */
+        /** Change several settings at once, live: { volume, rate, loop, pan, rear, x, y (+ hearing), onend }. The playback keeps going from where it is. */
         adjust(o = {}) {
             if (o.volume != null) this._volume = clamp(o.volume, 0, 1);
             if (o.rate   != null) this._rate = o.rate;
             if (o.loop   != null) this._loop = !!o.loop;
             if (o.pan    != null) this._pan = clamp(+o.pan || 0, -1, 1);
+            if (o.rear   != null) this._rear = clamp(+o.rear || 0, 0, 1);
             if (o.x != null && o.y != null) this._at = { x: +o.x || 0, y: +o.y || 0, hearing: Object.assign({}, this._at ? this._at.hearing : {}, hearingOf(o)) };
             if (o.onend  !== undefined) this.onend = o.onend;
             this._apply();
@@ -974,7 +986,8 @@
      * The spec fields (layers, vary, variants, length, seed) go in opts with the other options, or as opts.synth.
      * With several versions (`vary` / `variants`), each play() picks one at random (play({ variant: i }) picks one).
      *
-     * opts: name, volume (0..1), loop, rate, pan (-1 left .. 1 right), group ('sfx' default, 'music' ...),
+     * opts: name, volume (0..1), loop, rate, pan (-1 left .. 1 right), rear (0 in front .. 1 behind: muffled),
+     *       group ('sfx' default, 'music' ...),
      *       pool (max overlapping plays; default 4, music default 1),
      *       onBusy ('steal' = restart the oldest voice [default] | 'ignore'),
      *       livePlayer (true = one playback only: play() while it is playing never stacks or
@@ -993,6 +1006,7 @@
             this._loop    = !!opts.loop;
             this._rate    = opts.rate != null ? opts.rate : 1;
             this._pan     = clamp(+opts.pan || 0, -1, 1);
+            this._rear    = clamp(+opts.rear || 0, 0, 1);
             this._muted   = false;
             this._live    = !!opts.livePlayer;
             this.poolSize = opts.pool != null ? opts.pool : (this._group === 'music' ? 1 : 4);
@@ -1082,7 +1096,7 @@
             this._resolve(this);
         }
 
-        // volume / rate / pan / loop / muted / group / livePlayer can be assigned at any time:
+        // volume / rate / pan / rear / loop / muted / group / livePlayer can be assigned at any time:
         // playing voices pick the change up instantly and keep playing (nothing restarts).
         get volume() { return this._volume; }
         set volume(v) { this._volume = clamp(v, 0, 1); this._refresh(); }
@@ -1090,6 +1104,8 @@
         set rate(r) { this._rate = r; this._refresh(); }
         get pan() { return this._pan; }
         set pan(p) { this._pan = clamp(+p || 0, -1, 1); this._refresh(); }
+        get rear() { return this._rear; }
+        set rear(r) { this._rear = clamp(+r || 0, 0, 1); this._refresh(); }
         get loop() { return this._loop; }
         set loop(b) { this._loop = !!b; this._refresh(); }
         get muted() { return this._muted; }
@@ -1206,16 +1222,19 @@
         setRate(r)   { this.rate = r; return this; }
         /** Change the stereo pan, -1 (left) .. 1 (right); playing voices follow it live (unless given their own pan). */
         setPan(p)    { this.pan = p; return this; }
+        /** Change how far behind the listener it sounds, 0 (in front) .. 1 (straight behind: muffled); voices follow it live. */
+        setRear(r)   { this.rear = r; return this; }
         /** Turn looping on or off (a playing voice carries on and starts/stops repeating at its next end). */
         setLoop(b)   { this.loop = b; return this; }
         mute()   { this.muted = true;  return this; }
         unmute() { this.muted = false; return this; }
 
-        /** Change several settings at once, live: { volume, rate, pan, loop, muted, group, livePlayer }. Nothing restarts. */
+        /** Change several settings at once, live: { volume, rate, pan, rear, loop, muted, group, livePlayer }. Nothing restarts. */
         adjust(o = {}) {
             if (o.volume     != null) this._volume = clamp(o.volume, 0, 1);
             if (o.rate       != null) this._rate = o.rate;
             if (o.pan        != null) this._pan = clamp(+o.pan || 0, -1, 1);
+            if (o.rear       != null) this._rear = clamp(+o.rear || 0, 0, 1);
             if (o.loop       != null) this._loop = !!o.loop;
             if (o.muted      != null) this._muted = !!o.muted;
             if (o.group      != null) this._group = o.group;
@@ -1234,7 +1253,7 @@
         }
 
         clone(overrides = {}) {
-            const o = Object.assign({}, this._opts, { volume: this.volume, loop: this.loop, rate: this.rate, pan: this.pan, group: this.group, livePlayer: this._live, name: null });
+            const o = Object.assign({}, this._opts, { volume: this.volume, loop: this.loop, rate: this.rate, pan: this.pan, rear: this.rear, group: this.group, livePlayer: this._live, name: null });
             if (this.synth) o.synth = this.synth;      // a synth renders its own copy (dispose() frees each one's WAVs)
             return new SoundObject(this.synth ? 'synth' : this.sources, Object.assign(o, overrides));
         }
@@ -1295,7 +1314,7 @@
         muted: false,                // global mute
         fileAudioAccess: false,      // true = this page may pan file:// audio files too (an app with file access)
         listener: { x: 0, y: 0 },    // where placed sounds are heard from (setSoundListener)
-        spatial: { range: 800, near: 0, curve: null, width: null, maxPan: 0.8 },   // hearing defaults (soundProximity)
+        spatial: { range: 800, near: 0, curve: null, width: null, maxPan: 0.8, maxRear: 0.6 },   // hearing defaults (soundProximity)
 
         // ---- registries (named assets are filed here automatically) ----
         images: {}, sprites: {}, sounds: {},
@@ -1305,7 +1324,7 @@
         _voices: new Set(), _pending: new Set(),
         _audio: undefined,           // the AudioContext that pans sounds (made on first use; null = none here)
         _wantsPan: false,            // a sound wanted to pan before the first click: make the context on it
-        _routes: new WeakMap(),      // <audio> element -> { ctx, panner, gain, pan } once routed to be panned
+        _routes: new WeakMap(),      // <audio> element -> { ctx, shelf, panner, gain, pan, rear } once routed to be panned
         _unroutable: new WeakSet(),  // elements that couldn't be routed (they keep playing straight out)
         _vol: { master: 1, groups: {} },
         _total: 0, _done: 0, _all: new Set(),
@@ -1454,23 +1473,27 @@
         getListener() { return { x: MAL.listener.x, y: MAL.listener.y }; },
 
         /**
-         * How a sound at (x, y) is heard by the listener: { distance, volume 0..1, pan -1..1 }.
+         * How a sound at (x, y) is heard by the listener: { distance, volume 0..1, pan -1..1, rear 0..1 }.
          * hearing (each optional; the defaults are MALEngine.spatial):
          *   range     distance from which it can't be heard (0: heard everywhere at full volume)
          *   near      distance up to which it's at full volume; from there it fades in a straight line to `range`
          *   curve     function(distance, range) -> 0..1: replaces the straight fade inside the range
-         *   width     how far to the side a sound must be to get its full direction; nearer ones lean less, so a
-         *             sound right where the listener is is in both ears (default range / 4)
+         *   width     how far away a sound must be to get its full direction; nearer ones lean less, so a sound
+         *             right where the listener is is in both ears and not muffled (default range / 4)
          *   maxPan    how far to one side a sound can go, 0..1 (default 0.8: the far ear still hears a little)
+         *   maxRear   how muffled a sound straight behind the listener gets, 0..1 (default 0.6; 1 = its treble 24 dB
+         *             quieter, 0 = never muffled: left / right only)
          *   listener  { x, y } to measure from instead of the listener
-         * The direction is left / right only: the listener faces up the screen, so a sound straight above or below
-         * is centred.
+         * Direction: the listener faces up the screen (y grows down it, as on a canvas). A sound to its left or right
+         * is heard on that side (pan); one below it is behind it and sounds muffled (rear); one above it is in front:
+         * centred and clear. Anywhere in between mixes the two (down and to the left: left ear, a little muffled).
          */
         proximity(x, y, hearing = {}) {
             const s = MAL.spatial, L = hearing.listener || MAL.listener;
             const pick = (k) => (hearing[k] != null ? hearing[k] : s[k]);
             const range = +pick('range') || 0, near = Math.max(0, +pick('near') || 0), curve = pick('curve');
             const width = pick('width') != null ? +pick('width') : range / 4, maxPan = clamp(+pick('maxPan') || 0, 0, 1);
+            const maxRear = clamp(+pick('maxRear') || 0, 0, 1);
             const dx = (+x || 0) - L.x, dy = (+y || 0) - L.y, distance = Math.hypot(dx, dy);
             let volume = 1;
             if (range > 0) {
@@ -1480,7 +1503,8 @@
             }
             const lean = width > 0 ? Math.min(1, distance / width) : 1;
             const pan = distance > 0 ? clamp((dx / distance) * lean * maxPan, -1, 1) : 0;
-            return { distance, volume, pan };
+            const rear = distance > 0 && dy > 0 ? clamp((dy / distance) * lean * maxRear, 0, 1) : 0;
+            return { distance, volume, pan, rear };
         },
 
         /** Can this sound (a SoundObject, a SoundVoice or a path) be panned here? If not, it plays centred. */
@@ -1538,9 +1562,9 @@
                 for (const ev of UNLOCK_EVENTS) document.addEventListener(ev, again, true);
             }
         },
-        // Routes an <audio> element through Web Audio, once, so it can be panned: element -> StereoPanner (mono in:
-        // a sound in the world comes from one point) -> gain -> speakers. Null when it can't be: it keeps playing
-        // straight out, centred.
+        // Routes an <audio> element through Web Audio, once, so it can be panned: element -> high shelf (muffles it
+        // when it's behind the listener: rear) -> StereoPanner -> gain -> speakers. Both work on the sound made mono (a
+        // sound in the world comes from one point). Null when it can't be: it keeps playing straight out, centred.
         _route(el) {
             const have = MAL._routes.get(el);
             if (have) return have;
@@ -1552,9 +1576,15 @@
             if (!ctx || ctx.state !== 'running' || !(ctx.currentTime > 0) || typeof ctx.createStereoPanner !== 'function') return null;
             try {
                 const source = ctx.createMediaElementSource(el), panner = ctx.createStereoPanner(), gain = ctx.createGain();
+                const shelf = typeof ctx.createBiquadFilter === 'function' ? ctx.createBiquadFilter() : null;   // (without one it still pans)
                 panner.channelCount = 1; panner.channelCountMode = 'explicit';
-                source.connect(panner); panner.connect(gain); gain.connect(ctx.destination);
-                const r = { ctx, panner, gain, pan: 0 };
+                if (shelf) {
+                    shelf.type = 'highshelf'; shelf.frequency.value = REAR_SHELF_HZ; shelf.gain.value = 0;   // 0 dB: flat
+                    shelf.channelCount = 1; shelf.channelCountMode = 'explicit';
+                    source.connect(shelf); shelf.connect(panner);
+                } else source.connect(panner);
+                panner.connect(gain); gain.connect(ctx.destination);
+                const r = { ctx, shelf, panner, gain, pan: 0, rear: 0 };
                 MAL._routes.set(el, r);
                 return r;
             } catch (e) {
@@ -1565,21 +1595,24 @@
         },
         // Points a routed element's sound. Equal-power pan, with the gain set so the nearer ear keeps the sound's own
         // volume: centred it is exactly as loud as a sound that was never panned, and panning never makes it louder.
+        // `rear` 0..1 turns its treble down for being behind the listener (the shelf: REAR_DB at 1, flat at 0).
         // `force`: route it even while it's centred (a placed sound: it will move). `instant`: no glide.
-        _panElement(el, pan, instant, force) {
-            pan = clamp(+pan || 0, -1, 1);
+        _panElement(el, pan, rear, instant, force) {
+            pan = clamp(+pan || 0, -1, 1); rear = clamp(+rear || 0, 0, 1);
             let r = MAL._routes.get(el);
             if (!r) {
-                if (!pan && !force) return;           // centred and never routed: plays straight out, as always
+                if (!pan && !rear && !force) return;  // centred, in front and never routed: plays straight out, as always
                 r = MAL._route(el);
                 if (!r) return;                        // can't pan here (see _routable): plays centred
                 instant = true;
             }
             if (r.ctx.state !== 'running') MAL._resumeAudio();
-            if (!instant && Math.abs(r.pan - pan) < 0.002) return;
-            r.pan = pan;
+            if (!instant && Math.abs(r.pan - pan) < 0.002 && Math.abs(r.rear - rear) < 0.002) return;
+            r.pan = pan; r.rear = rear;
             const th = (pan + 1) * Math.PI / 4, gain = 1 / Math.max(Math.cos(th), Math.sin(th)), t = r.ctx.currentTime;
-            for (const [param, v] of [[r.panner.pan, pan], [r.gain.gain, gain]]) {
+            const params = [[r.panner.pan, pan], [r.gain.gain, gain]];
+            if (r.shelf) params.push([r.shelf.gain, -REAR_DB * rear]);
+            for (const [param, v] of params) {
                 try {
                     if (instant) { param.cancelScheduledValues(t); param.setValueAtTime(v, t); }
                     else param.setTargetAtTime(v, t, PAN_GLIDE);
@@ -1774,6 +1807,7 @@
         par('loop', 'boolean', 'false', 'Repeat forever when played.'),
         par('rate', 'number', '1', 'Playback speed: 1 = normal, 2 = double speed (and higher pitch).'),
         par('pan', 'number -1..1', '0', 'Stereo direction: -1 = left, 0 = centre, 1 = right. See help("proximity").'),
+        par('rear', 'number 0..1', '0', 'How far behind the listener it comes from: 0 = in front or beside it, 1 = straight behind (muffled: its treble turned down). See help("proximity").'),
         par('group', 'string', '"sfx"', 'Volume group. Use any name; "music" is the usual second group. See setGroupVolume.'),
         par('pool', 'number', '4 (music group: 1)', 'How many copies may play at once. Each play() uses a free copy.'),
         par('onBusy', '"steal" | "ignore"', '"steal"', 'When every copy in the pool is busy: "steal" restarts the oldest one, "ignore" skips the new play().'),
@@ -1787,8 +1821,9 @@
         par('loop', 'boolean', 'the sound\'s loop', 'Repeat this playback forever.'),
         par('rate', 'number', 'the sound\'s rate', 'Playback speed for this playback.'),
         par('pan', 'number -1..1', 'the sound\'s pan', 'Stereo direction of this playback (-1 left, 1 right).'),
-        par('x, y', 'number', 'none', 'Places this playback in the world: it gets quieter with its distance from the listener (setSoundListener) and comes from its direction. Move it with voice.moveTo(x, y). See help("proximity").'),
-        par('range, near, curve, width, maxPan', 'see soundProximity', 'MALEngine.spatial', 'How a placed playback is heard (its hearing settings).'),
+        par('rear', 'number 0..1', 'the sound\'s rear', 'How far behind the listener this playback comes from (0 in front, 1 straight behind: muffled).'),
+        par('x, y', 'number', 'none', 'Places this playback in the world: it gets quieter with its distance from the listener (setSoundListener) and comes from its direction (left / right, and muffled when it is below the listener: behind it). Move it with voice.moveTo(x, y). See help("proximity").'),
+        par('range, near, curve, width, maxPan, maxRear', 'see soundProximity', 'MALEngine.spatial', 'How a placed playback is heard (its hearing settings).'),
         par('start', 'number', '0 (or the position set by sound.seek() before play)', 'Start position in seconds.'),
         par('onend', 'function(voice)', 'none', 'Called when the sound reaches its natural end (not when stopped).'),
         par('restart', 'boolean', 'false', 'livePlayer sounds only: jump back to "start" (default 0) instead of carrying on from where it is.'),
@@ -1867,20 +1902,21 @@
             'Formats: pass a list of fallbacks, newSound(["a.ogg", "a.mp3"]); the first one the browser can play is used.',
             'Fades: sound.fadeTo(0.2, 2)   voice.fadeTo(0, 1, true)  (true = stop at the end).',
             'Fast-forward / rewind / jump: sound.skip(10)  sound.skip(-10)  sound.currentTime = 45  sound.progress = 0.5  (works on a playing sound without restarting it; set before play() to choose where it starts).',
-            'Direction: boom.play({ pan: -0.5 }), or place sounds in the world: setSoundListener(px, py); growl.play({ x, y, range: 500 }). See help("proximity").',
+            'Direction: boom.play({ pan: -0.5, rear: 0.3 }), or place sounds in the world: setSoundListener(px, py); growl.play({ x, y, range: 500 }). See help("proximity").',
             'Works from file:// (plain <audio> elements; no Web Audio decoding is used). The one exception is panning audio files: help("proximity").',
             'Made-up sounds with no file: new SoundObject("synth", { layers: [...] }). See help("synth").',
             'See also: newSound, SoundObject, SoundVoice, synth, livePlayer, proximity, setMasterVolume, setGroupVolume, muteAll.'] },
-        proximity: { kind: 'guide', sig: 'proximity', sum: 'Direction (stereo pan) and sounds placed in the world.', body: [
+        proximity: { kind: 'guide', sig: 'proximity', sum: 'Direction (left / right, and behind) and sounds placed in the world.', body: [
             'Pan a sound left or right:  boom.play({ pan: -0.6 })   voice.pan = 0.3   sound.pan = 1   (-1 left, 0 centre, 1 right; live).',
+            'Put it behind the listener:  boom.play({ rear: 0.5 })   voice.rear = 1   (0 in front or beside it, 1 straight behind; live). Behind = muffled, the way ears hear a sound from behind.',
             'Or place sounds in the world and let the library work out how they sound from where the listener is:',
-            '  setSoundListener(player.x, player.y);                            // whenever the listener moves',
+            '  setSoundListener(cam.x, cam.y);                                  // whenever the listener moves (the middle of the view, the player...)',
             '  const v = growl.play({ x: wolf.x, y: wolf.y, range: 500 });      // quieter with distance, from its direction',
             '  v.moveTo(wolf.x, wolf.y);                                        // as the wolf moves',
-            'Doing your own volume? Ask for the numbers:  const h = soundProximity(x, y, { range: 500 });  voice.volume = h.volume;  voice.pan = h.pan;',
-            'Hearing settings (play options, voice.moveTo(x, y, hearing), soundProximity): range, near, curve(distance, range), width, maxPan. Defaults: MALEngine.spatial.',
-            'Left / right only: the listener faces up the screen, so a sound straight above or below it is centred. A sound right where the listener is is in both ears; the farther to the side, the more it leans (width), up to maxPan.',
-            'How: a sound is routed through Web Audio (a StereoPanner) the first time it pans. Centred it is exactly as loud as before, and panning never makes it louder.',
+            'Doing your own volume? Ask for the numbers:  const h = soundProximity(x, y, { range: 500 });  voice.adjust({ volume: h.volume, pan: h.pan, rear: h.rear });',
+            'Hearing settings (play options, voice.moveTo(x, y, hearing), soundProximity): range, near, curve(distance, range), width, maxPan, maxRear. Defaults: MALEngine.spatial.',
+            'Every direction: the listener faces up the screen (y grows down it). A sound to its left or right is heard on that side, up to maxPan; one below it is behind it and muffled, up to maxRear; one above it is in front: centred and clear. In between, both: down-left = left ear, a little muffled. A sound right where the listener is is in both ears; the farther from it, the more it leans and muffles, in full from `width` away.',
+            'How: a sound is routed through Web Audio (a high shelf for behind, then a StereoPanner) the first time it pans. Centred and in front it is exactly as it was, and panning never makes it louder.',
             'Browser limit: a page opened from disk (file://) cannot pan audio FILES (the browser would mute them), so they play centred and a one-time console note says so. Sounds made in the page (blob: / data: URIs, embedAsset) pan anywhere, and everything pans over http (any local server). An app that does have file access can set MALEngine.fileAudioAccess = true.',
             'canPanSound(sound) tells you whether a sound will pan here.',
             'See also: setSoundListener, soundProximity, canPanSound, SoundVoice.moveTo, audio.'] },
@@ -2010,11 +2046,12 @@
         setSoundListener: { kind: 'function', group: 'Audio', sig: 'setSoundListener(x, y)', sum: 'Sets where placed sounds are heard from (the player, the camera...). Placed voices update at once.', params: [par('x', 'number', undefined, 'World position, horizontal.'), par('y', 'number', undefined, 'World position, vertical.')], ret: 'MALEngine (chainable)', ex: 'setSoundListener(player.x, player.y);', see: ['proximity', 'soundProximity'] },
         getSoundListener: { kind: 'function', group: 'Audio', sig: 'getSoundListener()', sum: 'Where the listener is.', params: [], ret: '{ x, y }', ex: 'const ears = getSoundListener();', see: ['setSoundListener'] },
         soundProximity: { kind: 'function', group: 'Audio', sig: 'soundProximity(x, y, hearing = {})', sum: 'How a sound at (x, y) is heard from the listener: its distance, volume and direction. Placed voices use it; call it yourself to drive your own volume.',
-            params: [par('x', 'number', undefined, 'Where the sound is, horizontal.'), par('y', 'number', undefined, 'Where the sound is, vertical.'),
+            params: [par('x', 'number', undefined, 'Where the sound is, horizontal.'), par('y', 'number', undefined, 'Where the sound is, vertical (down the screen = behind the listener).'),
                 par('hearing.range', 'number', 'MALEngine.spatial.range (800)', 'Distance from which it cannot be heard; 0 = heard everywhere at full volume.'), par('hearing.near', 'number', '0', 'Full volume up to this distance, then a straight fade to range.'),
-                par('hearing.curve', 'function(distance, range) -> 0..1', 'none', 'Your own fade inside the range (beyond it the volume is still 0).'), par('hearing.width', 'number', 'range / 4', 'How far to the side a sound must be for its full direction; nearer sounds lean less.'),
-                par('hearing.maxPan', 'number 0..1', '0.8', 'How far to one side a sound can go.'), par('hearing.listener', '{ x, y }', 'the listener', 'Measure from here instead.')],
-            ret: '{ distance, volume 0..1, pan -1..1 }', ex: 'const h = soundProximity(wolf.x, wolf.y, { range: 500 });\nvoice.volume = h.volume;  voice.pan = h.pan;', see: ['proximity', 'setSoundListener'] },
+                par('hearing.curve', 'function(distance, range) -> 0..1', 'none', 'Your own fade inside the range (beyond it the volume is still 0).'), par('hearing.width', 'number', 'range / 4', 'How far away a sound must be for its full direction; nearer sounds lean and muffle less.'),
+                par('hearing.maxPan', 'number 0..1', '0.8', 'How far to one side a sound can go.'), par('hearing.maxRear', 'number 0..1', '0.6', 'How muffled a sound straight behind (below) the listener gets: 1 = its treble 24 dB quieter, 0 = never (left / right only).'),
+                par('hearing.listener', '{ x, y }', 'the listener', 'Measure from here instead.')],
+            ret: '{ distance, volume 0..1, pan -1..1, rear 0..1 }', ex: 'const h = soundProximity(wolf.x, wolf.y, { range: 500 });\nvoice.adjust({ volume: h.volume, pan: h.pan, rear: h.rear });', see: ['proximity', 'setSoundListener'] },
         canPanSound: { kind: 'function', group: 'Audio', sig: 'canPanSound(sound)', sum: 'Whether a sound really pans on this page (if not, it plays centred). False for audio files on a page opened from disk (file://).', params: [par('sound', 'SoundObject | SoundVoice | string', undefined, 'A sound, one playback of it, or a path.')], ret: 'boolean', ex: 'if (!canPanSound(growl)) console.log("growl plays centred here");', see: ['proximity'] },
 
         // ============ help ============
@@ -2026,7 +2063,7 @@
             props: [prp('VERSION', 'string', 'Library version.'), prp('libraryName', 'string', 'The key used in window.libraries: "MALEngine_graphics".'), prp('isFileProtocol', 'boolean', 'Same as runningFromDisk().'),
                 prp('basePath', 'string', 'The asset path prefix (set it with setAssetPath()).'), prp('embedded', 'object', 'name -> data-URI table filled by embedAsset().'), prp('showMissing', 'boolean', 'Missing-image marker on/off (showMissingImages()).'),
                 prp('muted', 'boolean', 'Global mute flag (muteAll()).'), prp('images / sprites / sounds', 'object', 'The registries (imageAssets / spriteAssets / soundAssets).'),
-                prp('listener', '{ x, y }', 'Where placed sounds are heard from (setSoundListener()).'), prp('spatial', 'object', 'Hearing defaults for placed sounds: { range: 800, near: 0, curve: null, width: null (= range / 4), maxPan: 0.8 }. Edit it to change them.'),
+                prp('listener', '{ x, y }', 'Where placed sounds are heard from (setSoundListener()).'), prp('spatial', 'object', 'Hearing defaults for placed sounds: { range: 800, near: 0, curve: null, width: null (= range / 4), maxPan: 0.8, maxRear: 0.6 }. Edit it to change them.'),
                 prp('fileAudioAccess', 'boolean', 'false. Set true only where a page opened from disk may route its audio files (an app with file access), so they pan too. See help("proximity").'),
                 prp('names', 'string[]', 'Names of every global the library offers.'), prp('globals', 'object', 'name -> value of every global, even ones that could not be put on window because the name was taken.'),
                 prp('Image / Sprite / Audio / Voice / Error', 'class', 'ImageObject / SpriteObject / SoundObject / SoundVoice / graphicsError.'),
@@ -2095,6 +2132,7 @@
             params: SOUND_OPTS, ctor: 'new SoundObject(src, opts) - normally made with newSound(src, opts)',
             props: [prp('name', 'string | null', 'Registry name.'), prp('group', 'string', 'Volume group (assign any time - playing voices update instantly).'), prp('volume', 'number 0..1', 'Base volume. Assign any time: playing voices update instantly and keep playing.'), prp('loop', 'boolean', 'Looping. Assign any time: a playing voice follows it live (unless that voice was given its own loop).'), prp('rate', 'number', 'Playback speed. Assign any time: playing voices update instantly, no restart.'),
                 prp('pan', 'number -1..1', 'Stereo direction (-1 left, 0 centre, 1 right). Assign any time: playing voices follow it live (unless given their own pan, or placed in the world). See help("proximity").'),
+                prp('rear', 'number 0..1', 'How far behind the listener it comes from (0 in front or beside it, 1 straight behind: muffled). Assign any time: playing voices follow it live (unless given their own rear, or placed in the world). See help("proximity").'),
                 prp('muted', 'boolean', 'This sound is muted (assign, or mute() / unmute()).'), prp('livePlayer', 'boolean', 'true = one never-stacking playback (see help("livePlayer")). Assign any time.'), prp('voice', 'SoundVoice | null', 'The current playback (playing or paused), or null. With livePlayer this is THE playback (read-only).'), prp('poolSize', 'number', 'Max overlapping copies.'), prp('onBusy', '"steal" | "ignore"', 'What to do when the pool is full.'), prp('sources', 'string[]', 'The paths given.'), prp('url', 'string', 'The path actually used (first playable format).'),
                 prp('loaded', 'boolean', 'true once the browser has loaded enough to play.'), prp('failed', 'boolean', 'true if loading failed.'), prp('unverified', 'boolean', 'true if the browser never confirmed loading (some phones wait for a tap) - it will still try to play.'),
                 prp('error', 'graphicsError | null', 'The load error, if any.'), prp('ready', 'Promise', 'Resolves (never rejects) when loading has finished.'), prp('element', 'HTMLAudioElement', 'The first underlying <audio> element.'),
@@ -2110,8 +2148,9 @@
                 setVolume: mth('setVolume(v)', 'Sets the base volume; playing voices update immediately (same as assigning sound.volume).', [par('v', 'number 0..1', undefined, 'New volume.')], 'this (chainable)', 'theme.setVolume(0.3);'),
                 setRate: mth('setRate(r)', 'Sets the playback speed; playing voices update immediately without restarting (same as assigning sound.rate).', [par('r', 'number', undefined, '1 = normal, 2 = double speed.')], 'this (chainable)', 'engine.setRate(1 + speed / 100);'),
                 setPan: mth('setPan(p)', 'Sets the stereo direction; playing voices follow it live (same as assigning sound.pan).', [par('p', 'number -1..1', undefined, '-1 = left, 0 = centre, 1 = right.')], 'this (chainable)', 'engine.setPan(-0.4);'),
+                setRear: mth('setRear(r)', 'Sets how far behind the listener it sounds; playing voices follow it live (same as assigning sound.rear).', [par('r', 'number 0..1', undefined, '0 = in front or beside it, 1 = straight behind (muffled).')], 'this (chainable)', 'engine.setRear(0.5);'),
                 setLoop: mth('setLoop(b)', 'Turns looping on or off live. A playing voice carries on and repeats (or stops repeating) at its next end.', [par('b', 'boolean', undefined, 'true = repeat.')], 'this (chainable)', 'theme.setLoop(false);'),
-                adjust: mth('adjust(settings)', 'Changes several settings at once, live, without restarting anything.', [par('settings.volume', 'number 0..1', 'unchanged', 'Base volume.'), par('settings.rate', 'number', 'unchanged', 'Playback speed.'), par('settings.pan', 'number -1..1', 'unchanged', 'Stereo direction.'), par('settings.loop', 'boolean', 'unchanged', 'Looping.'), par('settings.muted', 'boolean', 'unchanged', 'Mute this sound.'), par('settings.group', 'string', 'unchanged', 'Volume group.'), par('settings.livePlayer', 'boolean', 'unchanged', 'Turn livePlayer mode on or off.')], 'this (chainable)', 'hum.adjust({ volume: 0.3, rate: 1.2 });'),
+                adjust: mth('adjust(settings)', 'Changes several settings at once, live, without restarting anything.', [par('settings.volume', 'number 0..1', 'unchanged', 'Base volume.'), par('settings.rate', 'number', 'unchanged', 'Playback speed.'), par('settings.pan', 'number -1..1', 'unchanged', 'Stereo direction.'), par('settings.rear', 'number 0..1', 'unchanged', 'How far behind the listener (muffled).'), par('settings.loop', 'boolean', 'unchanged', 'Looping.'), par('settings.muted', 'boolean', 'unchanged', 'Mute this sound.'), par('settings.group', 'string', 'unchanged', 'Volume group.'), par('settings.livePlayer', 'boolean', 'unchanged', 'Turn livePlayer mode on or off.')], 'this (chainable)', 'hum.adjust({ volume: 0.3, rate: 1.2 });'),
                 mute: mth('mute()', 'Mutes this sound only.', [], 'this (chainable)', 'boom.mute();'),
                 unmute: mth('unmute()', 'Reverses mute().', [], 'this (chainable)', 'boom.unmute();'),
                 fadeTo: mth('fadeTo(v, seconds, stopAtEnd = false)', 'Gradually changes the base volume (all copies).', [par('v', 'number 0..1', undefined, 'Target volume.'), par('seconds', 'number', undefined, 'How long the fade takes.'), par('stopAtEnd', 'boolean', 'false', 'true = stop the sound when the fade finishes (fade-out).')], 'this (chainable)', 'theme.fadeTo(0, 2, true);   // fade out over 2s, then stop'),
@@ -2124,6 +2163,7 @@
             ctor: 'Made by SoundObject.play() - not created directly.',
             props: [prp('owner', 'SoundObject', 'The sound this playback belongs to.'), prp('element', 'HTMLAudioElement', 'The <audio> element playing it.'), prp('volume', 'number 0..1', 'Volume of this playback. Assign any time - updates instantly, playback continues.'), prp('loop', 'boolean', 'Repeats forever. Follows the sound\'s loop until you set it on the voice; assign any time.'), prp('rate', 'number', 'Playback speed. Follows the sound\'s rate until you set it on the voice; assign any time.'),
                 prp('pan', 'number -1..1', 'Stereo direction of this playback. Follows the sound\'s pan until you set it on the voice; assign any time. A placed voice gets it from its direction instead.'),
+                prp('rear', 'number 0..1', 'How far behind the listener this playback comes from (0 in front or beside it, 1 straight behind: muffled). Follows the sound\'s rear until you set it on the voice; assign any time. A placed voice gets it from its direction instead.'),
                 prp('placed', 'boolean', 'Placed in the world (play({ x, y }) or moveTo): its volume and direction follow from the listener (read-only).'), prp('x / y', 'number | null', 'Where a placed voice is (read-only: move it with moveTo).'),
                 prp('onend', 'function | null', 'Called as (voice) at the natural end.'), prp('state', '"playing" | "paused" | "ended"', 'Current state.'), prp('isPlaying', 'boolean', 'state is "playing" (read-only).'), prp('currentTime', 'number', 'Position in seconds. Assign it to fast-forward / rewind: voice.currentTime = 12.5.'), prp('progress', 'number 0..1', 'Position as a fraction of the length (assignable).'), prp('duration', 'number', 'Length in seconds (read-only).')],
             methods: {
@@ -2136,8 +2176,9 @@
                 setRate: mth('setRate(r)', 'Sets this playback\'s speed live (no restart).', [par('r', 'number', undefined, '1 = normal.')], 'this', 'v.setRate(0.8);'),
                 setLoop: mth('setLoop(b)', 'Turns looping of this playback on or off live.', [par('b', 'boolean', undefined, 'true = repeat.')], 'this', 'v.setLoop(true);'),
                 setPan: mth('setPan(p)', 'Sets this playback\'s stereo direction live.', [par('p', 'number -1..1', undefined, '-1 = left, 0 = centre, 1 = right.')], 'this', 'v.setPan(0.5);'),
-                moveTo: mth('moveTo(x, y, hearing)', 'Places this playback in the world at (x, y), or moves it there: its volume and direction then follow from where the listener is (setSoundListener), live. Call it as the thing making the sound moves. moveTo(null) takes it out of the world again.', [par('x', 'number | null', undefined, 'World position, horizontal (null = not placed any more).'), par('y', 'number', undefined, 'World position, vertical.'), par('hearing', 'object', 'unchanged', 'range, near, curve, width, maxPan - see soundProximity().')], 'this', 'v.moveTo(wolf.x, wolf.y);'),
-                adjust: mth('adjust(settings)', 'Changes several settings of this playback at once, live. The playback keeps going from where it is.', [par('settings.volume', 'number 0..1', 'unchanged', 'Volume of this playback.'), par('settings.rate', 'number', 'unchanged', 'Playback speed.'), par('settings.loop', 'boolean', 'unchanged', 'Looping.'), par('settings.pan', 'number -1..1', 'unchanged', 'Stereo direction.'), par('settings.x / settings.y', 'number', 'unchanged', 'Place / move it in the world (with any hearing settings).'), par('settings.onend', 'function(voice)', 'unchanged', 'Replace the natural-end callback (null removes it).')], 'this', 'v.adjust({ volume: 0.4, rate: 1.1 });'),
+                setRear: mth('setRear(r)', 'Sets how far behind the listener this playback sounds, live.', [par('r', 'number 0..1', undefined, '0 = in front or beside it, 1 = straight behind (muffled).')], 'this', 'v.setRear(1);'),
+                moveTo: mth('moveTo(x, y, hearing)', 'Places this playback in the world at (x, y), or moves it there: its volume and direction then follow from where the listener is (setSoundListener), live. Call it as the thing making the sound moves. moveTo(null) takes it out of the world again.', [par('x', 'number | null', undefined, 'World position, horizontal (null = not placed any more).'), par('y', 'number', undefined, 'World position, vertical.'), par('hearing', 'object', 'unchanged', 'range, near, curve, width, maxPan, maxRear - see soundProximity().')], 'this', 'v.moveTo(wolf.x, wolf.y);'),
+                adjust: mth('adjust(settings)', 'Changes several settings of this playback at once, live. The playback keeps going from where it is.', [par('settings.volume', 'number 0..1', 'unchanged', 'Volume of this playback.'), par('settings.rate', 'number', 'unchanged', 'Playback speed.'), par('settings.loop', 'boolean', 'unchanged', 'Looping.'), par('settings.pan', 'number -1..1', 'unchanged', 'Stereo direction.'), par('settings.rear', 'number 0..1', 'unchanged', 'How far behind the listener (muffled).'), par('settings.x / settings.y', 'number', 'unchanged', 'Place / move it in the world (with any hearing settings).'), par('settings.onend', 'function(voice)', 'unchanged', 'Replace the natural-end callback (null removes it).')], 'this', 'v.adjust({ volume: 0.4, rate: 1.1 });'),
                 fadeTo: mth('fadeTo(v, seconds, stopAtEnd = false)', 'Gradually changes this playback\'s volume.', [par('v', 'number 0..1', undefined, 'Target volume.'), par('seconds', 'number', undefined, 'Duration.'), par('stopAtEnd', 'boolean', 'false', 'true = stop when the fade finishes.')], 'this', 'v.fadeTo(0, 1, true);')
             }, see: ['SoundObject', 'audio'] },
 
@@ -2341,7 +2382,7 @@
         // ---- direction and proximity ----
         setSoundListener: bind(MAL.setListener),    // setSoundListener(x, y): where placed sounds are heard from
         getSoundListener: bind(MAL.getListener),    // -> { x, y }
-        soundProximity:   bind(MAL.proximity),      // soundProximity(x, y, hearing) -> { distance, volume, pan }
+        soundProximity:   bind(MAL.proximity),      // soundProximity(x, y, hearing) -> { distance, volume, pan, rear }
         canPanSound:      bind(MAL.canPan),         // canPanSound(sound) -> does it really pan on this page?
 
         // ---- help ----

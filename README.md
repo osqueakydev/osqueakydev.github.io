@@ -36,6 +36,12 @@ Script load order matters: `libs/p5.js` → `libs/MAL_Graphics_Engine.js` → `m
 
 ## Engine updates
 
+### 1.7.3: sounds from every direction
+- **Behind the listener** (`libs/MAL_Graphics_Engine.js`): besides `pan` (left / right), a sound has `rear` (0 in front, 1 straight behind), which muffles it the way ears hear a sound from behind (a high shelf turns its treble down by up to 24 dB; at 0 the sound is untouched). It works like `pan`: `play({ rear })`, `voice.rear`, `sound.rear`, `adjust({ rear })`, `setRear(r)`.
+- **Placed sounds** hear every direction: the listener faces up the screen, so a sound below it comes from behind (muffled, up to the new `maxRear` hearing setting, default 0.6), one above it from in front (centred and clear), and one to the side pans as before. `soundProximity(x, y, hearing)` now returns `{ distance, volume, pan, rear }`.
+- **World of Theaya** hears from the camera: the listener is the middle of `World.camera`'s view (`TheayaAudio.ears`), so a sound comes from where it is on the screen: left / right, north (in front) or south (behind).
+- `libs/MAL_Graphics_Engine.js` is now v1.7.3.
+
 ### 1.7.2: camera zoom, render range, page zoom and UI scale
 - **Camera zoom** (`male/Camera.js`): `camera.zoom` zooms the world like a page zoom (1 = 100%). `setZoom(v)` eases there at `zoomSpeed`, `zoomIn()` / `zoomOut()` step through the browser's 25%..500% levels, `zoomBy(factor)` and `resetZoom()`, all clamped to `minZoom` / `maxZoom`. Convert points with `camera.toWorld(sx, sy)` / `toScreen(wx, wy)`, and enter the world frame after `resetMatrix()` with `camera.applyTransform()`.
 - **Fixed field of view**: `camera.fixView(w, h, { fit, min, max, units })` sets how much of the world shows at zoom 1, whatever the window's size. Measured in the screen's own pixels by default, so the browser's page zoom can't change it.
