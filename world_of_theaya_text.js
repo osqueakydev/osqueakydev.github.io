@@ -876,6 +876,7 @@ const THEAYA_TEXT = {
     'inv.help':             { english:'Click two slots to swap  |  Drag to move  |  {shift}  |  Right-click: split', japanese:'2つクリックで交換｜ドラッグで移動｜{shift}｜右クリックで分割', dutch:'Klik op twee vakken om te wisselen  |  Sleep om te verplaatsen  |  {shift}  |  Rechtsklik: splitsen' },
     // with a controller (PadNav): {select} = the move ("Selection") bind, {nav} = the stick that goes through the slots, {split} = the wheel bind
     // (drawn with fitLine: when it's too long for the backpack panel, the last parts are left out, so {nav} comes last)
+    'inv.helpMobile':       { english:'Tap two slots to swap  |  Drag to move  |  Double-tap: hotbar <-> backpack, wear armor  |  Hold: split', japanese:'2つタップで交換｜ドラッグで移動｜ダブルタップ：ホットバー⇔バッグ・防具を着る｜長押しで分割', dutch:'Tik op twee vakken om te wisselen  |  Sleep om te verplaatsen  |  Dubbeltik: hotbar <-> rugzak, harnas aantrekken  |  Vasthouden: splitsen' },
     'inv.helpPad':          { english:'{select}: pick up / place  |  {quick}: quick move  |  {split}: split  |  {panel}: other panel  |  {nav}: move', japanese:'{select}：持つ・置く｜{quick}：クイック移動｜{split}：分割｜{panel}：パネル切り替え｜{nav}：移動', dutch:'{select}: oppakken / neerleggen  |  {quick}: snel verplaatsen  |  {split}: splitsen  |  {panel}: ander paneel  |  {nav}: bewegen' },
     'inv.handCrafting':     { english:'Crafting (hand)', japanese:'クラフト（手）', dutch:'Maken (met de hand)' },
     'armor.slot.head':      { english:'head', japanese:'頭', dutch:'hoofd' },
@@ -980,6 +981,29 @@ const THEAYA_TEXT = {
     'key.none':             { english:'(none)', japanese:'（なし）', dutch:'(geen)' },
     'key.on.keyboard':     { english:'{key}', japanese:'キーボードの{key}', dutch:'{key}' },   // a key named in a sentence (bindText / onDevice): Japanese says which device it is on (mouse binds already say "click")
     'key.on.controller':   { english:'{key}', japanese:'コントローラーの{key}', dutch:'{key}' },
+    'key.on.mobile':       { english:'{key}', japanese:'{key}', dutch:'{key}' },
+    // a mobile device's gestures and on-screen buttons (MobileUI): what text names instead of a key ("Tap the stone", "Press the backpack button")
+    'key.mobile.singletap': { english:'Tap', japanese:'タップ', dutch:'Tik op' },
+    'key.mobile.tap':       { english:'Tap', japanese:'タップ', dutch:'Tik op' },
+    'key.mobile.doubletap': { english:'Double-tap', japanese:'ダブルタップ', dutch:'Dubbeltik op' },
+    'key.mobile.hold':      { english:'Press and hold', japanese:'長押し', dutch:'Houd je vinger op' },
+    'key.mobile.hotbar':    { english:'tap a slot', japanese:'スロットをタップ', dutch:'tik op een vak' },
+    'key.mobile.button.inventory': { english:'the backpack button', japanese:'かばんボタン', dutch:'de rugzakknop' },
+    'key.mobile.button.use':       { english:'the Use button', japanese:'「使う」ボタン', dutch:'de gebruikknop' },
+    'key.mobile.button.skills':    { english:'the Skills button', japanese:'スキルボタン', dutch:'de vaardighedenknop' },
+    'key.mobile.button.sneak':     { english:'the Sneak button', japanese:'しのび足ボタン', dutch:'de sluipknop' },
+    'key.mobile.button.pause':     { english:'the pause button', japanese:'ポーズボタン', dutch:'de pauzeknop' },
+    'key.mobile.button.close':     { english:'×', japanese:'×', dutch:'×' },
+    'key.mobile.button.interact':  { english:'on it', japanese:'それ', dutch:'erop' },
+    // the on-screen buttons' labels, and the "turn your phone" screen
+    'mobile.pause':         { english:'Pause', japanese:'ポーズ', dutch:'Pauze' },
+    'mobile.skills':        { english:'Skills', japanese:'スキル', dutch:'Skills' },
+    'mobile.sneak':         { english:'Sneak', japanese:'しのび足', dutch:'Sluipen' },
+    'mobile.rotateTitle':   { english:'Landscape mode only', japanese:'横向きでのみプレイできます', dutch:'Alleen in liggende stand' },
+    'mobile.rotate':        { english:'World of Theaya can only be played with your device held sideways (landscape). Turn your phone or tablet on its side to keep playing.',
+                              japanese:'World of Theaya は端末を横向き（ランドスケープ）にした状態でのみプレイできます。スマートフォンやタブレットを横向きにして続けてください。',
+                              dutch:'World of Theaya kun je alleen spelen met je apparaat op zijn kant (liggend). Draai je telefoon of tablet een kwartslag om verder te spelen.' },
+    'mobile.rotatePaused':  { english:'The game is paused until you turn it.', japanese:'横向きにするまでゲームは一時停止しています。', dutch:'Het spel staat op pauze tot je hem draait.' },
 
     // ----- the Controls panel (pause menu > Controls): action names ('bind.<action>') and messages -----
     'bind.move':            { english:'Selection', japanese:'選択', dutch:'Selectie' },   // (walks to a cell / uses the held item there / attacks, and selects in menus)

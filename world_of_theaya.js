@@ -61,6 +61,8 @@ function setup(){
     // Controls: every action's default bind goes through the engine (world.defineBinds), then the player's
     // saved changes go on top. See THEAYA_BINDS / Binds (section 9, "Controls").
     Binds.install(world);
+    // Phones and tablets (World.device 'mobile'): touch gestures and on-screen buttons, see MobileUI (section 9, "Controls")
+    MobileUI.install(world);
     // Accounts (MALOnline, onlineConfig.js): cloud auto saves while signed in on the home page. See TheayaOnline (section 8).
     TheayaOnline.connect(world);
 }
@@ -188,12 +190,18 @@ const Difficulty = {
  *   zeawend       the Zeawend tester (ZeawendTester, section 9): a panel that opens on the game's first tick, U
  *                 shows / hides it. Type Latin spelling and see it drawn in the 'zeawend' font (male/zeawend.js)
  *                 with its readings (Latin, IPA, English, Japanese, Dutch); click a glyph in its table to add it
+ *   mobile        play as on a phone (MobileUI) on this computer: World.device reads 'mobile' (the on-screen buttons,
+ *                 the backpack button, tap / hold texts, the HUD's fit) and the mouse's left button is a finger: a click
+ *                 is a tap, holding it still a hold, a double-click a double tap, and moving it with no button down
+ *                 does nothing (a finger off the screen has no hover). The keyboard still works. A small window shows
+ *                 a phone's HUD size, an upright one the turn-sideways screen
  */
 const _devSecrets = {
     immortal:false,
-    audioTest:true,
+    audioTest:false,
     adminConsole:false,
     zeawend:false,
+    mobile:false,
 };
 
 
@@ -705,6 +713,37 @@ class sPickaxe extends sTool {
     }
 }
 
+/**
+ * A metal axe. Like sPickaxe, its tier is the material's tier + 1. Every wood is tier 2 or lower, so any metal axe
+ * chops them all; the higher tier makes it chop faster (see mining), and it hits a little harder than a stone axe.
+ *   new sAxe(name, material)
+ */
+class sAxe extends sTool {
+    static TYPE = 's_axe';
+    constructor(name = null, material = null){
+        const tier = material != null ? materialTier(material) + 1 : 0;
+        super(name ?? (material != null ? `${material}_axe` : null), material, 1.8 + 0.25 * tier, 60 + 45 * tier, ['wood', 'plant'], 7 + Math.floor(tier / 2));
+        const m = this.get('mining');
+        if(m){ m.tier = tier; m.classes = ['axe']; }
+        this.addTag('axe', 'mining', 'weapon');
+    }
+}
+
+/**
+ * A metal shovel (only iron is made into one). Its tier is the material's tier + 1, like sPickaxe.
+ *   new sShovel(name, material)
+ */
+class sShovel extends sTool {
+    static TYPE = 's_shovel';
+    constructor(name = null, material = null){
+        const tier = material != null ? materialTier(material) + 1 : 0;
+        super(name ?? (material != null ? `${material}_shovel` : null), material, 1.8 + 0.25 * tier, 60 + 45 * tier, SOIL_TAGS, 2);
+        const m = this.get('mining');
+        if(m){ m.tier = tier; m.classes = ['shovel']; }
+        this.addTag('shovel', 'mining');
+    }
+}
+
 /** A fishing rod's stats (see FISHING).   new FishingLine(tier) -> { tier, lure, success } */
 class FishingLine extends ItemComponent {
     static id = 'fishing';
@@ -734,7 +773,7 @@ class FishingRod extends Item {
     }
     get fishing(){ return this.get('fishing'); }
 }
-for(const cls of [BlockItem, Canteen, Bucket, CropSeedItem, sPickaxe, FishingRod]) Item.registerClass(cls);
+for(const cls of [BlockItem, Canteen, Bucket, CropSeedItem, sPickaxe, sAxe, sShovel, FishingRod]) Item.registerClass(cls);
 
 /** A bow / crossbow: range in cells, seconds between shots, damage multiplier. Shoots arrows. */
 class Launcher extends ItemComponent {
@@ -2964,9 +3003,10 @@ const __customDefine = {
         effective:['stone', 'ore'], //block types it works on (their '#type'). Default: pickaxe stone + ore, axe wood,
                             //  shovel dirt + sand + gravel, hoe dirt + grass
         damage:2,           //its hit as a weapon (defaults: pickaxe 2, axe 7, shovel 2, hoe 1)
-        material:'',        //pickaxe: a metal pickaxe made of this materialList metal. Its mining tier is the metal's + 1
-                            //  (so it mines the next ore up) and its speed / durability follow (sPickaxe); leave tier, speed
-                            //  and durability out. fishing_rod: the hook's metal; its tier sets the lure and catch chance (FISHING)
+        material:'',        //pickaxe / axe / shovel: a metal tool made of this materialList metal. Its mining tier is the
+                            //  metal's + 1 (so a pickaxe mines the next ore up) and its speed / durability follow (sPickaxe,
+                            //  sAxe, sShovel); leave tier, speed and durability out. fishing_rod: the hook's metal; its tier
+                            //  sets the lure and catch chance (FISHING)
         //canteen / bucket:
         capacity:3,         //water units it holds (a canteen is drunk from, a bucket waters farmland)
 
@@ -3759,18 +3799,20 @@ ELEMENT_TYPES.food = o => {
     }, Object.assign({ icon:'food' }, lookOf(o)));
 };
 
-/** Tools: the engine's mining tools (item.js), a metal pickaxe (sPickaxe), a fishing rod, a canteen or a bucket. */
+/** Tools: the engine's mining tools (item.js), a metal pickaxe / axe / shovel (sPickaxe, sAxe, sShovel), a fishing
+ *  rod, a canteen or a bucket. */
 const TOOL_CLASSES = { pickaxe: Pickaxe, axe: Axe, shovel: Shovel, hoe: Hoe };
+const METAL_TOOL_CLASSES = { pickaxe: sPickaxe, axe: sAxe, shovel: sShovel };
 const TOOL_KINDS = [...Object.keys(TOOL_CLASSES), 'fishing_rod', 'canteen', 'bucket'];
 ELEMENT_TYPES.tool = o => {
     const kind = o.tool ?? 'pickaxe';
     if(!TOOL_KINDS.includes(kind)) throw new Error(`defineElement('${o.id}'): unknown tool '${kind}' (use ${TOOL_KINDS.join(', ')}).`);
-    if(o.material != null && TOOL_CLASSES[kind] && kind !== 'pickaxe') console.warn(`defineElement('${o.id}'): only pickaxes are made of a metal yet; '${kind}' ignores its material.`);
+    if(o.material != null && TOOL_CLASSES[kind] && !METAL_TOOL_CLASSES[kind]) console.warn(`defineElement('${o.id}'): a '${kind}' isn't made of a metal yet; it ignores its material.`);
     Items.define(o.id, i => tagged(
           kind === 'fishing_rod' ? new FishingRod(i, o.material)
         : kind === 'canteen'     ? new Canteen(i, o.capacity)
         : kind === 'bucket'      ? new Bucket(i, o.capacity)
-        : kind === 'pickaxe' && o.material != null ? new sPickaxe(i, o.material)
+        : o.material != null && METAL_TOOL_CLASSES[kind] ? new METAL_TOOL_CLASSES[kind](i, o.material)
         : new TOOL_CLASSES[kind](i, o.tier, o.speed, o.durability, o.effective, o.damage), o),
         Object.assign({ icon: kind === 'fishing_rod' ? 'rod' : kind }, lookOf(o)));
 };
@@ -3963,8 +4005,8 @@ defineElements([
 
 /* ----- Tools (crafted at the workbench) ----- */
 // Pickaxe / Axe / Shovel / Hoe are the engine's item.js classes. Wooden tools are tier 1, stone tools tier 2.
-// A hoe tills grass into farmland, and its tier is the crop tier it can harvest. (Metal pickaxes and fishing rods
-// are made for every tool metal in section 6.)
+// A hoe tills grass into farmland, and its tier is the crop tier it can harvest. (Metal pickaxes, axes and fishing
+// rods are made for every tool metal in section 6, and the iron shovel there too.)
 defineElements([
     { id:'wooden_pickaxe', type:'tool', tool:'pickaxe', tier:1, speed:1.2, durability:50,  effective:['stone', 'ore'],  color:'#b98d55', icon:'pickaxe',
       recipe:{ input:{ '#planks':3, stick:2, ...bind(1) } } },
@@ -5128,6 +5170,14 @@ for(const m of materialsFor('tool')){
     defineElement({ id:`${m}_pickaxe`, type:'tool', tool:'pickaxe', material:m, color:MATERIAL_COLORS[m], icon:'pickaxe',
         recipe:{ input:{ [ingotOf(m)]:3, stick:2, ...bind(gearTier(m)) } } });
 }
+// Metal axes: one per tool metal (sAxe: tier the metal's + 1, so better metals chop faster).
+for(const m of materialsFor('tool')){
+    defineElement({ id:`${m}_axe`, type:'tool', tool:'axe', material:m, color:MATERIAL_COLORS[m], icon:'axe',
+        recipe:{ input:{ [ingotOf(m)]:3, stick:2, ...bind(gearTier(m)) } } });
+}
+// The one metal shovel: iron (sShovel). One ingot for the blade, like the stone shovel's one stone.
+defineElement({ id:'iron_shovel', type:'tool', tool:'shovel', material:'iron', color:MATERIAL_COLORS.iron, icon:'shovel',
+    recipe:{ input:{ [ingotOf('iron')]:1, stick:2, ...bind(gearTier('iron'), 1) } } });
 // Fishing rods: one per tool metal (the hook). The metal's tier sets the lure and catch chance (see FISHING).
 // One ingot for the hook, sticks for the rod, the tier's binding for the line.
 for(const m of materialsFor('tool')){
@@ -5908,7 +5958,7 @@ const sneakSpeed   = l => [1, 0.55, 0.65, 0.75][l] ?? 0.75;
 const stealthSight = l => [1, 0.7, 0.5, 0.3][l] ?? 0.3;
 
 /** Hold the keyboard's sneak key, or toggle it with the controller's (Pad.sneak). */
-function isSneaking(){ return skillLevel('hunter') > 0 && (Keys.down('default@sneak') || Pad.sneak) && !GameUI.inventoryOpen && !GameUI.station; }
+function isSneaking(){ return skillLevel('hunter') > 0 && (Keys.down('default@sneak') || Pad.sneak || MobileUI.sneak) && !GameUI.inventoryOpen && !GameUI.station; }
 /** Multiplier on how far creatures notice you (1 = normal). */
 const stealthMult = () => isSneaking() ? stealthSight(skillLevel('hunter')) : 1;
 function playerSpeed(){
@@ -9311,6 +9361,7 @@ function gameTick(dt){
     DevTools.tick();   // testing switches (_devSecrets): all off for players
     if(!GameUI.paused) openChoice();   // a level-up is waiting for its skill / upgrade pick
     handleInput();
+    MobileUI.refit();   // (a mobile device: the backpack / a station just opened or closed, so the UI fits it before this frame is drawn)
     if(GameUI.paused || GameUI.choice) return;   // the pause menu / level-up pick is open: nothing in the world moves
     if(Tutorial.active) Tutorial.tick();
     // walking speed follows Active Runner and sneaking right away (not just when a walk starts)
@@ -10447,13 +10498,13 @@ window.addEventListener('pagehide', () => { AutoSave.onHide(); ReloadResume.onPa
 /* ----- Input and the GameUI state ----- */
 
 /* ----- Mouse cursors -----
- * The game's own cursor images (Assets/world_of_theaya/cursors, see its README): 32 px PNGs, plus 64 px ones
+ * The game's own cursor images (Assets/world_of_theaya/images/cursors, see its README): 32 px PNGs, plus 64 px ones
  * for high-DPI screens through CSS image-set. Cursor.set(kind) swaps the page's cursor (only when it changes);
  * the HUD picks the kind every frame (Cursor.update in hudLayer.render, from what is under the mouse).
  * `fallback` is the browser's own cursor, used while an image loads or if it can't.
  */
 const Cursor = {
-    dir: 'Assets/world_of_theaya/cursors/',
+    dir: 'Assets/world_of_theaya/images/cursors/',
     /** On-screen size in CSS pixels: 24 or 32 (the folders that exist; each also needs its double for high-DPI screens). */
     size: 24,
     /** Hotspots are in 32 px coordinates (as in cursors.json `hotspot32`) and scale with `size`. */
@@ -10530,6 +10581,7 @@ const Cursor = {
     pick(){
         if(Menu.launching || !Loading.hidden || SaveGame.busy) return 'wait';
         if(GameUI.press && GameUI.press.dragging) return 'grab';
+        if(MobileUI.emulated) return 'default';   // (_devSecrets.mobile: no hover, so what's under the cursor isn't known until it presses)
         const hit = uiHit(mouse.rawX, mouse.rawY);
         if(hit) return this.forRegion(hit);
         if(Menu.active || GameUI.paused || GameUI.wheel) return 'default';
@@ -10762,7 +10814,19 @@ const THEAYA_PAD_BINDS = {
     hotbarprev: 'bumper@left',       // (with a station open: switch between the backpack and the station, see PadNav)
     hotbarnext: 'bumper@right',
 };
-const BIND_DEFAULTS = { keyboard: THEAYA_BINDS, controller: THEAYA_PAD_BINDS };
+/**
+ * Mobile (World.device 'mobile', see MobileUI): the two actions that point at a cell are touch gestures (mobile_gestures,
+ * read as getInput('mobile@...')). `move` is a tap on a cell (a singletap: it waits the gestures' doubleTapTime to tell
+ * it from a double tap), the action wheel is holding a finger on a cell or double-tapping it. A tap on a station next
+ * to you opens it (the `interact` action, MobileUI.interactAt). The other actions are on-screen buttons (MobileUI):
+ * the backpack button joined to the hotbar (inventory), Use right above the hotbar, and Skills / Sneak / Pause.
+ * Not in the Controls panel; installed through world.addMobileBinds.
+ */
+const THEAYA_MOBILE_BINDS = {
+    move:  'mobile@singletap',
+    wheel: ['mobile@hold', 'mobile@doubletap'],
+};
+const BIND_DEFAULTS = { keyboard: THEAYA_BINDS, controller: THEAYA_PAD_BINDS, mobile: THEAYA_MOBILE_BINDS };
 /** Every controller input a bind can use. */
 const PAD_INPUTS = [
     'button@select', 'button@back', 'button@primary', 'button@secondary', 'button@view', 'button@menu', 'button@leftstick', 'button@rightstick',
@@ -10788,8 +10852,12 @@ const Binds = {
         if(Array.isArray(v)) v = v[0];
         return typeof v === 'string' ? v : (BIND_DEFAULTS[device][action] ?? null);
     },
-    /** The bind the player sees for an action: the controller's while it's in use (when it has one), else the keyboard's. */
-    shown(action){ return (Pad.active && this.padActions.includes(action) && this.get(action, 'controller')) || this.get(action); },
+    /** The bind the player sees for an action: the controller's while it's in use (when it has one), on a mobile device its
+     *  gesture or on-screen button (MobileUI.shownBind), else the keyboard's. */
+    shown(action){
+        if(MobileUI.active && !Pad.active){ const m = MobileUI.shownBind(action); if(m) return m; }
+        return (Pad.active && this.padActions.includes(action) && this.get(action, 'controller')) || this.get(action);
+    },
     valid(input, device = 'keyboard'){
         if(typeof input !== 'string') return false;
         return device === 'controller' ? PAD_INPUTS.includes(input) : /^(key@.+|mouse@(left|right|middle))$/.test(input);
@@ -10843,6 +10911,7 @@ const Binds = {
             if(THEAYA_PAD_BINDS[a]) map[a].controller = THEAYA_PAD_BINDS[a];
         }
         w.defineBinds(map, { replace: true });
+        w.addMobileBinds(THEAYA_MOBILE_BINDS, { replace: true });   // the touch gestures (MobileUI)
         for(const [a, input] of Object.entries(Settings.data.binds || {})) this.set(a, input, false, 'keyboard');   // (set keeps them unique)
         for(const [a, input] of Object.entries(Settings.data.padBinds || {})) this.set(a, input, false, 'controller');
     },
@@ -10882,13 +10951,15 @@ function bindLabel(input){
     if(!input) return T('key.none');
     const at = input.indexOf('@'), dom = input.slice(0, at), name = input.slice(at + 1);
     if(dom === 'mouse') return T('key.mouse.' + name);
+    if(dom === 'mobile'){ const [g, sub] = name.split(':'); return g === 'button' ? T('key.mobile.button.' + sub) : T('key.mobile.' + g); }   // 'Tap', 'the backpack button'
     if(['button', 'trigger', 'bumper', 'dpad', 'stick'].includes(dom)) return T(`pad.${dom}.${name}`);
     const known = KEY_LABELS[name];
     if(known) return known.startsWith('@') ? T(known.slice(1)) : known;
     return name.length === 1 ? name.toUpperCase() : name.charAt(0).toUpperCase() + name.slice(1);
 }
-/** What a bind is on: 'keyboard', 'mouse' or 'controller' (null for none). */
-const bindDevice = input => !input ? null : input.startsWith('mouse@') ? 'mouse' : /^(button|trigger|bumper|dpad|stick)@/.test(input) ? 'controller' : 'keyboard';
+/** What a bind is on: 'keyboard', 'mouse', 'controller' or 'mobile' (touch gestures / on-screen buttons; null for none). */
+const bindDevice = input => !input ? null : input.startsWith('mouse@') ? 'mouse' : input.startsWith('mobile@') ? 'mobile'
+    : /^(button|trigger|bumper|dpad|stick)@/.test(input) ? 'controller' : 'keyboard';
 /** A label with the device it is on, for naming a key in a sentence ('key.on.*': Japanese 'キーボードのE' / 'コントローラーのAボタン', English and Dutch just 'E'). */
 const onDevice = (device, label) => T('key.on.' + device, { key: label });
 /** A bind named in text: bindLabel plus its device (mouse binds already say "click", so they stay as they are). Use bindLabel where the device is already clear (the Controls panel's key buttons). */
@@ -10902,6 +10973,7 @@ const keyVars = () => Object.fromEntries(Binds.buttonActions.map(a => [a, bindTe
 const bindName = action => /^hotbar\d$/.test(action) ? T('bind.hotbar', { n: action.slice(6) }) : T('bind.' + action);
 /** The hotbar keys, short: '1-7' for the defaults, else every key in order ('LB / RB' with a controller). */
 function hotbarKeysLabel(){
+    if(MobileUI.active && !Pad.active) return T('key.mobile.hotbar');
     if(Pad.active) return onDevice('controller', `${bindLabel(Binds.get('hotbarprev', 'controller'))} / ${bindLabel(Binds.get('hotbarnext', 'controller'))}`);
     const keys = HOTBAR_ACTIONS.map(a => bindLabel(Binds.get(a)));
     return onDevice('keyboard', keys.join('') === '1234567' ? '1-7' : keys.join(' '));
@@ -11647,12 +11719,18 @@ const Keys = {
         for(const m of [...this.mute]) if(!getInput(m)) this.mute.delete(m);
         Pad.update();
         DoubleClick.check();
+        MobileUI.tick();
         const down = input => !!input && !this.mute.has(input) && !!getInput(input);
         const padOn = Pad.enabled(), kbOn = InputDevice.keyboard();   // the devices the Input device setting listens to
+        // A finger is the mouse's left button too (menus, slots, buttons), but on the world it's read through the
+        // gestures (a tap walks, a hold opens the wheel): so `move` / `wheel` don't also take it as a click.
+        const finger = MobileUI.touchMouse();
         for(const a of Binds.buttonActions){
-            const kb = kbOn && Binds.actions.includes(a) ? Binds.get(a) : null;
+            let kb = kbOn && Binds.actions.includes(a) ? Binds.get(a) : null;
+            if(finger && kb && /^mouse@(left|right)$/.test(kb)) kb = null;
             const pb = padOn && Binds.padActions.includes(a) ? Binds.get(a, 'controller') : null;
             let v = down(kb) || (!!DoubleClick.press && kb === DoubleClick.press);
+            if(!v && MobileUI.active) v = MobileUI.binds(a).some(down);
             this.pad[a] = down(pb);
             if(a !== 'sneak') v = v || this.pad[a];
             this.now['default@' + a] = v;
@@ -11727,7 +11805,243 @@ const DoubleClick = {
         this.held = null;
     },
 };
-window.addEventListener('mousedown', e => { if(e.button === 0) DoubleClick.clicks.push(performance.now()); });
+// (the real mouse only: a finger's taps and double taps are mobile_gestures', see MobileUI; so are the mouse's with _devSecrets.mobile)
+window.addEventListener(typeof PointerEvent !== 'undefined' ? 'pointerdown' : 'mousedown', e => {
+    if(e.button === 0 && (!e.pointerType || e.pointerType === 'mouse') && !MobileUI.emulated) DoubleClick.clicks.push(performance.now());
+});
+// _devSecrets.mobile: the mouse is a finger, and a finger is only somewhere while it touches the screen, so moving the mouse
+// with its left button up doesn't move the game's pointer (mouse.rawX / rawY stay where it last pressed: no hover).
+// Stopped in the capture phase on window, before the engine's Mouse and p5 get it (as InputDevice.blocksMouse does).
+window.addEventListener('mousemove', e => { if(!(e.buttons & 1) && MobileUI.emulated) e.stopImmediatePropagation(); }, true);
+
+/**
+ * Mobile controls (World.device 'mobile': a phone or tablet; World.device = 'mobile' in the browser console, or ?device=mobile
+ * in the page address, tries them on a computer, and _devSecrets.mobile plays as a phone there: the mouse is a finger too,
+ * see dev()). A finger works the menus like the left mouse button (the engine's Mouse
+ * follows it with no delay); on the world it's read through the engine's mobile_gestures (THEAYA_MOBILE_BINDS):
+ *   - a tap on a cell walks there / uses the held item there / attacks (`move`), or, on a station next to you, opens it
+ *     (`interact`, interactAt);
+ *   - holding a finger on a cell, or double-tapping it, opens the action wheel (`wheel`);
+ *   - holding a finger on a stack in the inventory opens its item menu (like a right click; handleInput).
+ * On-screen buttons: the backpack (joined to the hotbar's right end: hotbarLayout().bag, drawn by drawHotbar), Use right
+ * above the hotbar (when the held item has a use: useLabel), and Skills, Sneak (with the Hunter skill; it toggles) and
+ * Pause in a column at the bottom right. The HUD and menus are scaled down to fit a phone (fit(), applied by UiScale),
+ * and a phone held upright is asked to turn sideways (drawRotate; the game pauses meanwhile).
+ * Gestures only start on the world: a touch on the HUD or under a menu is the menu's (worldTouch, the gestures' filter).
+ */
+const MobileUI = {
+    get active(){ return typeof World !== 'undefined' && World.device === 'mobile'; },
+    sneak: false,     // sneaking, toggled by the Sneak button (isSneaking)
+    uprightPause: false,   // the game is paused because the device is held upright: turned back, it goes on by itself (handleInput)
+    at: null,         // this tick: the world point of a tap / hold / double tap on the world ({ x, y }), else null
+    holdMs: 450,      // a finger held this long is a hold (the wheel; a stack's item menu)
+    doubleTapMs: 120, // a second press this soon after a tap makes a double tap (a single tap waits this long before it walks)
+    BTN: 27,          // the round buttons' radius
+    _fit: null,
+    /** setup(): the gestures' timing and filter, and fitting the HUD to the screen when it turns. */
+    install(w){
+        const g = w && w.gestures;
+        if(g){
+            g.holdTime = this.holdMs;
+            g.doubleTapTime = this.doubleTapMs;
+            g.filter = (x, y) => this.worldTouch(x, y);
+        }
+        const was = w.onResize;
+        w.onResize = (...a) => { if(typeof was === 'function') was(...a); this.refit(); };
+        this.dev(w);
+    },
+    /** _devSecrets.mobile is on: this computer plays as a phone, its mouse standing in for a finger. */
+    get emulated(){ return !!_devSecrets.mobile; },
+    _dev: null,
+    /**
+     * Follows _devSecrets.mobile (install, then every tick, so flipping it in the browser console works too). On: World.device
+     * reads 'mobile' and the gestures take the mouse's left button as a finger (touchMouse; DoubleClick leaves it alone, and
+     * a capture listener on window drops its hover moves). Off again: the device is detected as before (?device= still counts).
+     */
+    dev(w = World.active){
+        const on = this.emulated;
+        if(on === this._dev) return;
+        if(on) World.device = 'mobile';
+        else if(this._dev) World.device = null;   // (only once it was on: a real phone never had the override)
+        this._dev = on;
+        if(w && w.gestures) w.gestures.includeMouse = on;
+        if(w) this.refit();
+    },
+    /** A touch starting at (x, y) (canvas px) is a gesture on the world: not on the HUD, and no menu is in the way. */
+    worldTouch(x, y){
+        if(!this.active || !Theaya.ready || Menu.active || GameUI.paused || GameUI.choice || GameUI.itemMenu || GameUI.confirmDelete
+            || GameUI.wheel || GameUI.calendar || Binds.listening || this.portrait()) return false;
+        return !uiHit(x, y);
+    },
+    /** The mouse's buttons are a finger (or a pen) right now; with _devSecrets.mobile the real mouse's are too. */
+    touchMouse(){ return this.active && typeof mouse !== 'undefined' && !!mouse && (this.emulated || (!!mouse.pointerType && mouse.pointerType !== 'mouse')); },
+    /** Played by touch, so nothing is hovered: the world shows no previews of what a click on the cell under the mouse would
+     *  do (worldOverlay's cell outline and hover path, drawQuickHint's label), which would only stay on the last touched cell.
+     *  With a controller's cursor or snap selection in use (Pad.active) they're back. */
+    hoverless(){ return this.active && !Pad.active; },
+    /** An action's mobile binds (a list of 'mobile@...' inputs). */
+    binds(action){
+        const b = World.active && World.active.defaults.binds[action], m = b && typeof b === 'object' && !Array.isArray(b) ? b.mobile : null;
+        return m == null ? [] : Array.isArray(m) ? m : [m];
+    },
+    /** What text names for an action on a mobile device (Binds.shown): its gesture, or its on-screen button. */
+    shownBind(action){
+        const b = this.binds(action);
+        if(b.length) return b[0];
+        return ['inventory', 'use', 'skills', 'sneak', 'pause', 'close', 'interact'].includes(action) ? 'mobile@button:' + action : null;
+    },
+    /** Keys.update, every tick: where this tick's world gesture was, and the HUD's fit to the screen. */
+    tick(){
+        this.dev();
+        this.at = null;
+        if(!this.active){ this.sneak = false; return; }
+        this.refit();
+        const g = World.active && World.active.gestures;
+        const ev = g && (g.event('doubletap') || g.event('hold') || g.event('singletap'));
+        if(ev) this.at = { x: ev.wx, y: ev.wy };   // (the world point under the finger when it touched, not where the camera is now)
+    },
+    /** A tap on a station next to you opens it (what the `interact` key does). Returns true when it did. */
+    interactAt(x, y){
+        const pc = playerCell(), def = blockDefAt(x, y);
+        if(!pc || !def || !def.station || hexDist(pc, { x, y }) > 1) return false;
+        if(!(GameUI.station && GameUI.station.x === x && GameUI.station.y === y)) openStation(x, y);
+        return true;
+    },
+    /** How much the HUD and menus are scaled down to fit this screen (1 on a computer). UiScale multiplies the player's UI scale by it.
+     *  While the backpack or a station is open it's as small as they need (menuNeed): that caps the whole UI scale, the
+     *  player's included, so they always fit; closing them gives the HUD its size back (refit, right after handleInput). */
+    fit(){
+        if(!this.active) return 1;
+        const p = World.pageSize(), hud = Math.round(Math.max(0.5, Math.min(1, p.width / 880, p.height / 500)) * 100) / 100;
+        const n = this.menuNeed();
+        if(!n) return hud;
+        const menu = Math.max(0.5, Math.min(p.width / n.w, p.height / n.h));   // the whole scale at which they fit
+        return Math.min(hud, Math.floor(menu / UiScale.get() * 100) / 100);
+    },
+    /**
+     * The canvas size (px at UI scale 1) the open menus need, or null when neither the backpack nor a station is open:
+     * across, the backpack with its gear column (left of it) beside hand crafting or the station, clear of the round
+     * buttons at the bottom right; down, the backpack between the stats panel and the hotbar, and a station between the
+     * clock and the hotbar (stationLayout starts it under the clock on a mobile device: stationTop).
+     */
+    menuNeed(){
+        if(!GameUI.inventoryOpen && !GameUI.station) return null;
+        const I = inventoryLayout(), S = GameUI.station ? stationLayout() : null;
+        const pair = (I.w + 10 + (I.craft ? I.craft.w : 0)) / 2;     // backpack + hand crafting, centered
+        const left = (S ? I.w + 8 : pair) + 72 + 8;                    // ...and the gear column, then a margin
+        const right = (S ? 8 + S.w : pair) + this.BTN * 2 + 14 + 8;    // ...and the round buttons' column
+        const below = 44 + SLOT + 18;                                  // the gap above the hotbar, and the hotbar
+        let h = (GameUI.statsBottom || 152) + 6 + I.h + below;
+        if(S) h = Math.max(h, this.stationTop() + (S.fixed ? S.h : 280) + below);   // (a recipe list or machine shrinks to the room it gets)
+        return { w: 2 * Math.max(left, right), h };
+    },
+    /** Where a station panel starts on a mobile device: under the clock (and its calendar), which would cover its top and its ×. */
+    stationTop(){ return (GameUI.clockBottom || 100) + 8; },
+    /** The screen changed size or turned: fit the HUD again when that changes the fit. */
+    refit(){
+        if(this.fit() === this._fit) return;
+        UiScale.apply();   // (sets _fit)
+    },
+    portrait(){ return this.active && World.orientation === 'portrait'; },
+
+    /* ----- drawing (hudLayer.render) ----- */
+
+    /** The Use button's place right above the hotbar, or null when there's nothing to use (or a menu is open). */
+    useRect(L = hotbarLayout()){
+        if(!this.active || GameUI.inventoryOpen || GameUI.station || GameUI.choice) return null;
+        const label = useLabel(heldItem());
+        if(!label) return null;
+        textSize(13);
+        const w = Math.min(width - 20, textWidth(label) + 40), h = 34;
+        return { x: L.x + L.w / 2 - w / 2, y: L.y - 9 - 10 - h, w, h, label };
+    },
+    /** The backpack button at the hotbar's right end (r = hotbarLayout().bag). */
+    drawBag(r){
+        const open = GameUI.inventoryOpen;
+        noStroke(); fill(open ? '#3d7347' : 'rgba(255,255,255,0.08)'); rect(r.x, r.y, r.w, r.h, 6);
+        stroke(255, 255, 255, open ? 140 : 45); strokeWeight(1); noFill(); rect(r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1, 6);
+        drawBackpackIcon(r.x + r.w / 2, r.y + r.h / 2, r.w * 0.36);
+        region(r.x, r.y, r.w, r.h, { kind:'button', enabled: true, onClick: () => toggleInventory() });
+    },
+    /** Use above the hotbar; Skills, Sneak and Pause at the bottom right. */
+    draw(){
+        if(!this.active || GameUI.paused || GameUI.choice) return;
+        const u = this.useRect();
+        if(u){
+            noStroke(); fill(0, 0, 0, 70); rect(u.x, u.y + 2, u.w, u.h, u.h / 2);
+            fill('#3d6f8f'); rect(u.x, u.y, u.w, u.h, u.h / 2);
+            stroke(255, 255, 255, 70); strokeWeight(1); noFill(); rect(u.x + 0.5, u.y + 0.5, u.w - 1, u.h - 1, u.h / 2);
+            noStroke(); fill(255); textSize(13); textAlign(CENTER, CENTER); fitLine(u.label, u.x + u.w / 2, u.y + u.h / 2 + 1, u.w - 16);
+            region(u.x, u.y, u.w, u.h, { kind:'button', enabled: true, onClick: () => useHeld() });
+        }
+        const r = this.BTN, cx = width - r - 14;
+        let cy = height - r - 18;
+        const btn = (icon, label, on, fn) => { this.roundButton(cx, cy, r, on, icon, label, fn); cy -= r * 2 + 12; };
+        btn('pause', T('mobile.pause'), false, () => togglePause());
+        if(skillLevel('hunter') > 0) btn('sneak', T('mobile.sneak'), this.sneak, () => { this.sneak = !this.sneak; });
+        btn('skills', T('mobile.skills'), GameUI.skillsOpen, () => { GameUI.skillsOpen = !GameUI.skillsOpen; });
+    },
+    roundButton(cx, cy, r, on, icon, label, onClick){
+        noStroke(); fill(0, 0, 0, 70); circle(cx, cy + 2, r * 2);
+        fill(on ? '#3d7347' : 'rgba(18, 22, 30, 0.85)'); circle(cx, cy, r * 2);
+        stroke(255, 255, 255, on ? 150 : 55); strokeWeight(1.5); noFill(); circle(cx, cy, r * 2 - 2);
+        noStroke(); fill(235); stroke(235);
+        const ix = cx, iy = cy - r * 0.18, s = r * 0.42;
+        if(icon === 'pause'){ noStroke(); rect(ix - s * 0.6, iy - s * 0.65, s * 0.4, s * 1.3, 1.5); rect(ix + s * 0.2, iy - s * 0.65, s * 0.4, s * 1.3, 1.5); }
+        else if(icon === 'skills'){   // a star
+            noStroke(); beginShape();
+            for(let k = 0; k < 10; k++){ const a = -Math.PI / 2 + k * Math.PI / 5, rr = k % 2 ? s * 0.45 : s; vertex(ix + Math.cos(a) * rr, iy + Math.sin(a) * rr); }
+            endShape(CLOSE);
+        }
+        else if(icon === 'sneak'){   // two footprints
+            noStroke();
+            ellipse(ix - s * 0.4, iy + s * 0.2, s * 0.55, s * 0.9); ellipse(ix + s * 0.4, iy - s * 0.25, s * 0.55, s * 0.9);
+        }
+        noStroke(); fill(225); textAlign(CENTER, CENTER);
+        let ts = 9.5; textSize(ts);
+        while(ts > 7 && textWidth(label) > r * 1.6) textSize(ts -= 0.5);
+        text(label, cx, cy + r * 0.52);
+        return region(cx - r, cy - r, r * 2, r * 2, { kind:'button', enabled: true, onClick });
+    },
+    /**
+     * A device held upright: the game is only played sideways (landscape), so a notice covers everything and says so, and
+     * nothing under it takes a touch. In a game, handleInput pauses it meanwhile and goes on once it's turned back (unless
+     * the player had paused it: then the pause menu is there). Sized in the screen's own px (k), so it reads the same at
+     * any UI scale: an upright phone's fit is small.
+     */
+    drawRotate(){
+        if(!this.portrait()) return;
+        const k = 1 / (World.canvasCssScale || 1);   // canvas px per CSS px
+        noStroke(); fill(6, 8, 14, 246); rect(0, 0, width, height);
+        region(0, 0, width, height, { kind:'pauseScreen' });
+        const cx = width / 2, iy = height / 2 - 96 * k, tw = Math.min(width - 48 * k, 360 * k), tx = cx - tw / 2;
+        // a phone turning on its side: upright for a moment, a quarter turn, sideways for a moment, again
+        const t = (performance.now() / 1800) % 1, u = Math.min(1, Math.max(0, (t - 0.3) / 0.3)), a = -Math.PI / 2 * u * u * (3 - 2 * u);
+        noFill(); stroke(255, 215, 94, 150); strokeWeight(2.5 * k);
+        arc(cx, iy, 118 * k, 118 * k, -Math.PI * 0.95, -Math.PI * 0.6);   // the turn's arrow, over its top left
+        const ax = cx + Math.cos(-Math.PI * 0.6) * 59 * k, ay = iy + Math.sin(-Math.PI * 0.6) * 59 * k;
+        line(ax, ay, ax - 9 * k, ay - 3 * k); line(ax, ay, ax - 2 * k, ay + 9 * k);
+        push(); translate(cx, iy); rotate(a);
+        stroke(235); strokeWeight(3 * k); fill(20, 24, 34); rect(-24 * k, -42 * k, 48 * k, 84 * k, 8 * k);
+        noStroke(); fill(235); circle(0, 33 * k, 6 * k);
+        pop();
+        noStroke(); textAlign(CENTER, TOP);
+        fill('#ffd75e'); textStyle(BOLD); textSize(22 * k); text(T('mobile.rotateTitle'), tx, iy + 66 * k, tw); textStyle(NORMAL);
+        fill(230); textSize(15 * k); text(T('mobile.rotate'), tx, iy + 104 * k, tw);
+        if(this.uprightPause){ fill(150); textSize(13 * k); text(T('mobile.rotatePaused'), tx, iy + 196 * k, tw); }   // (only a pause that ends when it's turned)
+    },
+};
+/** The backpack on the hotbar's backpack button (MobileUI): centered on (cx, cy), about s across from the middle. */
+function drawBackpackIcon(cx, cy, s){
+    push();
+    stroke('#5b3a1e'); strokeWeight(Math.max(1, s * 0.12)); noFill();
+    arc(cx, cy - s * 0.78, s * 0.75, s * 0.6, Math.PI, 0);                     // the handle
+    noStroke(); fill('#b07a3f'); rect(cx - s * 0.8, cy - s * 0.8, s * 1.6, s * 1.75, s * 0.35);   // the bag
+    fill('#8e5f2c'); rect(cx - s * 0.8, cy - s * 0.8, s * 1.6, s * 0.7, s * 0.35, s * 0.35, s * 0.15, s * 0.15);   // the flap
+    fill('#c99254'); rect(cx - s * 0.48, cy + s * 0.15, s * 0.96, s * 0.6, s * 0.15);   // the pocket
+    fill('#ffd75e'); rect(cx - s * 0.1, cy - s * 0.22, s * 0.2, s * 0.22, 1);           // the buckle
+    pop();
+}
 const _wheelInput = { steps: 0, dx: 0, dy: 0 };   // steps: notches down (+) / up (lists, hotbar); dx / dy: px (scrolling menus, MenuView)
 window.addEventListener('wheel', e => {
     if(e.deltaY) _wheelInput.steps += Math.sign(e.deltaY);
@@ -12136,6 +12450,7 @@ function pauseOnLeave(){
     // the world stops ticking at once (world.whenHidden / whenUnfocused 'pause'), so gameTick can't hold the sounds
     // until you come back: hold them now. gameTick lets them go on again when the game does.
     TheayaAudio.hold(true);
+    MobileUI.uprightPause = false;   // (paused for being upright, then left: it stays paused when you come back, like any game you leave)
     if(!Theaya.ready || Menu.active || GameUI.choice) return;   // start menu / level-up pick: nothing is running anyway
     setPaused(true);
 }
@@ -12201,6 +12516,13 @@ function handleInput(){
     const mx = mouse.rawX, my = mouse.rawY;
     // (the controller's snap selection on a cell: whatever HUD is drawn over that cell doesn't take its presses)
     const hits = PadSnap.onCell() ? [] : uiHitAll(mx, my), hit = hits[0] ?? null;
+    // a device held upright: the game waits under the "turn it sideways" notice (MobileUI.drawRotate), whatever is open, and
+    // goes on by itself once it's turned back, unless it was paused already or the pause has been taken over since (uprightPause)
+    if(MobileUI.portrait()){ if(!GameUI.paused && !GameUI.choice){ setPaused(true); MobileUI.uprightPause = true; } }
+    else if(MobileUI.uprightPause){
+        MobileUI.uprightPause = false;
+        if(GameUI.paused && GameUI.pauseView === 'main' && !GameUI.settingsOpen) setPaused(false);
+    }
     if(AdminConsole.input(hit)) return;   // Enter: the admin console, for admin accounts (world_of_theaya_console.js)
     if(ZeawendTester.input(hit)) return;  // the Zeawend tester's panel (_devSecrets.zeawend)
 
@@ -12262,28 +12584,38 @@ function handleInput(){
             handled = true;
         } else if(hit){
             if(hit.kind === 'clock') toggleCalendar();
-            else if(hit.kind === 'slot') GameUI.press = { ref: hit.ref, x: mx, y: my, dragging: false, shift: Keys.down('key@shift') };
+            else if(hit.kind === 'slot') GameUI.press = { ref: hit.ref, x: mx, y: my, dragging: false, shift: Keys.down('key@shift'), t: performance.now() };
             // scroll bar: grab the thumb where it was clicked, or (on the track) jump so the thumb centers on the mouse
             else if(hit.kind === 'scrollbar') GameUI.scrollDrag = { key: hit.key, grab: my >= hit.thumbY && my <= hit.thumbY + hit.thumbH ? my - hit.thumbY : hit.thumbH / 2 };
             else if(hit.kind === 'button' && hit.enabled !== false) hit.onClick(Keys.down('key@shift'));
             handled = true;
         }
     }
-    // a delayed world click (see DoubleClick) acts where it was clicked, even if the mouse is now over a menu
-    const at = DoubleClick.at, px = at ? at.x : mouse.x, py = at ? at.y : mouse.y;
+    // a delayed world click (see DoubleClick) acts where it was clicked, even if the mouse is now over a menu; so does a
+    // finger's tap / hold on the world (MobileUI: where it touched, even though the camera has moved since)
+    const at = DoubleClick.at || MobileUI.at, px = at ? at.x : mouse.x, py = at ? at.y : mouse.y;
     if(Keys.pressed('default@move') && !clickTaken && !handled && !GameUI.wheel && (at || !hit) && !consoleBlocks){
         // Walk to the cell under the mouse; holding a fitting tool -> walk over and use it; a creature -> attack it
         const c = areaZones.home.toCell(px, py);
-        const q = c ? quickActionFor(c.x, c.y, px, py) : null;
-        Act.combat = null;
-        if(!q){ if(c) moveToward(c.x, c.y); }
-        else if(q.reason){ notify(q.reason, '#ff8a7a'); TheayaAudio.emit('action', null, { kind:'fail' }); }
-        else q.run();
+        if(MobileUI.at && c && MobileUI.interactAt(c.x, c.y)){ /* a tap on a station next to you opens it */ }
+        else {
+            const q = c ? quickActionFor(c.x, c.y, px, py) : null;
+            Act.combat = null;
+            if(!q){ if(c) moveToward(c.x, c.y); }
+            else if(q.reason){ notify(q.reason, '#ff8a7a'); TheayaAudio.emit('action', null, { kind:'fail' }); }
+            else q.run();
+        }
         handled = true;
     }
     if(GameUI.scrollDrag && !Keys.down('mouse@left')) GameUI.scrollDrag = null;   // let go of the scroll bar
     const pr = GameUI.press;
-    if(pr && Keys.down('mouse@left') && !pr.dragging && refItem(pr.ref) && Math.hypot(mx - pr.x, my - pr.y) > 6) pr.dragging = true;
+    const finger = MobileUI.touchMouse();
+    if(pr && Keys.down('mouse@left') && !pr.dragging && refItem(pr.ref) && Math.hypot(mx - pr.x, my - pr.y) > (finger ? 12 : 6)) pr.dragging = true;
+    // a finger held still on a stack in the inventory: its item menu (what a right click does)
+    if(pr && finger && !pr.dragging && Keys.down('mouse@left') && GameUI.inventoryOpen && refItem(pr.ref) && performance.now() - pr.t >= MobileUI.holdMs){
+        openItemMenu(pr.ref, pr.x, pr.y);
+        return;
+    }
     if(pr && Keys.released('mouse@left')){
         GameUI.press = null;
         if(pr.dragging){
@@ -13002,7 +13334,7 @@ function clickWalkPath(x, y, q, reach = null){
  * path a left click on the hovered cell would walk, and a ring where you'd stop, in their own color (PATH_COLORS.preview)
  * so they're never mistaken for the walk you're on.
  * The path is worked out again when the hovered cell, your cell, what you hold or the target creature's cell changes,
- * and twice a second (what's in the way can move).
+ * and twice a second (what's in the way can move). Played by touch there's no hover, so no preview (MobileUI.hoverless).
  */
 /** The path dots' colors [r, g, b]: the walk you're on (white), and the hover preview of where a click would walk (light blue). */
 const PATH_COLORS = { walking: [255, 255, 255], preview: [110, 200, 255] };
@@ -13071,7 +13403,8 @@ const worldOverlay = {
         drawHeartRadius();
         if(Tutorial.active) Tutorial.drawWorld();
         const snap = PadSnap.onCell();   // the controller's snap selection: brighter, it's all there is to see (no cursor)
-        if(!Menu.active && !GameUI.wheel && (snap || !uiHit(mouse.rawX, mouse.rawY))){
+        // (played by touch there's no hover: no cell is highlighted under the last touch, see MobileUI.hoverless)
+        if(!Menu.active && !GameUI.wheel && (snap || (!MobileUI.hoverless() && !uiHit(mouse.rawX, mouse.rawY)))){
             const hc = zone.toCell(mouse.x, mouse.y);
             if(hc){
                 const q = quickActionFor(hc.x, hc.y, mouse.x, mouse.y);   // gold = left click uses the tool here, red = it can't
@@ -15438,24 +15771,33 @@ function drawCalendar(top){
     fill(150); textSize(10); textAlign(LEFT, CENTER); text(T('calendar.arrived'), x + 24, fy + 44);
     return top + h;
 }
+/** The hotbar's slots (x, y, w: the slots only). On a mobile device `bag` is the backpack button joined to its right end
+ *  (MobileUI), and the two are centered together. */
 function hotbarLayout(){
-    const n = player.inventory.hotbar.slots, w = n * SLOT + (n - 1) * SLOT_GAP;
-    return { n, x: width / 2 - w / 2, y: height - SLOT - 18, w };
+    const n = player.inventory.hotbar.slots, w = n * SLOT + (n - 1) * SLOT_GAP, y = height - SLOT - 18;
+    const extra = MobileUI.active ? SLOT + 3 * SLOT_GAP : 0, x = width / 2 - (w + extra) / 2;
+    return { n, x, y, w, bag: extra ? { x: x + w + 3 * SLOT_GAP, y, w: SLOT, h: SLOT } : null };
 }
 function drawHotbar(){
     const inv = player.inventory, L = hotbarLayout();
-    panel(L.x - 9, L.y - 9, L.w + 18, SLOT + 18);
+    panel(L.x - 9, L.y - 9, L.w + 18 + (L.bag ? L.bag.x + L.bag.w - (L.x + L.w) : 0), SLOT + 18);
     for(let i = 1; i <= L.n; i++) drawSlot(L.x + (i - 1) * (SLOT + SLOT_GAP), L.y, slotRef(inv, inv.hotbarSlot(i)), { selected: GameUI.hotbar === i, number: i });
+    if(L.bag){   // the backpack button, after a divider
+        const dx = L.x + L.w + 1.5 * SLOT_GAP;
+        stroke(255, 255, 255, 35); strokeWeight(1); line(dx, L.y + 4, dx, L.y + SLOT - 4); noStroke();
+        MobileUI.drawBag(L.bag);
+    }
     const held = heldItem();
     if(held){
+        const use = MobileUI.useRect(L), cx = L.x + L.w / 2, ly = use ? use.y - 6 : L.y - 16;   // (above the Use button on a mobile device)
         noStroke(); fill(0, 0, 0, 150); textSize(13); textAlign(CENTER, BOTTOM);
         let label = nameOf(held.id);
         const m = held.get('mining'), w = waterOf(held);
         if(m) label += T('hotbar.tool', { tier: m.tier, tool: nameOf(m.classes[0]) });
         if(w) label += T('hotbar.water', { v: w.value, c: w.capacity });
         if(held instanceof CropSeedItem) label += T('hotbar.seed');
-        text(label, width / 2 + 1, L.y - 15);
-        fill(255); text(label, width / 2, L.y - 16);
+        text(label, cx + 1, ly + 1);
+        fill(255); text(label, cx, ly);
     }
 }
 
@@ -15489,7 +15831,7 @@ function drawInventory(){
     const shiftHelp = openContainer() ? T('inv.shiftStation', { station: STATION_TITLES[GameUI.station.kind].toLowerCase() }) : T('inv.shiftDefault');
     const pb = a => bindText(Binds.get(a, 'controller'));   // with a controller: its way of moving stacks, the panel stick and the D-pad (PadNav)
     fitLine(Pad.active ? T('inv.helpPad', { select: pb('move'), quick: pb('sneak'), split: pb('wheel'), panel: onDevice('controller', T('pad.stick.' + Pad.otherStick())), nav: onDevice('controller', T('pad.dpad')) })
-                       : T('inv.help', { shift: shiftHelp }), L.x + 14, L.y + L.h - 7, L.w - 28);
+                       : MobileUI.active ? T('inv.helpMobile') : T('inv.help', { shift: shiftHelp }), L.x + 14, L.y + L.h - 7, L.w - 28);
     if(L.craft){
         const c = L.craft;
         panel(c.x, c.y, c.w, c.h, T('inv.handCrafting'));
@@ -15507,19 +15849,22 @@ const stationCloseText = (craftMax = false) => T(Pad.active ? (craftMax ? 'stati
 function stationLayout(){
     const st = GameUI.station, cb = st && blockAt(st.x, st.y), slots = cb && cb.box ? cb.box.size : 0;   // a container (chest) shows its slots in a grid
     const own = st && PANEL_STATIONS[st.kind];
+    // how tall a panel that shrinks to fit may be: from 62 px down to the gap above the hotbar, or on a mobile device from
+    // under the clock (its screen is too narrow to keep the panel clear of the clock: MobileUI.stationTop)
+    const room = hotbarLayout().y - 44 - (MobileUI.active ? MobileUI.stationTop() : 62);
     if(own){
-        const w = own.w ?? 460, h = Math.min(height - 170, own.h ?? 300);
+        const w = own.w ?? 460, h = Math.min(room, own.h ?? 300);
         return { x: GameUI.inventoryOpen ? width / 2 + 8 : width / 2 - w / 2, y: Math.max(12, hotbarLayout().y - 44 - h), w, h };
     }
     if(cb && cb.cask){   // fermentation barrel: 2 rows of aging slots, the water slot and gauge, the bottles, and what ages into what
-        const w = 470, h = Math.min(height - 170, 400);
+        const w = 470, h = Math.min(room, 400);
         return { x: GameUI.inventoryOpen ? width / 2 + 8 : width / 2 - w / 2, y: Math.max(12, hotbarLayout().y - 44 - h), w, h };
     }
     const farm = !!(cb && cb.seeds);  // farmland: seedling slots + water slot + water gauge
     const w = farm ? (FARM.slots + 1) * (SLOT + SLOT_GAP) + 70 : slots ? 8 * (SLOT + SLOT_GAP) - SLOT_GAP + 28 : 460;
-    const h = farm ? 236 : slots ? Math.ceil(slots / 8) * (SLOT + SLOT_GAP) - SLOT_GAP + 62 : Math.min(height - 170, 560);
+    const h = farm ? 236 : slots ? Math.ceil(slots / 8) * (SLOT + SLOT_GAP) - SLOT_GAP + 62 : Math.min(room, 560);
     const x = GameUI.inventoryOpen ? width / 2 + 8 : width / 2 - w / 2;
-    return { x, y: Math.max(12, hotbarLayout().y - 44 - h), w, h };
+    return { x, y: Math.max(12, hotbarLayout().y - 44 - h), w, h, fixed: farm || !!slots };   // (fixed: its height doesn't shrink, see MobileUI.menuNeed)
 }
 function drawStation(){
     const s = GameUI.station, b = blockAt(s.x, s.y), L = stationLayout();
@@ -15958,7 +16303,8 @@ function drawWheel(){
 
 /** The middle of the newest toast's line (toasts stack upward from it, above the hotbar or the open inventory). */
 function toastBaseY(){
-    const y = hotbarLayout().y - 44 - (GameUI.inventoryOpen ? inventoryLayout().h + 26 : 0);
+    const use = MobileUI.useRect();   // (a mobile device's Use button above the hotbar: above it, with the held item's name)
+    const y = (use ? use.y - 28 : hotbarLayout().y) - 44 - (GameUI.inventoryOpen ? inventoryLayout().h + 26 : 0);
     return GameUI.inventoryOpen ? Math.max(140, y) : y;
 }
 function drawToasts(){
@@ -16541,7 +16887,8 @@ const UiScale = {
         const w = World.active;
         if(!w || typeof w.setUiScale !== 'function') return;
         const before = World.canvasCssScale;   // CSS px per canvas px
-        w.setUiScale(this.get());
+        MobileUI._fit = MobileUI.fit();        // on a phone the HUD is scaled down to fit too (1 on a computer)
+        w.setUiScale(this.get() * MobileUI._fit);
         const k = before / World.canvasCssScale;   // old canvas px -> new canvas px
         if(Pad.active && k !== 1 && Number.isFinite(k)) Pad.moveTo(Pad.x * k, Pad.y * k);
     },
@@ -16646,7 +16993,7 @@ function itemInfoLines(item){
 /** Next to the cursor: what a left click does with the held tool (when it does something). */
 function drawQuickHint(){
     GameUI.quick = null;
-    if(GameUI.wheel || (GameUI.press && GameUI.press.dragging) || (!PadSnap.onCell() && uiHit(mouse.rawX, mouse.rawY))) return;
+    if(GameUI.wheel || MobileUI.hoverless() || (GameUI.press && GameUI.press.dragging) || (!PadSnap.onCell() && uiHit(mouse.rawX, mouse.rawY))) return;
     const c = areaZones.home.toCell(mouse.x, mouse.y), q = c ? quickActionFor(c.x, c.y, mouse.x, mouse.y) : null;
     if(!q) return;
     const wc = areaZones.home.toWorld(c.x, c.y);
@@ -16692,10 +17039,15 @@ const hudLayer = {
         GameUI.regions = [];
         textFont(hudFont());
         textWrap(currentLanguage() === 'japanese' ? CHAR : WORD);   // Japanese has no spaces: wrap boxed text between characters
-        if(Menu.active){ drawMenu(); PadSnap.drawFocus(); Cursor.update(); pop(); return; }
+        if(Menu.active){
+            drawMenu();
+            MobileUI.drawRotate();   // (the New Game view's seed box, a page element above the canvas, hides meanwhile: Menu.placeInput)
+            PadSnap.drawFocus(); Cursor.update(); pop(); return;
+        }
         const statsBottom = GameUI.statsBottom = drawStats();
         GameUI.wheelRects = null;   // (drawWheel fills it while the wheel is open)
         drawHotbar();
+        MobileUI.draw();   // a mobile device's buttons: Use above the hotbar, Skills / Sneak / Pause
         if(GameUI.inventoryOpen){ drawInventory(); drawCloseButton(inventoryLayout()); }
         if(GameUI.station){ drawStation(); drawCloseButton(stationLayout()); }
         if(GameUI.wheel) drawWheel();
@@ -16714,6 +17066,7 @@ const hudLayer = {
         if(GameUI.paused) GameUI.settingsOpen ? drawSettingsMenu() : drawPauseMenu();   // settings replace the pause menu while open
         else { ZeawendTester.draw(); AdminConsole.draw(); drawQuickHint(); drawTooltip(); }   // (the admin console first: no hint or tooltip shows through it)
         if(GameUI.paused) GameUI.quick = null;
+        MobileUI.drawRotate();   // a phone held upright: "turn it sideways", over everything
         UiScale.afterDraw();   // (a controller step on the UI scale: the cursor back on its slider, now at the new size)
         PadSnap.drawFocus();   // (snap mode: the ring around the selected option, on top of everything)
         Cursor.update();
@@ -16798,6 +17151,7 @@ const Menu = {
     },
     /** Show the seed box over the canvas at (x, y, w, h) in canvas pixels. */
     placeInput(x, y, w, h){
+        if(MobileUI.portrait()){ this.hideInput(); return; }   // (held upright, the "turn it sideways" notice covers the menu: MobileUI.drawRotate)
         const el = this.ensureInput(), cv = document.querySelector('canvas');
         const r = cv ? cv.getBoundingClientRect() : { left:0, top:0, width, height };
         const sx = r.width / width, sy = r.height / height;
@@ -16909,7 +17263,7 @@ function tutKeyVars(){
     const v = keyVars();
     v.hotbar = hotbarKeysLabel();
     for(const a of ['move', 'wheel']){
-        const b = Binds.shown(a), s = b.startsWith('mouse@') ? bindLabel(b) : T('tut.keyOn', { key: bindText(b) });
+        const b = Binds.shown(a), s = /^(mouse|mobile)@/.test(b) ? bindLabel(b) : T('tut.keyOn', { key: bindText(b) });   // ('Left-click' / 'Tap' the stone)
         v[a + 'Do'] = s;
         v[a + 'DoLow'] = s.charAt(0).toLowerCase() + s.slice(1);
     }

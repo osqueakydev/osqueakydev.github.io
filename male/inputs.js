@@ -1,8 +1,8 @@
 // ============================================================
 // inputs.js
 // ------------------------------------------------------------
-// Mouse, Keyboard, _Controller input containers plus the
-// getInput() string-based input resolver and KeyboardStick.
+// Mouse, Keyboard, _Controller, mobile_gestures input containers
+// plus the getInput() string-based input resolver and KeyboardStick.
 // All polling methods are tick-gated (see World.updateTick).
 // ============================================================
 
@@ -57,9 +57,25 @@ class Mouse {
         this.offsetX = 0;
         this.offsetY = 0;
 
+        // What made the last press: 'mouse', 'touch' or 'pen' (PointerEvent.pointerType).
+        this.pointerType = "mouse";
+        // Presses since the last tick (see beginTick): a tap whose down and up both land
+        // between two ticks still reads as pressed for one tick.
+        this._downSinceTick = new Set();
+        this.tickPressed = new Set();
+        this._lastTouchAt = -1e9;   // performance.now() of the last touch / pen pointer event
+
         this.setupEventListeners();
     }
 
+    /**
+     * Touch and pen go through Pointer Events: they fire the moment a finger lands or moves.
+     * The mouse* events a browser makes up for a touch come only after the finger lifts (and,
+     * on a page without a viewport meta tag, after its double-tap-zoom wait), which is where
+     * the old delay between a tap and the mouse moving came from. Those made-up events are
+     * skipped (_fromTouch). A real mouse keeps its mouse* events (they're never delayed, and
+     * they report every button, which pointerdown doesn't while another button is held).
+     */
     setupEventListeners() {
         window.addEventListener("mousemove", (e) => this.handleMouseMove(e));
         window.addEventListener("mousedown", (e) => this.handleMouseDown(e));
@@ -70,20 +86,30 @@ class Mouse {
         window.addEventListener("wheel", (e) => this.handleWheel(e), { passive: false });
         window.addEventListener("mouseenter", (e) => this.handleMouseEnter(e));
         window.addEventListener("mouseleave", (e) => this.handleMouseLeave(e));
+        if (typeof window.PointerEvent !== "undefined") {
+            window.addEventListener("pointerdown", (e) => this.handlePointerDown(e));
+            window.addEventListener("pointermove", (e) => this.handlePointerMove(e), { passive: true });
+            window.addEventListener("pointerup", (e) => this.handlePointerUp(e));
+            window.addEventListener("pointercancel", (e) => this.handlePointerUp(e));
+        }
     }
 
-    handleMouseMove(e) {
+    /** A mouse* event the browser made up for a touch (it comes late, after the touch already moved the mouse). */
+    _fromTouch(e) {
+        if (e && e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents) return true;
+        return performance.now() - this._lastTouchAt < 1000;
+    }
+
+    /** Move the pointer to page (client) coordinates: rawX / rawY in canvas pixels, x / y in the world. */
+    _moveTo(clientX, clientY) {
         // rawX / rawY: canvas pixels (p5's width / height), so they line up whatever the canvas's place or CSS size
         // (World.lockZoom, world.setUiScale); clientX / clientY: where it is on the page, so a resize can work them out again
-        this.clientX = e.clientX;
-        this.clientY = e.clientY;
-        const c = typeof World !== "undefined" && World.clientToCanvas ? World.clientToCanvas(e.clientX, e.clientY) : { x: e.clientX, y: e.clientY };
+        this.clientX = clientX;
+        this.clientY = clientY;
+        const c = typeof World !== "undefined" && World.clientToCanvas ? World.clientToCanvas(clientX, clientY) : { x: clientX, y: clientY };
         this.rawX = c.x;
         this.rawY = c.y;
-        const cam = world.camera;   // the world point under the pointer (zoom included)
-        const w = cam && typeof cam.toWorld === "function" ? cam.toWorld(this.rawX, this.rawY) : { x: this.rawX + cam.x, y: this.rawY + cam.y };
-        this.x = w.x;
-        this.y = w.y;
+        this.refresh();
 
         if (this.pressed) {
             this.dragStart.active = true;
@@ -101,42 +127,104 @@ class Mouse {
         this.prevX = this.x;
         this.prevY = this.y;
 
-        this.insideCanvas =
-            this.x >= 0 && this.x <= World.canvas.width &&
-            this.y >= 0 && this.y <= World.canvas.height;
+        const cv = typeof World !== "undefined" ? World.canvas : null;
+        this.insideCanvas = !!cv && this.rawX >= 0 && this.rawX <= cv.width && this.rawY >= 0 && this.rawY <= cv.height;
+    }
 
+    /** Works out x / y (the world point under the pointer, zoom included) again from rawX / rawY: the camera may have moved. */
+    refresh() {
+        const cam = typeof World !== "undefined" ? World.camera : null;
+        if (cam && typeof cam.toWorld === "function") {
+            const w = cam.toWorld(this.rawX, this.rawY);
+            this.x = w.x;
+            this.y = w.y;
+        } else {
+            this.x = this.rawX + (cam ? cam.x || 0 : 0);
+            this.y = this.rawY + (cam ? cam.y || 0 : 0);
+        }
+    }
+
+    _press(button) {
+        this.pressed = true;
+        this.button = button;
+        this.pressedButtons.add(button);
+        this._downSinceTick.add(button);
+        let _mouseObject = {
+            button: button,
+            pressed: new Date().getTime(),
+            released: -1,
+        };
+        _mouseObject.getHeld = () => {
+            return _mouseObject.released - _mouseObject.pressed;
+        };
+        this.history.push(_mouseObject);
+        if (this.history.length > this.historyLength) this.history.splice(0, this.history.length - this.historyLength);
+        this.dragStart = { x: this.x, y: this.y, active: false };
+        this.dragDelta = { dx: 0, dy: 0 };
+    }
+
+    _release(button) {
+        this.pressedButtons.delete(button);
+        this.pressed = this.pressedButtons.size > 0;
+        const index = this.history.findIndex(g => g.button == button && g.released < 0);
+        if (index >= 0) this.history[index].released = new Date().getTime();
+        if (this.dragStart.active) this.dragStart.active = false;
+    }
+
+    /** Called by the World at the start of every tick: the presses since the last tick become this tick's. */
+    beginTick() {
+        this.tickPressed = this._downSinceTick;
+        this._downSinceTick = new Set();
+    }
+
+    /** A button is down now, or was pressed since the last tick (a tap shorter than a tick). */
+    isDown(button) {
+        return this.pressedButtons.has(button) || this.tickPressed.has(button);
+    }
+
+    handleMouseMove(e) {
+        if (!this._fromTouch(e)) this._moveTo(e.clientX, e.clientY);
         if (window.p5 && p5.instance) p5.instance._onmousemove(e);
     }
 
     handleMouseDown(e) {
-        this.pressed = true;
-        this.button = e.button;
-        this.pressedButtons.add(e.button);
-        let _mouseObject = {
-            button:e.button,
-            pressed:new Date().getTime(),
-            released:-1,
-        };
-        _mouseObject.getHeld = ()=>{
-            return _mouseObject.released - _mouseObject.pressed;
+        if (!this._fromTouch(e)) {
+            this.pointerType = "mouse";
+            this._moveTo(e.clientX, e.clientY);   // (where it was pressed, even if no mousemove came first)
+            this._press(e.button);
         }
-        this.history.push(_mouseObject);
-        this.dragStart = { x: this.x, y: this.y, active: false };
-        this.dragDelta = { dx: 0, dy: 0 };
-
         if (window.p5 && p5.instance) p5.instance._onmousedown(e);
     }
 
     handleMouseUp(e) {
-        this.pressed = false;
-        this.pressedButtons.delete(e.button);
-
-        let index = this.history.findIndex(g => g.button == e.button && g.released < 0);
-        if(index < 0)new Message(`major error,... im lazy (something todo with the mouse.handleMouseUp)`);
-        else this.history[index].released = new Date().getTime();
-
-        if (this.dragStart.active) this.dragStart.active = false;
+        if (!this._fromTouch(e)) this._release(e.button);
         if (window.p5 && p5.instance) p5.instance._onmouseup(e);
+    }
+
+    // ---- Touch / pen (Pointer Events). Only the first finger moves the mouse; mobile_gestures sees every finger. ----
+
+    _touchPointer(e) {
+        if (!e || e.pointerType === "mouse") return false;
+        this._lastTouchAt = performance.now();
+        return e.isPrimary !== false;
+    }
+
+    handlePointerDown(e) {
+        if (!this._touchPointer(e)) return;
+        this.pointerType = e.pointerType || "touch";
+        this._moveTo(e.clientX, e.clientY);   // a touch has no move before it lands: the position comes with the press
+        this._press(e.button > 0 ? e.button : 0);
+    }
+
+    handlePointerMove(e) {
+        if (!this._touchPointer(e)) return;
+        this._moveTo(e.clientX, e.clientY);
+    }
+
+    handlePointerUp(e) {
+        if (!this._touchPointer(e)) return;
+        if (e.type === "pointerup") this._moveTo(e.clientX, e.clientY);
+        this._release(e.button > 0 ? e.button : 0);
     }
 
     handleClick(e) {
@@ -182,10 +270,10 @@ class Mouse {
         // Tick-gated: only report during a tick.
         if (!World.updateTick) return false;
         if (button !== null) {
-            if (typeof button === "string") return this.pressedButtons.has(this.getButtonIndex(button));
-            return this.pressedButtons.has(button);
+            if (typeof button === "string") return this.isDown(this.getButtonIndex(button));
+            return this.isDown(button);
         }
-        return this.pressed;
+        return this.pressed || this.tickPressed.size > 0;
     }
 
     getPressedButton() {
@@ -243,6 +331,8 @@ class Mouse {
         this.clicked = false;
         this.doubleClicked = false;
         this.pressedButtons.clear();
+        this._downSinceTick.clear();
+        this.tickPressed = new Set();
         this.dragStart.active = false;
         this.dragDelta = { dx: 0, dy: 0 };
         this.wheelDeltaX = 0;
@@ -669,10 +759,362 @@ class _Controller {
 }
 
 // ============================================
+// MOBILE GESTURES
+// ============================================
+/**
+ * mobile_gestures: what fingers do on a touch screen, through Pointer Events (touch and pen;
+ * the mouse too with `includeMouse = true`, to try gestures on a computer). The World makes
+ * one (world.gestures, also window.gestures) and calls beginTick() at the start of every tick.
+ *
+ * Events: each lasts for the one tick after it happened (gestures.events, event(type)):
+ *   press       a finger landed                       release     a finger lifted
+ *   tap         a quick touch that didn't move (every tap, even the first of a double tap)
+ *   singletap   a tap with no second press right after it (comes doubleTapTime ms after the tap)
+ *   doubletap   two taps close together               hold        held still for holdTime ms (a long press)
+ *   swipe       a quick stroke: direction 'left' | 'right' | 'up' | 'down'
+ *   dragstart / dragend   one finger started / stopped moving
+ *   pinchstart / pinchend two fingers started / stopped
+ * A double tap's second press has to start within doubleTapTime of the first tap's release, within doubleTapSlop of it;
+ * the first tap's singletap waits while that press is down. Let go as a tap, it's a doubletap; if it moves, is held or
+ * another finger joins, the first tap is dropped (no singletap: the finger is doing something else there now).
+ * States (any time): touches (Map of fingers), count, primary, drag { active, dx, dy, ... },
+ * pinch { active, scale, delta, x, y }, axis('x' | 'y').
+ * Every event has x / y (canvas pixels, like mouse.rawX), wx / wy (the world point under it
+ * when it happened, so a singletap still names the right spot after the camera moved) and time.
+ * gestures.on('swipe', fn) also calls fn(event) the moment one happens.
+ *
+ * getInput reads them as "mobile@<gesture>[:<attribute>]" (see _resolveMobileInput):
+ *   mobile@tap  mobile@singletap  mobile@doubletap  mobile@hold  mobile@press  mobile@release
+ *   mobile@swipe  mobile@swipe:left / right / up / down
+ *   mobile@touch (a finger is down)  mobile@touch:count  mobile@touch:held[5] (held 0.5 s)
+ *   mobile@drag  mobile@drag:x / y (-1..1)  mobile@drag:left / right / up / down  mobile@drag:dist / delta / start
+ *   mobile@pinch  mobile@pinch:scale  mobile@pinch:delta  mobile@pinch:in / out
+ *   any event: :x  :y  :position  :world  :count; swipes also :direction  :dist  :speed
+ * Distances are CSS pixels, so they feel the same on every screen, UI scale and page zoom.
+ */
+class mobile_gestures {
+    static init() {
+        if (mobile_gestures.started) return;
+        mobile_gestures.started = true;
+    }
+
+    constructor(options = {}) {
+        mobile_gestures.init();
+        // ---- Thresholds (distances in CSS px, times in ms) ----
+        this.tapSlop = 12;          // a finger that moves less than this is still a tap / hold
+        this.holdTime = 450;        // held still this long: 'hold' (a long press)
+        this.doubleTapTime = 250;   // a second press this soon after a tap is let go may make a 'doubletap'; without one, 'singletap' comes this long after the tap
+                                    // (0: every tap is a singletap at once, and there are no double taps)
+        this.doubleTapSlop = 40;    // ...and it lands this close to the first
+        this.swipeDistance = 50;    // a swipe goes at least this far
+        this.swipeTime = 350;       // ...in at most this long
+        this.dragRadius = 80;       // drag:x / drag:y reach -1 / 1 this far from where the drag started
+        this.dragDeadzone = 0.25;   // drag:left / right / up / down count past this share of dragRadius
+        this.includeMouse = false;  // true: the mouse's left button counts as a finger
+        this.filter = null;         // (x, y, event) => false: a touch that starts there (canvas px) is ignored, e.g. over a game's HUD
+        Object.assign(this, options);
+
+        this.touches = new Map();   // pointerId -> { id, type, x, y, startX, startY, cx, cy, startT, moved, held, multi }
+        this.events = [];           // this tick's events
+        this._pending = [];         // events since the last tick
+        this._lastTap = null;       // a tap waiting to see if a second one comes
+        this._listeners = {};
+        this.drag = { active: false, id: null, startX: 0, startY: 0, x: 0, y: 0, dx: 0, dy: 0, cdx: 0, cdy: 0,
+                      deltaX: 0, deltaY: 0, _tickX: 0, _tickY: 0, startCX: 0, startCY: 0 };
+        this.pinch = { active: false, startDist: 1, scale: 1, delta: 1, _tickScale: 1, x: 0, y: 0 };
+        if (typeof window !== 'undefined' && typeof window.PointerEvent !== 'undefined') this.setupEventListeners();
+    }
+
+    setupEventListeners() {
+        window.addEventListener('pointerdown', (e) => this.handleDown(e));
+        window.addEventListener('pointermove', (e) => this.handleMove(e), { passive: true });
+        window.addEventListener('pointerup', (e) => this.handleUp(e));
+        window.addEventListener('pointercancel', (e) => this.handleUp(e));
+    }
+
+    // ---------- reading ----------
+
+    /** Fingers on the screen (the ones the filter let through). */
+    get count() { return this.touches.size; }
+    /** The first finger still down, or null. */
+    get primary() { for (const t of this.touches.values()) return t; return null; }
+    /** The last event of a type this tick, or null. */
+    event(type) {
+        for (let i = this.events.length - 1; i >= 0; i--) if (this.events[i].type === type) return this.events[i];
+        return null;
+    }
+    /** Every event of a type this tick. */
+    eventsOf(type) { return this.events.filter(e => e.type === type); }
+    /** The drag as a stick: 'x' / 'y', -1..1 (dragRadius CSS px from where it started = 1; down is +y). */
+    axis(which) {
+        const d = this.drag;
+        if (!d.active) return 0;
+        const v = (which === 'y' ? d.cdy : d.cdx) / (this.dragRadius || 1);
+        return Math.max(-1, Math.min(1, v));
+    }
+    /** Calls fn(event) the moment an event of this type happens (outside the tick). */
+    on(type, fn) { (this._listeners[type] || (this._listeners[type] = [])).push(fn); return this; }
+    off(type, fn) { const l = this._listeners[type]; if (l) { const i = l.indexOf(fn); if (i > -1) l.splice(i, 1); } return this; }
+
+    /** Called by the World at the start of every tick: the events since the last tick become this tick's. */
+    beginTick() {
+        const now = performance.now();
+        for (const t of this.touches.values()) {   // a long press: still, for holdTime
+            if (!t.held && !t.moved && !t.multi && now - t.startT >= this.holdTime) {
+                t.held = true;
+                this._emit('hold', t, { duration: (now - t.startT) / 1000 });
+            }
+        }
+        const last = this._lastTap;
+        if (last) {
+            const next = last.next != null ? this.touches.get(last.next) : null;   // a press that may be its second tap
+            if (last.next != null && (!next || next.moved || next.held || next.multi)) this._lastTap = null;   // it became something else
+            else if (!next && now - last.time > this.doubleTapTime) this._flushSingle();
+        }
+        this.events = this._pending;
+        this._pending = [];
+        const d = this.drag, p = this.pinch;
+        d.deltaX = d.x - d._tickX; d.deltaY = d.y - d._tickY;
+        d._tickX = d.x; d._tickY = d.y;
+        p.delta = p._tickScale ? p.scale / p._tickScale : 1;
+        p._tickScale = p.scale;
+    }
+
+    /** Forget every finger and event (e.g. when a menu takes over the screen). */
+    reset() {
+        this.touches.clear();
+        this.events = []; this._pending = []; this._lastTap = null;
+        this.drag.active = false; this.drag.id = null; this.drag.dx = this.drag.dy = this.drag.cdx = this.drag.cdy = 0;
+        this.pinch.active = false; this.pinch.scale = 1; this.pinch._tickScale = 1; this.pinch.delta = 1;
+    }
+
+    // ---------- events ----------
+
+    _accepts(e) {
+        return e.pointerType === 'touch' || e.pointerType === 'pen' || (this.includeMouse && e.pointerType === 'mouse');
+    }
+    _canvas(cx, cy) {
+        return (typeof World !== 'undefined' && World.clientToCanvas) ? World.clientToCanvas(cx, cy) : { x: cx, y: cy };
+    }
+    _world(x, y) {
+        const cam = typeof World !== 'undefined' ? World.camera : null;
+        return cam && typeof cam.toWorld === 'function' ? cam.toWorld(x, y) : { x, y };
+    }
+    _emit(type, at, extra) {
+        const ev = { type, x: at.x, y: at.y, time: performance.now() };
+        const w = this._world(ev.x, ev.y);
+        ev.wx = w.x; ev.wy = w.y;
+        if (extra) Object.assign(ev, extra);
+        this._pending.push(ev);
+        const l = this._listeners[type];
+        if (l) l.slice().forEach(fn => { try { fn(ev); } catch (err) { console.error(err); } });
+        return ev;
+    }
+
+    handleDown(e) {
+        if (!this._accepts(e)) return;
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        const c = this._canvas(e.clientX, e.clientY);
+        if (typeof this.filter === 'function' && this.filter(c.x, c.y, e) === false) return;
+        const t = { id: e.pointerId, type: e.pointerType, startCX: e.clientX, startCY: e.clientY, cx: e.clientX, cy: e.clientY,
+                    startX: c.x, startY: c.y, x: c.x, y: c.y, startT: performance.now(), moved: false, held: false, multi: false };
+        this.touches.set(e.pointerId, t);
+        const last = this._lastTap;   // soon after a tap and near it: maybe the second tap (the first one's singletap waits for it)
+        if (last && last.next == null && this.doubleTapTime > 0 && t.startT - last.time <= this.doubleTapTime
+            && Math.hypot(t.cx - last.cx, t.cy - last.cy) <= this.doubleTapSlop) last.next = t.id;
+        if (this.touches.size > 1) {   // two fingers: a pinch, not a tap / hold / swipe / drag
+            for (const o of this.touches.values()) o.multi = true;
+            this._endDrag(null);
+            this._startPinch();
+        }
+        this._emit('press', t, { count: this.touches.size });
+    }
+
+    handleMove(e) {
+        const t = this.touches.get(e.pointerId);
+        if (!t) return;
+        t.cx = e.clientX; t.cy = e.clientY;
+        const c = this._canvas(e.clientX, e.clientY);
+        t.x = c.x; t.y = c.y;
+        if (!t.moved && Math.hypot(t.cx - t.startCX, t.cy - t.startCY) > this.tapSlop) {
+            t.moved = true;
+            if (!t.multi && this.touches.size === 1) this._startDrag(t);
+        }
+        if (this.drag.active && this.drag.id === t.id) this._updateDrag(t);
+        if (this.pinch.active) this._updatePinch();
+    }
+
+    handleUp(e) {
+        const t = this.touches.get(e.pointerId);
+        if (!t) return;
+        this.touches.delete(e.pointerId);
+        if (e.type === 'pointercancel') {   // the browser took the touch over: no tap, swipe or hold from it
+            if (this.drag.id === t.id) this._endDrag(t);
+            if (this.pinch.active && this.touches.size < 2) this._endPinch();
+            return;
+        }
+        t.cx = e.clientX; t.cy = e.clientY;
+        const c = this._canvas(e.clientX, e.clientY);
+        t.x = c.x; t.y = c.y;
+        const now = performance.now(), dur = now - t.startT;
+        const dcx = t.cx - t.startCX, dcy = t.cy - t.startCY, dist = Math.hypot(dcx, dcy);
+        if (!t.multi) {
+            if (!t.moved && !t.held) this._tap(t, now);
+            else if (t.moved && dur <= this.swipeTime && dist >= this.swipeDistance) {
+                const direction = Math.abs(dcx) >= Math.abs(dcy) ? (dcx < 0 ? 'left' : 'right') : (dcy < 0 ? 'up' : 'down');
+                this._emit('swipe', t, { direction, dx: t.x - t.startX, dy: t.y - t.startY, distance: dist, speed: dist / Math.max(1, dur) * 1000 });
+            }
+        }
+        if (this.drag.active && this.drag.id === t.id) this._endDrag(t);
+        if (this.pinch.active && this.touches.size < 2) this._endPinch();
+        this._emit('release', t, { duration: dur / 1000, count: this.touches.size });
+    }
+
+    _tap(t, now) {
+        this._emit('tap', t);
+        const last = this._lastTap;
+        if (last && last.next === t.id) {   // the second tap: it started in time and near the first one (handleDown)
+            this._lastTap = null;
+            this._emit('doubletap', t);
+            return;
+        }
+        if (last) this._flushSingle();   // a tap somewhere else: the one waiting was a single tap
+        if (!(this.doubleTapTime > 0)) { this._emit('singletap', t); return; }
+        const w = this._world(t.x, t.y);   // where it was tapped in the world now, not when the wait is over
+        this._lastTap = { x: t.x, y: t.y, cx: t.cx, cy: t.cy, wx: w.x, wy: w.y, time: now };
+    }
+    _flushSingle() {
+        const l = this._lastTap;
+        this._lastTap = null;
+        if (l) this._emit('singletap', l, { wx: l.wx, wy: l.wy, tappedAt: l.time });
+    }
+
+    _startDrag(t) {
+        const d = this.drag;
+        Object.assign(d, { active: true, id: t.id, startX: t.startX, startY: t.startY, startCX: t.startCX, startCY: t.startCY, _tickX: t.startX, _tickY: t.startY });
+        this._updateDrag(t);
+        this._emit('dragstart', { x: t.startX, y: t.startY });
+    }
+    _updateDrag(t) {
+        const d = this.drag;
+        d.x = t.x; d.y = t.y;
+        d.dx = t.x - d.startX; d.dy = t.y - d.startY;
+        d.cdx = t.cx - d.startCX; d.cdy = t.cy - d.startCY;
+    }
+    _endDrag(t) {
+        const d = this.drag;
+        if (!d.active) return;
+        d.active = false;
+        if (t) this._emit('dragend', t, { dx: d.dx, dy: d.dy });
+        d.id = null;
+        d.dx = d.dy = d.cdx = d.cdy = 0;
+    }
+
+    _pair() {
+        const a = [...this.touches.values()];
+        return a.length >= 2 ? [a[0], a[1]] : null;
+    }
+    _startPinch() {
+        const p = this._pair();
+        if (!p) return;
+        const dist = Math.hypot(p[0].cx - p[1].cx, p[0].cy - p[1].cy) || 1;
+        Object.assign(this.pinch, { active: true, startDist: dist, scale: 1, _tickScale: 1, delta: 1 });
+        this._updatePinch();
+        this._emit('pinchstart', this.pinch);
+    }
+    _updatePinch() {
+        const p = this._pair(), P = this.pinch;
+        if (!p) return;
+        P.scale = (Math.hypot(p[0].cx - p[1].cx, p[0].cy - p[1].cy) || 1) / P.startDist;
+        P.x = (p[0].x + p[1].x) / 2; P.y = (p[0].y + p[1].y) / 2;
+    }
+    _endPinch() {
+        const P = this.pinch;
+        if (!P.active) return;
+        P.active = false;
+        this._emit('pinchend', P, { scale: P.scale });
+        P.scale = 1; P._tickScale = 1;
+    }
+
+    // ---------- getInput ----------
+
+    /** An event's field for getInput ("mobile@tap:x"); `ev` null gives the neutral value. */
+    static _field(ev, name) {
+        switch (name) {
+            case 'x': return ev ? ev.x : 0;
+            case 'y': return ev ? ev.y : 0;
+            case 'position': return ev ? { x: ev.x, y: ev.y } : { x: 0, y: 0 };
+            case 'world': return ev ? { x: ev.wx, y: ev.wy } : { x: 0, y: 0 };
+            case 'dist': return ev ? { x: ev.dx || 0, y: ev.dy || 0 } : { x: 0, y: 0 };
+            case 'direction': return ev ? ev.direction || null : null;
+            case 'speed': return ev ? ev.speed || 0 : 0;
+            case 'duration': return ev ? ev.duration || 0 : 0;
+            case 'scale': return ev ? ev.scale || 1 : 1;
+        }
+        return null;
+    }
+
+    /** "mobile@<control>:<attr>" (attr parsed by _parseAttribute, or null). */
+    read(control, attr) {
+        const name = attr ? attr.name : null;
+        const DIRS = ['left', 'right', 'up', 'down'];
+        const EVENTS = ['tap', 'singletap', 'doubletap', 'hold', 'press', 'release', 'swipe', 'dragstart', 'dragend', 'pinchstart', 'pinchend'];
+        if (EVENTS.includes(control)) {
+            let list = this.eventsOf(control);
+            if (control === 'swipe' && DIRS.includes(name)) return list.some(e => e.direction === name);
+            if (!name || name === 'pressed') return list.length > 0;
+            if (name === 'count') return list.length;
+            return mobile_gestures._field(list[list.length - 1] || null, name);
+        }
+        if (control === 'touch') {
+            const t = this.primary, n = this.count;
+            if (!name) return n > 0;
+            if (name === 'pressed' || name === 'held') {
+                const held = t ? (performance.now() - t.startT) / 1000 : 0;
+                return _resolvePressedHeld('mobile:touch', n > 0, attr, held);
+            }
+            if (name === 'count') return n;
+            if (name === 'start') return t ? { x: t.startX, y: t.startY } : { x: 0, y: 0 };
+            if (name === 'world') { if (!t) return { x: 0, y: 0 }; const w = this._world(t.x, t.y); return { x: w.x, y: w.y }; }
+            return mobile_gestures._field(t, name);
+        }
+        if (control === 'drag') {
+            const d = this.drag;
+            if (!name || name === 'pressed') return d.active;
+            if (name === 'x' || name === 'horizontal') return this.axis('x');
+            if (name === 'y' || name === 'vertical') return this.axis('y');
+            if (name === 'axis') return { x: this.axis('x'), y: this.axis('y') };
+            if (name === 'dist') return d.active ? { x: d.dx, y: d.dy } : { x: 0, y: 0 };
+            if (name === 'delta') return { x: d.deltaX, y: d.deltaY };
+            if (name === 'start') return d.active ? { x: d.startX, y: d.startY } : { x: 0, y: 0 };
+            if (name === 'position') return d.active ? { x: d.x, y: d.y } : { x: 0, y: 0 };
+            if (DIRS.includes(name)) {
+                const dz = this.dragDeadzone;
+                return name === 'left' ? this.axis('x') < -dz : name === 'right' ? this.axis('x') > dz
+                     : name === 'up' ? this.axis('y') < -dz : this.axis('y') > dz;
+            }
+            return null;
+        }
+        if (control === 'pinch') {
+            const P = this.pinch;
+            if (!name || name === 'pressed') return P.active;
+            if (name === 'scale') return P.active ? P.scale : 1;
+            if (name === 'delta') return P.delta;
+            if (name === 'in') return P.active && P.delta < 0.999;    // the fingers are closing
+            if (name === 'out') return P.active && P.delta > 1.001;   // ...or spreading
+            if (name === 'x' || name === 'y' || name === 'position') return mobile_gestures._field(P.active ? P : null, name);
+            return null;
+        }
+        return null;
+    }
+}
+
+// ============================================
 // getInput() — STRING-BASED INPUT RESOLVER
 // ============================================
 // Syntax: <domain>@<control>:<attribute>[<params>]
-// Domains: mouse, key/keyboard, stick, trigger, bumper, dpad, button, default.
+// Domains: mouse, key/keyboard, stick, trigger, bumper, dpad, button, mobile, default.
+// mobile@<gesture>[:attr] reads touch gestures (mobile_gestures): mobile@tap, mobile@swipe:left, mobile@drag:x ...
 // Attributes: pressed[count,time], held[time], x, y, horizontal, vertical, axis, start, dist.
 //
 // getInput keeps its own bookkeeping (per-input id -> press
@@ -743,7 +1185,7 @@ function _resolveMouseInput(control, attr) {
     if (control in MOUSE_BUTTON_INDEX) {
         if (!attr) return null;
         const index = MOUSE_BUTTON_INDEX[control];
-        const isPressedNow = mouse.pressedButtons.has(index);
+        const isPressedNow = typeof mouse.isDown === 'function' ? mouse.isDown(index) : mouse.pressedButtons.has(index);
         return _resolvePressedHeld('mouse:' + index, isPressedNow, attr);
     }
 
@@ -844,11 +1286,24 @@ function _bindInputs(bound, defaults) {
     if (bound == null) return [];
     if (typeof bound === 'object' && !Array.isArray(bound)) {
         const device = (defaults && defaults.input && defaults.input.device) || 'keyboard';
-        bound = bound[device];
+        const entry = bound[device];
+        let list = entry == null ? [] : Array.isArray(entry) ? entry.slice() : [entry];
+        // On a phone / tablet (World.device) the action's mobile binds work too, next to the chosen device's.
+        if (device !== 'mobile' && bound.mobile != null && typeof World !== 'undefined' && World.device === 'mobile') {
+            list = list.concat(Array.isArray(bound.mobile) ? bound.mobile : [bound.mobile]);
+        }
+        bound = list;
     }
     const list = Array.isArray(bound) ? bound : [bound];
     return list.filter(s => typeof s === 'string' && s.length)
                .map(s => s.indexOf('@') === -1 ? 'key@' + s : s);
+}
+
+/** "mobile@<gesture>[:attr]": the World's mobile_gestures (see the class for every gesture and attribute). */
+function _resolveMobileInput(control, attr) {
+    const g = (typeof World !== 'undefined' && World.active && World.active.gestures) || (typeof gestures !== 'undefined' ? gestures : null);
+    if (!g || typeof g.read !== 'function') return null;
+    return g.read(control, attr);
 }
 function _resolveDefaultInput(control, attrRaw = null) {
     const defaults = (typeof World !== 'undefined') && (World.defaults || World.defualts);
@@ -936,6 +1391,7 @@ function getInput(str) {
         case 'bumper':
         case 'dpad':
         case 'button': return _resolveControllerButtonInput(domain, control, attr);
+        case 'mobile': return _resolveMobileInput(control, attr);
         case 'default': return _resolveDefaultInput(control, attrRaw);
         default: return null;
     }

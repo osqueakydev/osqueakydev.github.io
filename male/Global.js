@@ -301,6 +301,7 @@ class World {
     static get mouse()        { return World.active ? World.active.mouse        : undefined; }
     static get keyboard()     { return World.active ? World.active.keyboard     : undefined; }
     static get controller()   { return World.active ? World.active.controller   : undefined; }
+    static get gestures()     { return World.active ? World.active.gestures     : undefined; }
     static get camera()       { return World.active ? World.active.camera       : undefined; }
     static get chat()         { return World.active ? World.active.chat         : undefined; }
     static get stats()        { return World.active ? World.active.stats        : undefined; }
@@ -349,6 +350,76 @@ class World {
         if (/^(127|10)\./.test(h) || /^192\.168\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h) || /^169\.254\./.test(h)) return 'local';
         if (/^(f[cd][0-9a-f]{2}|fe80):/.test(h)) return 'local';   // IPv6 private / link-local
         return 'global';
+    }
+
+    // ---------- The player's device and screen (static, no instance needed) ----------
+
+    /**
+     * The player's 'home' device: 'mobile' (a phone or tablet: touch is the main input) or 'computer'
+     * (a mouse and keyboard). Games use it to show touch controls; getInput('default@<action>') also
+     * reads an action's `mobile` binds on a mobile device. Taken from the browser (World.detectDevice);
+     * a page address with ?device=mobile (or computer) picks one, and setting World.device = 'mobile' |
+     * 'computer' overrides it (to try the mobile controls on a computer); null goes back to detecting it.
+     */
+    static get device() {
+        if (World._device) return World._device;
+        if (typeof location !== 'undefined') {
+            const m = /[?&]device=(mobile|computer)\b/.exec(location.search || '');
+            if (m) return m[1];
+        }
+        if (!World._detectedDevice) World._detectedDevice = World.detectDevice();
+        return World._detectedDevice;
+    }
+    static set device(v) {
+        if (v != null && v !== 'mobile' && v !== 'computer') throw new worldError("World.device is 'mobile' or 'computer'");
+        World._device = v || null;
+    }
+    /** What the browser says the device is: 'mobile' | 'computer' (see World.device). */
+    static detectDevice() {
+        if (typeof navigator === 'undefined') return 'computer';
+        const nav = navigator, ua = nav.userAgent || '';
+        if (nav.userAgentData && nav.userAgentData.mobile === true) return 'mobile';
+        if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobi|Silk|Kindle/i.test(ua)) return 'mobile';
+        if (/Macintosh/.test(ua) && nav.maxTouchPoints > 1) return 'mobile';   // iPadOS says it's a Mac
+        try {   // no hint in the name: a touch screen without any mouse or trackpad
+            if (nav.maxTouchPoints > 0 && typeof matchMedia === 'function' && !matchMedia('(any-pointer: fine)').matches) return 'mobile';
+        } catch (e) { /* old browser */ }
+        return 'computer';
+    }
+    static get isMobile() { return World.device === 'mobile'; }
+    /** The page's width / height (World.pageSize, CSS px): above 1 is wider than tall. */
+    static get aspectRatio() { const p = World.pageSize(); return p.width / p.height; }
+    /** 'landscape' (wider than tall, or square) or 'portrait'. A phone turned sideways fires the World's resize (world.onResize). */
+    static get orientation() { return World.aspectRatio >= 1 ? 'landscape' : 'portrait'; }
+    /**
+     * Everything about the screen in one object, to lay a game out by:
+     * { device, touch, width, height (the page, CSS px), canvasWidth, canvasHeight (p5's width / height),
+     *   aspectRatio, orientation, pixelRatio (devicePixelRatio) }.
+     */
+    static get display() {
+        const p = World.pageSize(), c = World.active && World.active.canvas;
+        return {
+            device: World.device,
+            touch: typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0,
+            width: p.width, height: p.height,
+            canvasWidth: c ? c.width : p.width, canvasHeight: c ? c.height : p.height,
+            aspectRatio: p.width / p.height,
+            orientation: p.width >= p.height ? 'landscape' : 'portrait',
+            pixelRatio: (typeof window !== 'undefined' && window.devicePixelRatio) || 1,
+        };
+    }
+
+    /**
+     * Gives the page a mobile viewport when it has none (<meta name="viewport">): without one a phone lays
+     * the page out 980 px wide, zoomed out, and waits after each tap to see if it's a double-tap zoom.
+     */
+    static ensureViewport() {
+        if (typeof document === 'undefined' || !document.head) return;
+        if (document.querySelector('meta[name="viewport"]')) return;   // the page's own
+        const m = document.createElement('meta');
+        m.name = 'viewport';
+        m.content = 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover';
+        document.head.appendChild(m);
     }
 
     // ---------- Language helpers (static, no instance needed) ----------
@@ -590,13 +661,16 @@ class World {
                     default: 'english',
                 },
             },
+            // An action's `mobile` binds are getInput strings of the mobile domain (mobile_gestures, male/inputs.js);
+            // they work next to the keyboard / controller's on a mobile device (World.device). Add more with
+            // world.addMobileBinds({ action: 'mobile@swipe:up' }), or world.defineBinds / setBind(action, input, 'mobile').
             binds: {
-                left:  { keyboard: 'a', controller: 'stick@left:x', mobile:'drag@x' },
-                right: { keyboard: 'd', controller: 'stick@left:x', mobile:'drag@x' },
-                up:    { keyboard: ['w', 'space'], controller: ['stick@left:y', 'button@select'], mobile:'drag@y' },
-                down:  { keyboard: ['s', 'shift'], controller: ['stick@left:y', 'button@back'], mobile:'drag@y' },
-                interact: { keyboard: 'mouse@left', controller: 'trigger@right', mobile:'mobile@click' },
-                use:      { keyboard: 'mouse@right', controller: 'trigger@left', mobile:'mobile@held' },
+                left:  { keyboard: 'a', controller: 'stick@left:x', mobile: 'mobile@drag:left' },
+                right: { keyboard: 'd', controller: 'stick@left:x', mobile: 'mobile@drag:right' },
+                up:    { keyboard: ['w', 'space'], controller: ['stick@left:y', 'button@select'], mobile: 'mobile@drag:up' },
+                down:  { keyboard: ['s', 'shift'], controller: ['stick@left:y', 'button@back'], mobile: 'mobile@drag:down' },
+                interact: { keyboard: 'mouse@left', controller: 'trigger@right', mobile: 'mobile@tap' },
+                use:      { keyboard: 'mouse@right', controller: 'trigger@left', mobile: 'mobile@hold' },
             },
             // gameNotification:{
             //     position:{
@@ -634,6 +708,8 @@ class World {
         this.mouse = new Mouse();
         this.keyboard = new Keyboard();
         this.controller = new _Controller();
+        // Touch gestures (swipe, drag, double tap, long press, pinch...): getInput('mobile@...').
+        this.gestures = typeof mobile_gestures !== 'undefined' ? new mobile_gestures() : null;
 
         // Global aliases for convenience - these point at the
         // ACTIVE world's inputs. For multi-world code, read
@@ -642,6 +718,7 @@ class World {
             window.mouse = this.mouse;
             window.keyboard = this.keyboard;
             window.controller = this.controller;
+            window.gestures = this.gestures;
         }
 
         console.warn(
@@ -806,6 +883,10 @@ class World {
                 this.tick += 1;
                 ticksThisSecond += 1;
                 this.updateTick = true;
+
+                // Input since the last tick: a tap shorter than a tick still reads as pressed for this one.
+                if (this.mouse && typeof this.mouse.beginTick === 'function') this.mouse.beginTick();
+                if (this.gestures && typeof this.gestures.beginTick === 'function') this.gestures.beginTick();
 
                 // Debug console first, so it can claim input before the game reads it.
                 if (typeof DevConsole !== 'undefined') DevConsole.tick();
@@ -1049,11 +1130,16 @@ class World {
         if (on && !style) {
             style = document.createElement('style');
             style.id = id;
+            // touch-action:none: the browser doesn't pan, zoom or wait for a double-tap zoom on a touch, so
+            // touches reach the game right away (Mouse / mobile_gestures); no text selection, callout or tap flash
             style.textContent =
-                'html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;overscroll-behavior:none}' +
-                'body>main{margin:0;padding:0}canvas.p5Canvas{display:block}';
+                'html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;overscroll-behavior:none;' +
+                'touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}' +
+                'input,textarea{-webkit-user-select:text;user-select:text}' +
+                'body>main{margin:0;padding:0}canvas.p5Canvas{display:block;touch-action:none}';
             (document.head || document.documentElement).appendChild(style);
         } else if (!on && style) style.remove();
+        if (on) World.ensureViewport();
         if (on && !this._unscroll) {
             this._unscroll = () => { if (this.pageFit && (window.scrollX || window.scrollY)) window.scrollTo(0, 0); };
             window.addEventListener('scroll', this._unscroll);
@@ -1291,8 +1377,16 @@ class World {
         window.mouse = this.mouse;
         window.keyboard = this.keyboard;
         window.controller = this.controller;
+        window.gestures = this.gestures;
         return this;
     }
+
+    /** World.device / orientation / aspectRatio / display, from the instance. */
+    get device() { return World.device; }
+    get isMobile() { return World.device === 'mobile'; }
+    get orientation() { return World.orientation; }
+    get aspectRatio() { return World.aspectRatio; }
+    get display() { return World.display; }
 
     /**
      * Ping measurement, using this instance's startTime/currentTime.
@@ -1358,6 +1452,24 @@ class World {
             const old = this.defaults.binds[action];
             this.defaults.binds[action] = typeof bind === 'string' ? { keyboard: bind }
                 : Object.assign({}, old && typeof old === 'object' ? old : {}, bind);
+        }
+        return this;
+    }
+
+    /**
+     * Adds mobile binds (getInput strings of the mobile domain, see mobile_gestures):
+     *   world.addMobileBinds({ jump: 'mobile@swipe:up', wheel: ['mobile@hold', 'mobile@doubletap'] })
+     * They're added to the action's mobile binds (a new action is created); { replace: true } puts them
+     * in place of the old ones. They work on a mobile device (World.device) next to the other device's.
+     */
+    addMobileBinds(map, { replace = false } = {}) {
+        for (const [action, input] of Object.entries(map || {})) {
+            let b = this.defaults.binds[action];
+            if (!b || typeof b !== 'object' || Array.isArray(b)) b = this.defaults.binds[action] = b == null ? {} : { keyboard: b };
+            const add = (Array.isArray(input) ? input : [input]).filter(s => typeof s === 'string' && s.length);
+            const old = replace || b.mobile == null ? [] : Array.isArray(b.mobile) ? b.mobile : [b.mobile];
+            const list = old.concat(add.filter(s => !old.includes(s)));
+            b.mobile = list.length === 1 ? list[0] : list;
         }
         return this;
     }
