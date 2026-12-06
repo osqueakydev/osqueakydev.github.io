@@ -190,11 +190,13 @@ const Difficulty = {
  *   zeawend       the Zeawend tester (ZeawendTester, section 9): a panel that opens on the game's first tick, U
  *                 shows / hides it. Type Latin spelling and see it drawn in the 'zeawend' font (male/zeawend.js)
  *                 with its readings (Latin, IPA, English, Japanese, Dutch); click a glyph in its table to add it
- *   mobile        play as on a phone (MobileUI) on this computer: World.device reads 'mobile' (the on-screen buttons,
- *                 the backpack button, tap / hold texts, the HUD's fit) and the mouse's left button is a finger: a click
- *                 is a tap, holding it still a hold, a double-click a double tap, and moving it with no button down
- *                 does nothing (a finger off the screen has no hover). The keyboard still works. A small window shows
- *                 a phone's HUD size, an upright one the turn-sideways screen
+ *   mobile        play as on a phone (MobileUI) on this computer: the page shows a phone's screen, 844 x 390 held
+ *                 sideways, in the middle of the window (World.emulateScreen; mobile:{ width, height } for another
+ *                 phone), so the world, HUD and menus are laid out and sized as on that phone; World.device reads
+ *                 'mobile' (on-screen buttons, backpack button, tap / hold texts); and the mouse's left button is a
+ *                 finger: a click is a tap, holding it still a hold, a double-click a double tap, and moving it with
+ *                 no button down does nothing (a finger off the screen has no hover). O turns the phone upright and
+ *                 back (the turn-sideways notice). The keyboard still works
  */
 const _devSecrets = {
     immortal:false,
@@ -279,8 +281,12 @@ const HEX_H           = 46;        // pointy-top hex cell height (px)
  * a little less; 0 would shrink the world to fit there too.
  * `renderMargin` is the render range past the screen's edges (world px): creatures, blocks, lights and the terrain
  * outside it aren't drawn, while everything in it keeps running as usual.
+ * `mobileScale`: a phone or tablet (World.device 'mobile') doesn't squeeze all of width x height onto its small screen
+ * (a cell would be some 18 px across on a phone): it draws the world this many CSS px per world px (0.9: a cell about
+ * 36 x 41 px, a fingertip), so it sees less of it (about 23 cells across an 844 px wide phone), never more than
+ * width x height. MobileUI.fitWorld sets it.
  */
-const VIEW = { width: 1920, height: 1080, minZoom: 1, renderMargin: HEX_W * 2 };
+const VIEW = { width: 1920, height: 1080, minZoom: 1, renderMargin: HEX_W * 2, mobileScale: 0.9 };
 
 const GlobalMap = {
     cols:50,
@@ -11516,7 +11522,8 @@ const PadNav = {
     sideOf(r, S = stationLayout(), I = inventoryLayout()){
         const x = r.x + r.w / 2, y = r.y + r.h / 2, inside = b => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
         if(inside(S)) return 'station';
-        return inside({ x: I.x - 72, y: I.y, w: I.w + 72, h: I.h }) || inside(wheelHotbarRect()) ? 'inv' : null;
+        const g = I.gear ? 72 : 0;   // (the gear column, when it's shown)
+        return inside({ x: I.x - g, y: I.y, w: I.w + g, h: I.h }) || inside(wheelHotbarRect()) ? 'inv' : null;
     },
     /** A side's target: where the cursor was left there, else its first slot (the backpack's first, on the backpack side). */
     sideTarget(side, list){
@@ -11825,8 +11832,11 @@ window.addEventListener('mousemove', e => { if(!(e.buttons & 1) && MobileUI.emul
  *   - holding a finger on a stack in the inventory opens its item menu (like a right click; handleInput).
  * On-screen buttons: the backpack (joined to the hotbar's right end: hotbarLayout().bag, drawn by drawHotbar), Use right
  * above the hotbar (when the held item has a use: useLabel), and Skills, Sneak (with the Hunter skill; it toggles) and
- * Pause in a column at the bottom right. The HUD and menus are scaled down to fit a phone (fit(), applied by UiScale),
- * and a phone held upright is asked to turn sideways (drawRotate; the game pauses meanwhile).
+ * Pause in a column at the bottom right. The world is drawn bigger than on a computer (VIEW.mobileScale, fitWorld); the
+ * hotbar, buttons and menus are sized to the screen (fit(), applied by UiScale) and the stats panel, clock and controls list
+ * smaller than them (side(), drawSmaller), hidden behind open menus. A phone held upright is asked to turn sideways
+ * (drawRotate; the game pauses meanwhile). Held sideways, the first
+ * finger tap makes the page fullscreen where the browser allows it (MobileFullscreen).
  * Gestures only start on the world: a touch on the HUD or under a menu is the menu's (worldTouch, the gestures' filter).
  */
 const MobileUI = {
@@ -11837,8 +11847,14 @@ const MobileUI = {
     holdMs: 450,      // a finger held this long is a hold (the wheel; a stack's item menu)
     doubleTapMs: 120, // a second press this soon after a tap makes a double tap (a single tap waits this long before it walks)
     BTN: 27,          // the round buttons' radius
+    /** The canvas size (px at UI scale 1) the UI needs on a mobile device: HUD for the hotbar, the buttons and the dialogs
+     *  (their fit, fit()), SIDE for the stats panel, clock and controls list, which stay smaller (side()). */
+    HUD: { w: 720, h: 390 },
+    SIDE: { w: 880, h: 500 },
+    /** The phone _devSecrets.mobile shows on a computer (CSS px, held sideways), when the switch isn't a { width, height } of its own. */
+    EMU_SCREEN: { width: 844, height: 390 },
     _fit: null,
-    /** setup(): the gestures' timing and filter, and fitting the HUD to the screen when it turns. */
+    /** setup(): the gestures' timing and filter, and fitting the HUD and the world to the screen when it turns. */
     install(w){
         const g = w && w.gestures;
         if(g){
@@ -11847,26 +11863,48 @@ const MobileUI = {
             g.filter = (x, y) => this.worldTouch(x, y);
         }
         const was = w.onResize;
-        w.onResize = (...a) => { if(typeof was === 'function') was(...a); this.refit(); };
+        w.onResize = (...a) => { if(typeof was === 'function') was(...a); this.refit(); this.fitWorld(w); };
         this.dev(w);
+        this.fitWorld(w);
+    },
+    /**
+     * How big the world is drawn (world.camera.fixView): on a mobile device VIEW.mobileScale CSS px per world px (a cell big
+     * enough to tap; squeezing all of VIEW onto a phone would make it tiny), never showing more than VIEW; on a computer VIEW
+     * as always. setup(), on a resize, and when the device changes (dev).
+     */
+    fitWorld(w = World.active){
+        if(!w || !w.camera) return;
+        const screenPerCss = (window.devicePixelRatio || 1) / (World.pageZoom || 1);   // (fixView's min is in screen px per world px)
+        w.camera.fixView(VIEW.width, VIEW.height, { min: this.active ? VIEW.mobileScale * screenPerCss : VIEW.minZoom });
     },
     /** _devSecrets.mobile is on: this computer plays as a phone, its mouse standing in for a finger. */
     get emulated(){ return !!_devSecrets.mobile; },
     _dev: null,
+    _emuUpright: false,
     /**
      * Follows _devSecrets.mobile (install, then every tick, so flipping it in the browser console works too). On: World.device
-     * reads 'mobile' and the gestures take the mouse's left button as a finger (touchMouse; DoubleClick leaves it alone, and
-     * a capture listener on window drops its hover moves). Off again: the device is detected as before (?device= still counts).
+     * reads 'mobile', the page shows a phone's screen in the middle of the window (World.emulateScreen: EMU_SCREEN, or the
+     * switch's own { width, height }; O turns it upright and back), and the gestures take the mouse's left button as a finger
+     * (touchMouse; DoubleClick leaves it alone, and a capture listener on window drops its hover moves). Off again: the real
+     * window and the device detected as before (?device= still counts).
      */
     dev(w = World.active){
         const on = this.emulated;
         if(on === this._dev) return;
         if(on) World.device = 'mobile';
         else if(this._dev) World.device = null;   // (only once it was on: a real phone never had the override)
+        if(on || this._dev) World.emulateScreen = on ? this.emuScreen() : null;
         this._dev = on;
         if(w && w.gestures) w.gestures.includeMouse = on;
-        if(w) this.refit();
+        if(w){ this.refit(); this.fitWorld(w); }
     },
+    /** The emulated phone's screen (CSS px), sideways or upright (O: turn). */
+    emuScreen(){
+        const m = _devSecrets.mobile, s = m && typeof m === 'object' && m.width > 0 && m.height > 0 ? m : this.EMU_SCREEN;
+        const long = Math.max(s.width, s.height), short = Math.min(s.width, s.height);
+        return this._emuUpright ? { width: short, height: long } : { width: long, height: short };
+    },
+    turn(){ this._emuUpright = !this._emuUpright; World.emulateScreen = this.emuScreen(); },
     /** A touch starting at (x, y) (canvas px) is a gesture on the world: not on the HUD, and no menu is in the way. */
     worldTouch(x, y){
         if(!this.active || !Theaya.ready || Menu.active || GameUI.paused || GameUI.choice || GameUI.itemMenu || GameUI.confirmDelete
@@ -11895,7 +11933,11 @@ const MobileUI = {
         this.dev();
         this.at = null;
         if(!this.active){ this.sneak = false; return; }
+        if(this.emulated && DevTools.pressed('key@o')) this.turn();   // (_devSecrets.mobile: turn the emulated phone)
         this.refit();
+        const upright = this.portrait();
+        if(this._upright && !upright) MobileFullscreen.want = true;   // turned sideways: the next tap goes fullscreen
+        this._upright = upright;
         const g = World.active && World.active.gestures;
         const ev = g && (g.event('doubletap') || g.event('hold') || g.event('singletap'));
         if(ev) this.at = { x: ev.wx, y: ev.wy };   // (the world point under the finger when it touched, not where the camera is now)
@@ -11907,36 +11949,51 @@ const MobileUI = {
         if(!(GameUI.station && GameUI.station.x === x && GameUI.station.y === y)) openStation(x, y);
         return true;
     },
-    /** How much the HUD and menus are scaled down to fit this screen (1 on a computer). UiScale multiplies the player's UI scale by it.
-     *  While the backpack or a station is open it's as small as they need (menuNeed): that caps the whole UI scale, the
-     *  player's included, so they always fit; closing them gives the HUD its size back (refit, right after handleInput). */
+    /** How much the HUD and menus are scaled to fit this screen (1 on a computer). UiScale multiplies the player's UI scale by it.
+     *  On a mobile device that's the hotbar, buttons and menus' size (HUD); the stats panel, clock and controls list are drawn
+     *  smaller than that (side). While the backpack, a station, the level-up cards or the skills are open it's as small as
+     *  they need (menuNeed): that caps the whole UI scale, the player's included, so they always fit; closing them gives
+     *  the HUD its size back (refit, right after handleInput). */
     fit(){
         if(!this.active) return 1;
-        const p = World.pageSize(), hud = Math.round(Math.max(0.5, Math.min(1, p.width / 880, p.height / 500)) * 100) / 100;
+        const p = World.pageSize(), hud = Math.round(Math.max(0.5, Math.min(1, p.width / this.HUD.w, p.height / this.HUD.h)) * 100) / 100;
         const n = this.menuNeed();
         if(!n) return hud;
         const menu = Math.max(0.5, Math.min(p.width / n.w, p.height / n.h));   // the whole scale at which they fit
         return Math.min(hud, Math.floor(menu / UiScale.get() * 100) / 100);
     },
     /**
-     * The canvas size (px at UI scale 1) the open menus need, or null when neither the backpack nor a station is open:
-     * across, the backpack with its gear column (left of it) beside hand crafting or the station, clear of the round
-     * buttons at the bottom right; down, the backpack between the stats panel and the hotbar, and a station between the
-     * clock and the hotbar (stationLayout starts it under the clock on a mobile device: stationTop).
+     * How big the stats panel, the clock (with its calendar) and the controls list are drawn next to the rest of the UI (1 on
+     * a computer; drawSmaller). On a mobile device they keep the size the whole HUD would have at SIDE's fit, so they leave
+     * the world room while the hotbar, buttons and menus are bigger; behind an open backpack, station, skills panel or the
+     * level-up cards they're hidden (0), so those get the screen.
+     */
+    side(){
+        if(!this.active) return 1;
+        if(GameUI.inventoryOpen || GameUI.station || GameUI.skillsOpen || GameUI.choice) return 0;
+        const p = World.pageSize(), f = Math.max(0.5, Math.min(1, p.width / this.SIDE.w, p.height / this.SIDE.h));
+        return Math.min(1, f * UiScale.get() / (World.active ? World.active.uiScale : 1));
+    },
+    /**
+     * The canvas size (px at UI scale 1) the open menus need, or null when none is open. The backpack (8 columns on a mobile
+     * device) with its gear column (left of it; not beside a station there) and hand crafting or the station: across, clear of
+     * the round buttons at the bottom right; down, from the top (the stats panel and clock are hidden meanwhile: side) to the
+     * hotbar. The level-up cards with their title, and the skills panel, centered.
      */
     menuNeed(){
-        if(!GameUI.inventoryOpen && !GameUI.station) return null;
-        const I = inventoryLayout(), S = GameUI.station ? stationLayout() : null;
-        const pair = (I.w + 10 + (I.craft ? I.craft.w : 0)) / 2;     // backpack + hand crafting, centered
-        const left = (S ? I.w + 8 : pair) + 72 + 8;                    // ...and the gear column, then a margin
-        const right = (S ? 8 + S.w : pair) + this.BTN * 2 + 14 + 8;    // ...and the round buttons' column
-        const below = 44 + SLOT + 18;                                  // the gap above the hotbar, and the hotbar
-        let h = (GameUI.statsBottom || 152) + 6 + I.h + below;
-        if(S) h = Math.max(h, this.stationTop() + (S.fixed ? S.h : 280) + below);   // (a recipe list or machine shrinks to the room it gets)
-        return { w: 2 * Math.max(left, right), h };
+        let need = null;
+        const take = (w, h) => { need = need ? { w: Math.max(need.w, w), h: Math.max(need.h, h) } : { w, h }; };
+        if(GameUI.inventoryOpen || GameUI.station){
+            const I = inventoryLayout(), S = GameUI.station ? stationLayout() : null;
+            const pair = (I.w + 10 + (I.craft ? I.craft.w : 0)) / 2;              // backpack + hand crafting, centered
+            const left = (S ? I.w + 8 : pair) + (I.gear ? 72 : 0) + 8;              // ...and the gear column, then a margin
+            const right = (S ? 8 + S.w : pair) + this.BTN * 2 + 14 + 8;             // ...and the round buttons' column
+            take(2 * Math.max(left, right), 12 + Math.max(I.h, S && S.fixed ? S.h : 0) + 44 + SLOT + 18);   // (a recipe list or machine takes the room it gets)
+        }
+        if(GameUI.choice) take(3 * 230 + 2 * 18 + 40, 250 + 2 * 80);   // (drawChoice: the cards, their title 72 px above)
+        if(GameUI.skillsOpen){ const L = skillsLayout(); take(L.w + 24, L.h + 24); }
+        return need;
     },
-    /** Where a station panel starts on a mobile device: under the clock (and its calendar), which would cover its top and its ×. */
-    stationTop(){ return (GameUI.clockBottom || 100) + 8; },
     /** The screen changed size or turned: fit the HUD again when that changes the fit. */
     refit(){
         if(this.fit() === this._fit) return;
@@ -12031,6 +12088,32 @@ const MobileUI = {
         if(this.uprightPause){ fill(150); textSize(13 * k); text(T('mobile.rotatePaused'), tx, iy + 196 * k, tw); }   // (only a pause that ends when it's turned)
     },
 };
+/**
+ * Fullscreen on a phone or tablet held sideways: the game takes the whole screen (no address bar or system bars).
+ * Browsers only let a page go fullscreen from a tap, so it's asked for in the pointerup of the first finger tap
+ * (never the mouse, so not with _devSecrets.mobile on a computer) once the page has opened, the device has been turned
+ * sideways (MobileUI.tick) or the page shown again; that tap still does what it does in the game. Leaving fullscreen
+ * yourself (the back gesture) keeps it off until one of those happens again. A browser without fullscreen for pages
+ * (Safari on an iPhone) is left as it is.
+ */
+const MobileFullscreen = {
+    want: true,   // the next finger tap in landscape asks for fullscreen
+    available(){ const d = document; return !!(d.fullscreenEnabled || d.webkitFullscreenEnabled); },
+    on(){ const d = document; return !!(d.fullscreenElement || d.webkitFullscreenElement); },
+    tap(e){
+        if(!this.want || e.pointerType === 'mouse' || !MobileUI.active || MobileUI.portrait() || this.on() || !this.available()) return;
+        this.want = false;
+        const el = document.documentElement, ask = el.requestFullscreen || el.webkitRequestFullscreen;
+        try { const p = ask.call(el, { navigationUI: 'hide' }); if(p && p.catch) p.catch(() => {}); }   // (refused: the game goes on as it is)
+        catch(err){ /* old browser */ }
+    },
+    /** Fullscreen ended: when the page is still showing, the player left it (not an app switch), so it's not asked for again yet. */
+    changed(){ if(!this.on() && !document.hidden) this.want = false; },
+};
+window.addEventListener('pointerup', e => MobileFullscreen.tap(e), true);   // (capture: before anything can stop it)
+for(const type of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(type, () => MobileFullscreen.changed());
+document.addEventListener('visibilitychange', () => { if(!document.hidden) MobileFullscreen.want = true; });   // back on the page
+
 /** The backpack on the hotbar's backpack button (MobileUI): centered on (cx, cy), about s across from the middle. */
 function drawBackpackIcon(cx, cy, s){
     push();
@@ -14225,8 +14308,24 @@ function fitLine(t, x, y, maxW, minSize = 9){
     text(parts.join(''), x, y);
     textSize(size);
 }
+/**
+ * Draws fn() k times its size around the anchor (ax, ay) (canvas px): the HUD parts a mobile device shows smaller than the
+ * rest (MobileUI.side: the stats panel from the top left, the clock and calendar and the controls list from the top right).
+ * While it draws, region() puts what it makes where it is on screen, and the mouse is moved into fn's coordinates (so its
+ * hover checks work), like MenuView. Returns fn's result; a number (a y, like the panels' bottoms) is mapped to the screen.
+ */
+const Smaller = { cur: null, rect: (r, s) => r && { x: s.ax + (r.x - s.ax) * s.k, y: s.ay + (r.y - s.ay) * s.k, w: r.w * s.k, h: r.h * s.k } };
+function drawSmaller(k, ax, ay, fn){
+    if(k === 1) return fn();
+    const real = { x: mouse.rawX, y: mouse.rawY }, prev = Smaller.cur, s = Smaller.cur = { k, ax, ay };
+    push(); translate(ax, ay); scale(k); translate(-ax, -ay);
+    mouse.rawX = ax + (real.x - ax) / k; mouse.rawY = ay + (real.y - ay) / k;
+    try { const y = fn(); return typeof y === 'number' ? ay + (y - ay) * k : y; }
+    finally { Smaller.cur = prev; mouse.rawX = real.x; mouse.rawY = real.y; pop(); }
+}
 function region(x, y, w, h, props){
     const r = Object.assign({ x, y, w, h }, props), v = MenuView.cur;
+    if(Smaller.cur) Object.assign(r, Smaller.rect(r, Smaller.cur));   // drawn smaller (drawSmaller): where it is on screen
     if(v){   // drawn in a scrolling menu (MenuView): where it is on screen, and it's only hit where the view shows it
         r.x -= v.sx; r.y -= v.sy;
         if(r.sx != null) r.sx -= v.sx;   // (a slider's bar)
@@ -15657,17 +15756,21 @@ function drawChoiceConfirm(c){
     text(Pad.active ? T('choice.confirmPad', { close: bindText(Binds.shown('close')) })
                     : T('choice.confirmKeys', { key: bindText(Binds.get(HOTBAR_ACTIONS[k])), close: bindText(Binds.get('close')) }), x + w / 2, by - 20);
 }
-/** K: every skill and upgrade, with its level. */
+/** K: every skill and upgrade, with its level. In two columns on a mobile device (a short, wide screen: skillsLayout). */
+function skillsLayout(){
+    const n = Object.keys(Skills.defs).length, cols = MobileUI.active ? 2 : 1, colW = 360, rowH = 38, rows = Math.ceil(n / cols);
+    const w = cols * colW, h = 52 + rows * rowH + 14;
+    return { x: Math.round(width / 2 - w / 2), y: Math.max(12, Math.round(height / 2 - h / 2)), w, h, cols, colW, rowH, rows };
+}
 function drawSkills(){
-    const ids = Object.keys(Skills.defs), w = 360, rowH = 38, h = 52 + ids.length * rowH + 14;
-    const x = Math.round(width / 2 - w / 2), y = Math.max(12, Math.round(height / 2 - h / 2));
+    const ids = Object.keys(Skills.defs), L = skillsLayout(), { x, y, w, h, colW, rowH } = L;
     panel(x, y, w, h, T('skills.title', { level: Levels.level }));
     noStroke(); fill(170); textSize(11); textAlign(RIGHT, TOP); text(T('skills.close', keyVars()), x + w - 14, y + 13);
     ids.forEach((id, k) => {
-        const d = Skills.defs[id], lv = Skills.level(id), ry = y + 40 + k * rowH;
-        noStroke(); fill(lv ? 235 : 150); textSize(12.5); textAlign(LEFT, TOP); text(d.name, x + 14, ry);
-        fill(lv ? 170 : 125); textSize(10.5); text(lv ? d.desc(lv) : T(d.kind === 'skill' ? 'skills.notLearned' : 'skills.notTaken'), x + 14, ry + 16, w - 28, 22);
-        for(let p = 0; p < d.max; p++){ fill(p < lv ? d.color : 'rgba(255,255,255,0.14)'); rect(x + w - 14 - (d.max - p) * 9, ry + 3, 7, 7, 2); }
+        const d = Skills.defs[id], lv = Skills.level(id), cx = x + Math.floor(k / L.rows) * colW, ry = y + 40 + (k % L.rows) * rowH;
+        noStroke(); fill(lv ? 235 : 150); textSize(12.5); textAlign(LEFT, TOP); text(d.name, cx + 14, ry);
+        fill(lv ? 170 : 125); textSize(10.5); text(lv ? d.desc(lv) : T(d.kind === 'skill' ? 'skills.notLearned' : 'skills.notTaken'), cx + 14, ry + 16, colW - 28, 22);
+        for(let p = 0; p < d.max; p++){ fill(p < lv ? d.color : 'rgba(255,255,255,0.14)'); rect(cx + colW - 14 - (d.max - p) * 9, ry + 3, 7, 7, 2); }
     });
 }
 /** Top-right: time, date, season, temperature and weather. Returns the panel's bottom y. */
@@ -15801,13 +15904,15 @@ function drawHotbar(){
     }
 }
 
+/** The backpack panel (and hand crafting beside it). `gear`: the worn-armor column left of it is shown. A mobile device lays the
+ *  backpack out in 8 columns (5 rows) and leaves the gear column out beside a station, so both fit its screen bigger (MobileUI.menuNeed). */
 function inventoryLayout(){
-    const cols = 10, rows = 4;
+    const narrow = MobileUI.active, cols = narrow ? 8 : 10, rows = Math.ceil(player.inventory.backpackSlots.length / cols);
     const w = cols * (SLOT + SLOT_GAP) - SLOT_GAP + 28, h = rows * (SLOT + SLOT_GAP) - SLOT_GAP + 62;
     const craftW = 330, hb = hotbarLayout();
     const y = hb.y - 44 - h;   // leaves room for the held-item label above the hotbar
     const x = GameUI.station ? width / 2 - w - 8 : width / 2 - (w + 10 + craftW) / 2;
-    return { x, y, w, h, cols, rows, craft: GameUI.station ? null : { x: x + w + 10, y, w: craftW, h } };
+    return { x, y, w, h, cols, rows, gear: !(narrow && GameUI.station), craft: GameUI.station ? null : { x: x + w + 10, y, w: craftW, h } };
 }
 function drawInventory(){
     const inv = player.inventory, L = inventoryLayout();
@@ -15821,12 +15926,14 @@ function drawInventory(){
         const cx = k % L.cols, cy = Math.floor(k / L.cols);
         drawSlot(L.x + 14 + cx * (SLOT + SLOT_GAP), L.y + 36 + cy * (SLOT + SLOT_GAP), slotRef(inv, slots[k]));
     }
-    // worn armor, left of the backpack
-    const gx = L.x - 72;
-    panel(gx, L.y, 64, L.h);
-    noStroke(); fill(200); textSize(11); textStyle(BOLD); textAlign(CENTER, TOP); text(T('inv.gear'), gx + 32, L.y + 11); textStyle(NORMAL);
-    ARMOR_SLOTS.forEach((s, k) => drawSlot(gx + 9, L.y + 30 + k * (SLOT + 4), slotRef(player.gear[s], 0), { hint: T('armor.slot.' + s) }));
-    fill('#bcd6ff'); textSize(10.5); textAlign(CENTER, BOTTOM); text(T('inv.def', { def: playerDefense() }), gx + 32, L.y + L.h - 7);
+    // worn armor, left of the backpack (not beside a station on a mobile device: inventoryLayout)
+    if(L.gear){
+        const gx = L.x - 72;
+        panel(gx, L.y, 64, L.h);
+        noStroke(); fill(200); textSize(11); textStyle(BOLD); textAlign(CENTER, TOP); text(T('inv.gear'), gx + 32, L.y + 11); textStyle(NORMAL);
+        ARMOR_SLOTS.forEach((s, k) => drawSlot(gx + 9, L.y + 30 + k * (SLOT + 4), slotRef(player.gear[s], 0), { hint: T('armor.slot.' + s) }));
+        fill('#bcd6ff'); textSize(10.5); textAlign(CENTER, BOTTOM); text(T('inv.def', { def: playerDefense() }), gx + 32, L.y + L.h - 7);
+    }
     noStroke(); fill(150); textSize(10.5); textAlign(LEFT, BOTTOM);
     const shiftHelp = openContainer() ? T('inv.shiftStation', { station: STATION_TITLES[GameUI.station.kind].toLowerCase() }) : T('inv.shiftDefault');
     const pb = a => bindText(Binds.get(a, 'controller'));   // with a controller: its way of moving stacks, the panel stick and the D-pad (PadNav)
@@ -15850,8 +15957,8 @@ function stationLayout(){
     const st = GameUI.station, cb = st && blockAt(st.x, st.y), slots = cb && cb.box ? cb.box.size : 0;   // a container (chest) shows its slots in a grid
     const own = st && PANEL_STATIONS[st.kind];
     // how tall a panel that shrinks to fit may be: from 62 px down to the gap above the hotbar, or on a mobile device from
-    // under the clock (its screen is too narrow to keep the panel clear of the clock: MobileUI.stationTop)
-    const room = hotbarLayout().y - 44 - (MobileUI.active ? MobileUI.stationTop() : 62);
+    // the top (the stats panel and clock are hidden behind an open station there: MobileUI.side)
+    const room = hotbarLayout().y - 44 - (MobileUI.active ? 12 : 62);
     if(own){
         const w = own.w ?? 460, h = Math.min(room, own.h ?? 300);
         return { x: GameUI.inventoryOpen ? width / 2 + 8 : width / 2 - w / 2, y: Math.max(12, hotbarLayout().y - 44 - h), w, h };
@@ -16223,11 +16330,11 @@ function wheelHotbarRect(){
 /** What each action wheel option keeps clear of on its own: the HUD panels on screen (the stats, clock, open menus...). Not the hotbar (wheelHotbarRect). */
 function wheelWalls(){
     const walls = [
-        { x: 12, y: 12, w: 248, h: (GameUI.statsBottom ?? 134) - 12 },                 // player stats
-        { x: width - 262, y: 12, w: 262, h: (GameUI.clockBottom ?? 100) - 12 },         // clock (+ calendar)
-        GameUI.helpRect,   // (toasts are left out on purpose: they never push or get pushed by other HUD parts)
-    ];
-    if(GameUI.inventoryOpen){ const I = inventoryLayout(); walls.push({ x: I.x - 72, y: I.y, w: I.w + 72, h: I.h }); if(I.craft) walls.push(I.craft); }
+        GameUI.statsRect,   // player stats (where it's drawn: smaller or left out on a mobile device, MobileUI.side)
+        GameUI.clockRect,   // clock (+ calendar)
+        GameUI.helpRect,    // (toasts are left out on purpose: they never push or get pushed by other HUD parts)
+    ].filter(Boolean);
+    if(GameUI.inventoryOpen){ const I = inventoryLayout(), g = I.gear ? 72 : 0; walls.push({ x: I.x - g, y: I.y, w: I.w + g, h: I.h }); if(I.craft) walls.push(I.craft); }
     if(GameUI.station){ const S = stationLayout(); walls.push({ x: S.x, y: S.y, w: S.w, h: S.h }); }
     return walls;
 }
@@ -17044,7 +17151,11 @@ const hudLayer = {
             MobileUI.drawRotate();   // (the New Game view's seed box, a page element above the canvas, hides meanwhile: Menu.placeInput)
             PadSnap.drawFocus(); Cursor.update(); pop(); return;
         }
-        const statsBottom = GameUI.statsBottom = drawStats();
+        // the stats panel, clock (+ calendar) and controls list: smaller on a mobile device, hidden there behind an open
+        // backpack / station (MobileUI.side, drawSmaller). Their boxes on screen are kept for what keeps clear of them.
+        const side = MobileUI.side();
+        const statsBottom = GameUI.statsBottom = side ? drawSmaller(side, 0, 0, drawStats) : 0;
+        GameUI.statsRect = side ? { x: 12 * side, y: 12 * side, w: 248 * side, h: statsBottom - 12 * side } : null;
         GameUI.wheelRects = null;   // (drawWheel fills it while the wheel is open)
         drawHotbar();
         MobileUI.draw();   // a mobile device's buttons: Use above the hotbar, Skills / Sneak / Pause
@@ -17054,9 +17165,12 @@ const hudLayer = {
         drawToasts();
         if(GameUI.skillsOpen && !GameUI.choice) drawSkills();
         if(GameUI.choice) drawChoice();
-        const clockBottom = drawClock();
-        GameUI.clockBottom = GameUI.calendar ? drawCalendar(clockBottom + 6) : clockBottom;   // (the tutorial panel keeps clear of these)
-        drawHelp(GameUI.clockBottom + 10);
+        if(side){
+            GameUI.clockBottom = drawSmaller(side, width, 0, () => { const cb = drawClock(); return GameUI.calendar ? drawCalendar(cb + 6) : cb; });   // (the tutorial panel keeps clear of these)
+            GameUI.clockRect = { x: width - 262 * side, y: 12 * side, w: 262 * side, h: GameUI.clockBottom - 12 * side };
+            drawSmaller(side, width, 0, () => drawHelp((GameUI.clockBottom + 10) / side));
+            if(side !== 1) GameUI.helpRect = Smaller.rect(GameUI.helpRect, { k: side, ax: width, ay: 0 });
+        } else { GameUI.clockBottom = 0; GameUI.clockRect = null; GameUI.helpRect = null; }
         if(GameUI.itemMenu && GameUI.inventoryOpen) drawItemMenu();
         if(GameUI.confirmDelete) drawConfirmDelete();
         if(GameUI.press && GameUI.press.dragging && refItem(GameUI.press.ref)){
@@ -17875,31 +17989,32 @@ const Tutorial = {
 function tutObstacles(statsBottom){
     const hb = tutHotbarRect();
     const o = [
-        { x: 12, y: 12, w: 248, h: statsBottom - 12 },                 // player stats
+        GameUI.statsRect,                                              // player stats (where it's drawn: MobileUI.side)
         { x: hb.x, y: hb.y - 34, w: hb.w, h: hb.h + 34 },              // hotbar + held item name
-        { x: width - 262, y: 12, w: 262, h: (GameUI.clockBottom ?? 100) - 12 },   // clock (+ calendar)
-    ];   // (toasts are left out on purpose: they never push or get pushed by other HUD parts)
+        GameUI.clockRect,                                              // clock (+ calendar)
+    ].filter(Boolean);   // (toasts are left out on purpose: they never push or get pushed by other HUD parts)
     if(GameUI.helpRect) o.push(GameUI.helpRect);                       // the controls list (right side)
     if(GameUI.wheelRects) o.push(...GameUI.wheelRects);                // the action wheel's options
     if(GameUI.inventoryOpen){
         const L = inventoryLayout();
         o.push({ x: L.x, y: L.y, w: L.w, h: L.h });
-        o.push(tutGearRect());                                         // the armor slots left of it
+        if(L.gear) o.push(tutGearRect());                              // the armor slots left of it
         if(L.craft) o.push({ x: L.craft.x, y: L.craft.y, w: L.craft.w, h: L.craft.h });
     }
     if(GameUI.station) o.push(tutStationRect());
-    if(GameUI.skillsOpen){ const n = Object.keys(Skills.defs).length, h = 66 + n * 38; o.push({ x: width / 2 - 180, y: Math.max(12, height / 2 - h / 2), w: 360, h }); }
+    if(GameUI.skillsOpen){ const L = skillsLayout(); o.push({ x: L.x, y: L.y, w: L.w, h: L.h }); }
     return o;
 }
 /** Where the tutorial panel goes: the first free spot (left under the stats, top middle, bottom left, ...), or the least covered one. */
 function tutPanelSpot(w, h, statsBottom){
     const obs = tutObstacles(statsBottom), pad = 10;
+    const S = GameUI.statsRect, C = GameUI.clockRect;
     const cands = [
         { x: 12, y: statsBottom + 10 },                                 // left, under the stats
-        { x: 12 + 248 + 12, y: 12 },                                    // top, right next to the stats (left of the middle: clear of toasts and the controls list)
+        { x: (S ? S.x + S.w : 0) + 12, y: 12 },                         // top, right next to the stats (left of the middle: clear of toasts and the controls list)
         { x: Math.round(width / 2 - w / 2), y: 12 },                    // top middle
         { x: 12, y: Math.round(height - h - 12) },                      // bottom left
-        { x: Math.round(width - w - 274), y: 12 },                      // left of the clock
+        { x: Math.round((C ? C.x : width) - w - 12), y: 12 },           // left of the clock
     ];
     let best = null;
     for(const c of cands){

@@ -1103,8 +1103,14 @@ class World {
      * visual viewport, rounded down. window.innerWidth / Height count a scroll bar and can
      * round up past the real viewport at some browser zoom levels and screen scalings,
      * and that fraction of a pixel was enough to give the page scroll bars.
+     * While a screen is emulated (World.emulateScreen), it's that screen's size instead.
      */
     static pageSize(fit = !World.active || World.active.pageFit !== false) {
+        const e = World._emuScreen;
+        return e ? { width: e.width, height: e.height } : World.windowSize(fit);
+    }
+    /** The real window's size (what pageSize gives when no screen is emulated). */
+    static windowSize(fit = !World.active || World.active.pageFit !== false) {
         let w = window.innerWidth, h = window.innerHeight;
         if (fit && typeof document !== 'undefined' && document.documentElement) {
             const de = document.documentElement, vv = window.visualViewport;
@@ -1113,6 +1119,31 @@ class World {
             if (vv && vv.scale === 1 && vv.width > 0) { w = Math.min(w, vv.width); h = Math.min(h, vv.height); }   // (not while pinch-zoomed)
         }
         return { width: Math.max(1, Math.floor(w)), height: Math.max(1, Math.floor(h)) };
+    }
+
+    /**
+     * Screen emulation, to try another screen's layout (a phone's) on a computer: World.emulateScreen =
+     * { width, height } (CSS px) makes World.pageSize report that size, so the canvas, World.orientation /
+     * aspectRatio / display and everything laid out from them act as on that screen. The canvas is drawn that
+     * size in the middle of the window, on a dark page, framed with rounded corners like a phone. null (the
+     * default) is the real window again. With World.device = 'mobile' it plays as a phone; swap width and
+     * height to hold it upright. (The screen's pixel density stays the computer's: only sharpness differs.)
+     */
+    static get emulateScreen() { return World._emuScreen ? { ...World._emuScreen } : null; }
+    static set emulateScreen(v) {
+        const s = v && +v.width > 0 && +v.height > 0 ? { width: Math.floor(+v.width), height: Math.floor(+v.height) } : null;
+        World._emuScreen = s;
+        if (typeof document !== 'undefined') {
+            let st = document.getElementById('male-emulate-screen');
+            if (s && !st) {
+                st = document.createElement('style');
+                st.id = 'male-emulate-screen';
+                st.textContent = 'html,body{background:#121418}' +
+                    'canvas.p5Canvas{border-radius:16px;box-shadow:0 0 0 2px #3b404c,0 0 0 9px #07080a,0 14px 44px rgba(0,0,0,.65)}';
+                (document.head || document.documentElement).appendChild(st);
+            } else if (!s && st) st.remove();
+        }
+        if (World.active && World.active.resizeToWindow) World.active.resizeToWindow();
     }
 
     /**
@@ -1176,6 +1207,15 @@ class World {
             if (Math.floor(h * pd) < needH) h++;
             const cssW = bw / dpr + 'px', cssH = Math.floor(h * pd) / dpr + 'px';
             const el = this.canvas.elt;
+            if (el) {   // an emulated screen (World.emulateScreen) sits in the middle of the real window
+                const emu = World._emuScreen;
+                if (emu) {
+                    const real = World.windowSize(this.pageFit !== false);
+                    const left = Math.max(0, Math.round((real.width - emu.width) / 2)) + 'px', top = Math.max(0, Math.round((real.height - emu.height) / 2)) + 'px';
+                    if (el.style.position !== 'fixed' || el.style.left !== left || el.style.top !== top) Object.assign(el.style, { position: 'fixed', left, top });
+                    this._emuPlaced = true;
+                } else if (this._emuPlaced) { Object.assign(el.style, { position: '', left: '', top: '' }); this._emuPlaced = false; }
+            }
             const styled = !el || (el.style.width === cssW && el.style.height === cssH);
             if (width === w && height === h && styled && Math.abs(pixelDensity() - pd) < 1e-9) return;
             if (Math.abs(pixelDensity() - pd) >= 1e-9) pixelDensity(pd);
