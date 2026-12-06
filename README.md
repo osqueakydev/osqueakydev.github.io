@@ -88,6 +88,28 @@ Script load order matters: `libs/p5.js` → `libs/MAL_Graphics_Engine.js` → `m
 
 A survival and crafting game in a hex world: gather, build, farm, cook, fight, level up skills. Languages: English, Japanese (日本語) and Dutch (Nederlands).
 
+## 1.1.6 "Food for the Journey"
+
+- **Fermentation Barrel** (workbench: 3 iron ingots + 16 ash planks). It ages food: 8 slots (2 rows of 4), up to 10 items each, and every slot has its own clock. Changing a slot's stack starts its clock over. It has a water slot: a canteen or bucket pours into it, up to 1000 (40 water units).
+  - **Dairy:** milk in a bottle → butter (3 min) → cream (3 min) → yogurt (5 min) → sour cream (2 min) → cheese (5 min). Take it out at the stage you want. The empty bottles come back in the barrel's bottle slots.
+  - **Fermented ingredients** (they use water): yeast starter → yeast (koji, 麹), soy mash → soy sauce, miso mash → miso. The mashes are mixed at the kitchen table.
+  - The last stage of every line spoils if it's left in 1.5× as long as it took to make (cheese after 7.5 min).
+- **Bottle** (workbench: 2 glass + 1 ash plank → 2). Use one on a cow to bottle milk. A recipe that uses up a bottle of milk gives the empty bottle back.
+- **Salt:** mining stone sometimes gives a lump of salt.
+- **Beans:** a new crop. It's found wild in plains and forests and keeps producing pods.
+- **Over 60 new foods:** breads and desserts, soups and stews, meat and fish dishes, noodles and pasta, potato dishes, salads, platters, snacks, ice cream, and dried berries from the drying rack. Bigger dishes heal and regenerate more.
+- **Recipes use real ingredients now:** breads that rise need yeast (bread, milk bread, sweet berry bread, pizza dough), and dishes made with dairy in real life need it. Garlic bread, cookies, cakes, muffins and fruit pies take butter; pancakes, crepes, cornbread, biscuits and corn chowder take milk; quiche takes cream and cheese; the no-bake cake is a cheesecake; and the pumpkin pie is filled with custard. Bread, pizza, pancakes, quiche and garlic bread make 2 now.
+- **Pizza dough** (kitchen table: 3 flour + yeast + water). Pizza is the dough, tomatoes, cooked meat and cheese, cooked in the pot (it only holds 4 kinds of ingredients).
+- **Salted versions** of fries, popcorn and onigiri give more.
+- **Doors are hexagons** that fill their cell, with a door knob (planks on a wooden door, stone courses on a stone one), and stand open while you are in them.
+- **Double-click a stack** in your inventory or a container to quick move it, like Shift+click.
+- **Settings > Walking and combat:** turn off **auto-pathing**, so clicking a creature that is out of reach no longer walks you to it (you hit it once it is in reach), and turn the **path preview** on or off. While it is on, hovering a cell shows the path a click there would walk before you click (light blue dots, with a ring where you would stop), as well as the path you are walking (white dots). Both are on by default.
+- **You can't see into a cave from outside.** A cave you're not in is almost black, a little lighter at its mouth. Only your own light (wider with a torch in hand) shows the cave cells right next to you. Torches, ore hearts and lit stations inside don't light it up, zombie eyes in there don't glow through, and the cursor doesn't name what's hidden. Walking in lifts the cover and walking out lays it back, the reverse of the outside fading while you're deep in a cave.
+- **Foundations look only like themselves.** Nothing of the floor a foundation was laid on shows through it: one laid on a cave floor has no cave darkness and isn't hidden by the cave cover. Weather leaves no puddles, snow or mud on a foundation, and rain no longer floods one laid on a lakebed a drought dried out.
+- **Smoother walking.** Walking straight up or down now zig-zags evenly, the same way in both directions, and cuts the corners so you walk an almost straight line instead of swaying left and right. Slanted walks spread their side steps out instead of doing them all first. Paths are never longer than before.
+- **Sound pauses as soon as you leave the game.** Switching tabs or clicking another window used to pause the sound only after you came back.
+- **Old saves keep working.** 1.1.53 and older saves load in 1.1.6.
+
 ## 1.1.53 "It comes to Life"
 
 - **A fixed field of view.** The screen always shows about the same part of the world (1920 × 1080 world pixels), whatever the window's size. The browser's page zoom no longer changes the world or the HUD.

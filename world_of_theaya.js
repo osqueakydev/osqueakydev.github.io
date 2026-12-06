@@ -81,7 +81,9 @@ const Settings = {
     storageKey: 'theaya.settings',
     // doubleClickMs: see DoubleClick (0 = off); cursorSpeed: see Pad; difficulty: see Difficulty; padCursor / snapSpeed: see PadSnap; padDeadzone: see Pad.dead;
     // audioVolumes: Settings > Audio, sound tag -> its slider's % (see audioLevel; only the sliders that were moved); uiScale: see UiScale
-    data: { language: null, doubleClickMs: 130, cursorSpeed: 900, difficulty: 'normal', padCursor: 'free', snapSpeed: 18, padDeadzone: 0.15, audioVolumes: {}, uiScale: 1 },
+    // autoPath: combat walks you into range of a creature you click (tickCombat); pathPreview: dots along the path you're walking (worldOverlay)
+    data: { language: null, doubleClickMs: 130, cursorSpeed: 900, difficulty: 'normal', padCursor: 'free', snapSpeed: 18, padDeadzone: 0.15, audioVolumes: {}, uiScale: 1,
+            autoPath: true, pathPreview: true },
     uiScaleRange: { min: 0.5, max: 2, step: 0.05, padStep: 0.1 },   // the HUD and menus' size (1 = 100%; the controller's D-pad: 10% a press)
     doubleClickRange: { min: 0, max: 500, step: 10 },
     cursorSpeedRange: { min: 200, max: 2000, step: 50 },   // the controller's cursor at full tilt, px per second
@@ -94,6 +96,10 @@ const Settings = {
     snapSpeed(){ return this.ranged('snapSpeed', this.snapSpeedRange, 18); },
     padDeadzone(){ return this.ranged('padDeadzone', this.padDeadzoneRange, 0.15); },
     uiScale(){ return this.ranged('uiScale', this.uiScaleRange, 1); },
+    autoPath(){ return this.data.autoPath !== false; },
+    pathPreview(){ return this.data.pathPreview !== false; },
+    /** Flips an on / off setting (on unless it's false) and saves it. */
+    toggle(key){ this.data[key] = this.data[key] === false; this.save(); },
     /**
      * A sound tag's slider in Settings > Audio ('footsteps': THEAYA_SOUNDS `tag`), 0..100 %: the volume of the
      * tag's loudest sound. Until it's moved, it's where THEAYA_SOUNDS has that sound (TheayaAudio.tagTop: weather
@@ -364,7 +370,8 @@ const _weatherControl = {
         puddles:4,           //new puddles per minute
         maxPuddles:45,
         mud:6,               //grass cells turned to mud per minute (near water / puddles)
-        refill:8,            //water units given back to water cells per minute (and dried cells come back)
+        refill:8,            //random water cells per minute that get a unit back (and dried cells come back)
+        recharge:2,          //water units every open-air water cell slowly gains per minute (up to WATER_UNITS; 30% when it snows)
         farmWater:20,        //water added to every farmland per minute
         ferns:0.6,           //ferns that sprout per minute
         clay:0.5,            //dirt next to water that turns into clay per minute
@@ -386,6 +393,7 @@ const _weatherControl = {
         maxPuddles:80,
         mud:12,
         refill:18,
+        recharge:4,
         farmWater:40,
         ferns:1.2,
         clay:1.2,
@@ -460,6 +468,7 @@ const Theaya = {
     lights: new Set(),   // cells with a block that glows (torches, ore hearts)
     hearts: new Set(),   // ore heart cells
     heartStones: new Set(), // heart stone cells (ticked by tickHeartStones)
+    barrels: new Set(),  // fermentation barrel cells (ticked by tickBarrels)
     home: -1,            // the heart stone cell you respawn next to (-1 = camp, Theaya.spawn)
     built: new Set(),   // cells with something the player built (Blocks `built`)
     origin: [],          // natural block id each cell had when the world was made (regrowth)
@@ -972,6 +981,13 @@ class SurvivalInventory extends Inventory {
         this._changed({ event:'quickMove', slot:s });
         return true;
     }
+    /** Auto stack: merges partly full stacks of the same kind (Box.stackSlots). Hotbar stacks are topped up first,
+     *  so a backpack stack only ever moves onto the hotbar, never off it. Returns how many items moved. */
+    stackAll(){   // (not "autoStack": the engine's Inventory uses that name for a flag)
+        const n = Box.stackSlots(this, [...this.hotbarSlotList, ...this.backpackSlots]);
+        if(n) this._changed({ event:'autoStack' });
+        return n;
+    }
     /** Right-click: half of a stack into the first empty slot. */
     splitHalf(s){
         const it = this[s];
@@ -1010,6 +1026,13 @@ class Box {
     accepts(item){ return !item || !this._accept || !!this._accept(item); }
     changed(){ for(let i = 0; i < this.size; i++) if(this.items[i] && this.items[i].count <= 0) this.items[i] = null; }
     get isEmpty(){ return this.items.every(it => !it); }
+    /** Grows the box to n slots (a container upgrade, see BoxUpgrade). It never shrinks, so nothing inside is lost. */
+    resize(n){
+        n = Math.floor(n);
+        if(!(n > this.size)) return;
+        for(let k = this.size; k < n; k++) this.items[k] = null;
+        this.size = n;
+    }
     countOf(key){
         let n = 0;
         if(key === '@water'){ for(const it of this.items){ const w = waterOf(it); if(w) n += w.value; } return n; }   // canteens / buckets in the box
@@ -1037,7 +1060,13 @@ class Box {
     /** Adds a stack (matching stacks first). Returns how many did NOT fit. */
     give(item){
         if(!item || item.count <= 0) return 0;
-        if(this.slotMax){   // limited slots: fill empty ones, slotMax each
+        if(this.slotMax){   // limited slots: top up matching stacks to slotMax, then fill empty ones, slotMax each
+            for(const it of this.items){
+                if(!it || it === item || !it.canStackWith(item) || it.count >= this.slotMax) continue;
+                const n = Math.min(this.slotMax - it.count, item.count);
+                it.count += n; item.count -= n;
+                if(item.count <= 0) return 0;
+            }
             for(let k = 0; k < this.size && item.count > 0; k++){
                 if(this.items[k]) continue;
                 if(item.count <= this.slotMax){ this.items[k] = item; return 0; }
@@ -1063,6 +1092,52 @@ class Box {
         this.changed();
         return this.isEmpty;
     }
+    /** Put all: moves every backpack stack of `inv` (not the hotbar) that the box accepts into it (give).
+     *  Returns how many items didn't fit (0 = all of them went in). */
+    putAllFrom(inv){
+        let left = 0;
+        const slots = inv.backpackSlots ?? Array.from({ length: inv.lastSlot - inv.firstSlot + 1 }, (_, k) => inv.firstSlot + k);
+        for(const s of slots){
+            const it = inv.getSlot(s);
+            if(!it || !this.accepts(it)) continue;
+            const rest = this.give(it);
+            if(rest === 0) inv.setSlot(s, null);
+            left += rest;
+        }
+        this.changed();
+        inv.changed({ event:'putAll' });
+        return left;
+    }
+    /** Auto stack: merges partly full stacks of the same kind (up to slotMax). Returns how many items moved. */
+    stackAll(){
+        const n = Box.stackSlots(this, Array.from({ length: this.size }, (_, k) => k), this.slotMax);
+        this.changed();
+        return n;
+    }
+    /**
+     * Merges the stacks in `slots` (of anything with getSlot / setSlot): each stack, in the order given, is topped
+     * up from the matching stacks after it, up to a full stack (or `cap`). Stacks stay where they are and emptied
+     * slots are left empty. Returns how many items moved.
+     */
+    static stackSlots(box, slots, cap = null){
+        let moved = 0;
+        for(let a = 0; a < slots.length; a++){
+            const A = box.getSlot(slots[a]);
+            if(!A || A.count <= 0 || A.getMaxStack() <= 1) continue;
+            const max = Math.min(A.getMaxStack(), cap ?? Infinity);
+            for(let b = a + 1; b < slots.length && A.count < max; b++){
+                const B = box.getSlot(slots[b]);
+                if(!B || B === A || !A.canStackWith(B)) continue;
+                const n = Math.min(B.count, max - A.count);
+                if(n <= 0) continue;
+                if(cap == null) A.mergeFrom(B);
+                else { A.count += n; B.count -= n; }
+                moved += n;
+                if(B.count <= 0) box.setSlot(slots[b], null);
+            }
+        }
+        return moved;
+    }
 }
 
 
@@ -1087,6 +1162,91 @@ class MinHeap {
             }
         }
         return top;
+    }
+}
+
+/**
+ * The player's pathing (pathOpts().pathing; its numbers are PATH_SMOOTH, section 4): the engine's A* (PathingAI,
+ * male/objects.js) with three changes so walks look smooth on the hex grid, where a path straight up or down has
+ * to zig-zag.
+ *  - Every step costs the same (the longest step between two neighbouring centers), so the shortest path is the one
+ *    with the fewest steps. (By distance, two diagonal steps are a little shorter than two side steps, which made
+ *    side-to-side walks zig-zag.) The search estimates what's left as steps (hex distance) x that cost.
+ *  - Of the shortest paths it takes the one closest to the straight line from start to goal: each cell costs a tiny
+ *    bit more the further it is from that line (PATH_SMOOTH.line, far too little to ever make a path longer), and a
+ *    little more on the line's left than on its right (PATH_SMOOTH.side). So a vertical path zig-zags evenly, always
+ *    on the same side, the same way down as up, and a slanted one spreads its side steps out instead of doing them
+ *    all first.
+ *  - The walk cuts the zig-zags' corners: it heads for a point pulled PATH_SMOOTH.corner of the way from the next
+ *    cell's center toward the middle of the cells before and after it (aim), so an even zig-zag is walked as a
+ *    nearly straight line. That point is at most a quarter of a cell from the center, which keeps every move inside
+ *    the cells of the path; the last cell is walked to its center.
+ */
+class SmoothPathing extends PathingAI {
+    findPath(matrix, from, to, opts = {}){
+        this._line = null;
+        if(from && to && matrix.inBounds(from.x, from.y) && matrix.inBounds(to.x, to.y)){
+            const a = matrix.toWorld(from.x, from.y), b = matrix.toWorld(to.x, to.y), len = Math.hypot(b.x - a.x, b.y - a.y);
+            let n = len > 0 ? { x: -(b.y - a.y) / len, y: (b.x - a.x) / len } : null;   // the line's normal, pointing right (down for a level line)
+            if(n && (n.x < 0 || (n.x === 0 && n.y < 0))) n = { x: -n.x, y: -n.y };
+            const c = matrix.cell;
+            this._line = n ? { a, n, unit: Math.max(c.w, Math.hypot(c.w / 2, c.h * 0.75)) } : null;
+        }
+        try { return super.findPath(matrix, from, to, opts); } finally { this._line = null; }
+    }
+    /** Steps left (hex distance) x the step cost: exact on open ground, never more than the real cost. (The engine's
+     *  straight-line estimate falls short by a row's height on every step up or down, and the search explores far more.) */
+    heuristic(matrix, cell, goal, s){
+        return this._line ? hexDist(cell, goal) * this._line.unit : super.heuristic(matrix, cell, goal, s);
+    }
+    stepCost(matrix, from, to, dir, s){
+        const L = this._line;
+        if(!L) return super.stepCost(matrix, from, to, dir, s);
+        const p = matrix.toWorld(to.x, to.y), d = (p.x - L.a.x) * L.n.x + (p.y - L.a.y) * L.n.y;   // how far the cell is off the line (px), + = right
+        return L.unit + PATH_SMOOTH.line * (Math.abs(d) + PATH_SMOOTH.side * Math.max(0, -d));
+    }
+    start(matrix, obj, goal, path, opts = {}){
+        const mv = super.start(matrix, obj, goal, path, opts);
+        mv.from = matrix.placementOf(obj);   // the cell each step comes from (aim)
+        return mv;
+    }
+    /** Where the walk heads for next: the next cell's center, pulled toward the middle of the cells before and after it. */
+    aim(matrix, mv){
+        const p = mv.path, c1 = matrix.toWorld(p[0].x, p[0].y), k = PATH_SMOOTH.corner;
+        if(p.length < 2 || !mv.from || !(k > 0)) return c1;
+        const c0 = matrix.toWorld(mv.from.x, mv.from.y), c2 = matrix.toWorld(p[1].x, p[1].y);
+        return { x: c1.x + k * ((c0.x + c2.x) / 2 - c1.x), y: c1.y + k * ((c0.y + c2.y) / 2 - c1.y) };
+    }
+    /** PathingAI.step, heading for aim() instead of each cell's center. */
+    step(matrix, obj, st, dt){
+        const mv = st.move, s = mv.settings, cur = matrix.placementOf(obj);
+        if(!cur) return this._end(obj, st, 'onBlocked', null);   // taken out of its cell mid-walk
+        const pos = obj.transform.position;
+        let w;
+        if(!mv.aligned) w = matrix.toWorld(cur.x, cur.y);
+        else {
+            if(!mv.path.length) return this._end(obj, st, 'onArrive', mv.goal);
+            const target = mv.path[0];
+            // about to enter the next cell: is it still open? (as PathingAI.step: a new path, or give up)
+            const open = typeof mv.opts.passable === 'function' ? mv.opts.passable(target.x, target.y, obj, matrix) : this.passable(matrix, target.x, target.y, obj);
+            if((target.x !== cur.x || target.y !== cur.y) && !open){
+                const path = mv.repaths < s.maxRepaths ? this.findPath(matrix, cur, mv.goal, Object.assign({}, mv.opts, { obj })) : null;
+                if(!path) return this._end(obj, st, 'onBlocked', { x: target.x, y: target.y });
+                mv.path = path; mv.repaths++; mv.from = { x: cur.x, y: cur.y };
+                return;
+            }
+            w = this.aim(matrix, mv);
+        }
+        const dx = w.x - pos.x, dy = w.y - pos.y, dist = Math.hypot(dx, dy), step = s.speed * dt;
+        if(dist <= step){
+            pos.x = w.x; pos.y = w.y;
+            if(!mv.aligned) mv.aligned = true;
+            else { mv.from = mv.path.shift(); mv.repaths = 0; }
+            if(mv.aligned && !mv.path.length) this._end(obj, st, 'onArrive', mv.goal);
+        } else {
+            pos.x += dx / dist * step;
+            pos.y += dy / dist * step;
+        }
     }
 }
 
@@ -1487,6 +1647,11 @@ function isDryable(item){
     if(!item) return false;
     return Recipe.for('rack').some(r => Object.keys(r.inputs).some(k => Recipe.matches(item, k)));
 }
+/** Can this item age in a fermentation barrel (it has a FERMENT stage that isn't just spoiling)? */
+function isFermentable(item){
+    const s = item && FERMENT.stages[item.id];
+    return !!(s && !s.rot);
+}
 /** Can this item go into a forge input slot (is it used by any forge recipe)? */
 function isSmeltable(item){
     if(!item) return false;
@@ -1510,7 +1675,15 @@ function moveOrSwapRef(a, b){
     if(!b.box.accepts(A) || (B && !merges && !a.box.accepts(B))){ notify(T('slot.cantGo'), '#ffb070'); return false; }
     // slots that hold at most slotMax (farmland seedlings: one seed each)
     const lim = b.box.slotMax, limA = a.box.slotMax;
-    if(lim && B && B !== A && B.canStackWith(A)){ notify(T('slot.onlyPer', { n: lim }), '#ffb070'); return false; }
+    if(lim && B && B !== A && B.canStackWith(A)){   // tops the stack up to slotMax (a barrel slot holds 10; a farmland slot is full at 1)
+        const n = Math.min(lim - B.count, A.count);
+        if(n <= 0){ notify(T('slot.onlyPer', { n: lim }), '#ffb070'); return false; }
+        B.count += n; A.count -= n;
+        if(A.count <= 0) a.box.setSlot(a.i, null);
+        a.box.changed({ event:'swap' });
+        if(b.box !== a.box) b.box.changed({ event:'swap' });
+        return true;
+    }
     if(limA && B && B.count > limA){ notify(T('slot.onlyPer', { n: limA }), '#ffb070'); return false; }
     if(lim && A.count > lim){
         if(B){ notify(T('slot.onlyPer', { n: lim }), '#ffb070'); return false; }
@@ -1632,6 +1805,7 @@ function setBlock(x, y, id, state = {}){
     Theaya.lights.delete(i);
     Theaya.hearts.delete(i);
     Theaya.heartStones.delete(i);
+    Theaya.barrels.delete(i);
     Theaya.built.delete(i);
     if(id == null){
         Theaya.blocks[i] = null;
@@ -1646,6 +1820,7 @@ function setBlock(x, y, id, state = {}){
         if(def.kind === 'tree') Theaya.trees.add(i);
         if(MACHINES[def.station]) machineSet(def.station).add(i);
         if(def.station === 'heart_stone') Theaya.heartStones.add(i);
+        if(b.cask) Theaya.barrels.add(i);   // a fermentation barrel (its init made the aging slots)
         if(b.plant || def.kind === 'farmland') Theaya.plants.add(i);
         if(def.light) Theaya.lights.add(i);
         if(def.kind === 'ore_heart') Theaya.hearts.add(i);
@@ -1665,6 +1840,7 @@ function setGround(x, y, ground){
 function containerBusy(b){
     if(!b) return false;
     if(b.box) return !b.box.isEmpty;
+    if(b.cask) return !(b.cask.isEmpty && b.tap.isEmpty && b.bottles.isEmpty);   // fermentation barrel: empty it first
     if(b.intake) return !b.intake.isEmpty;   // farmland: take the bucket out first (its seeds drop when it's dug up)
     if(b.input) return !(b.input.isEmpty && b.fuel.isEmpty && b.output.isEmpty);
     return false;
@@ -1879,6 +2055,15 @@ const FISHING = {
 const ARMOR_SLOTS = ['head', 'chest', 'legs', 'feet'];
 const ARMOR_SCALE = 25;  // damage taken = damage * 25 / (25 + defense)
 const BASE_WALK_SPEED = 150;   // px / s (the tileMatrix's PathingAI speed)
+/**
+ * How the player's walks are smoothed (SmoothPathing, section 2):
+ *   line    cost per px a cell is off the straight line from start to goal. Too small to ever trade a step for it
+ *           (a whole path's worth stays under one step), it only picks which of the shortest paths to take.
+ *   side    extra cost (x line) on the left of that line, so ties go to the right: a vertical walk zig-zags on one side.
+ *   corner  how far (0..0.5) the walk cuts a zig-zag's corners: 0 = through every cell's center, 0.5 = a straight line
+ *           (0.45 keeps a little room from the cells beside the path).
+ */
+const PATH_SMOOTH = { line: 1e-7, side: 0.5, corner: 0.45 };
 
 /* Digging bare floor: the floor stays, but each cell only holds FLOOR_STOCK.max of its resource.
  * A dug cell regrows 1 resource every FLOOR_STOCK.regenDays in game days.
@@ -1935,6 +2120,54 @@ const POT = {
     fuelSeconds: 12,                // burn time per fuel unit
 };
 const CHEST_SLOTS = 40;
+/*
+ * Container upgrades (a container spec's `upgrades`, see BoxUpgrade): its levels after the first, in order.
+ * slots = how many slots it has at that level (keep them multiples of 8, the panel's row), cost = what that
+ * step costs, by item id (not #tags: breaking an upgraded container gives back what its upgrades cost).
+ */
+const CHEST_UPGRADES = [
+    { slots: 48, cost:{ ash_planks:8, iron_ingot:2 } },
+    { slots: 56, cost:{ ash_planks:10, bronze_ingot:3 } },
+    { slots: 64, cost:{ ash_planks:12, steel_ingot:3 } },
+];
+/**
+ * Container upgrades: an `upgrades` list in a container spec registers it here (defs[blockId] = { base, levels }).
+ * A block's level is b.boxLvl (1 = as built, saved with the block); upgrading pays the next level's cost from the
+ * inventory and grows b.box (Box.resize: nothing inside moves). Its menu: the chest panel's Upgrade button
+ * (drawBoxUpgradePanel). Breaking it gives the chest back plus everything its upgrades cost (its dropsFor).
+ */
+const BoxUpgrade = {
+    defs: {},
+    /** The upgrade table of the container block b, or null when it has none. */
+    of(b){ return (b && b.box && this.defs[b.id]) || null; },
+    maxLevel(b){ const u = this.of(b); return u ? u.levels.length + 1 : 1; },
+    level(b){ return Math.max(1, Math.min(this.maxLevel(b), Math.floor(b?.boxLvl ?? 1) || 1)); },
+    /** How many slots a container of block type `id` has at level `lvl` (`base` when it has no upgrades). */
+    slots(id, lvl = 1, base = CHEST_SLOTS){
+        const u = this.defs[id];
+        if(!u) return base;
+        const k = Math.max(1, Math.min(u.levels.length + 1, Math.floor(lvl ?? 1) || 1));
+        return k === 1 ? u.base : u.levels[k - 2].slots;
+    },
+    /** The next level's { slots, cost }, or null at the last level (or without upgrades). */
+    next(b){ const u = this.of(b); return u ? u.levels[this.level(b) - 1] ?? null : null; },
+    /** Everything its upgrades so far cost: [[id, n]] (what breaking it gives back). */
+    refund(b){
+        const u = this.of(b), n = {};
+        if(u) for(const lv of u.levels.slice(0, this.level(b) - 1)) for(const [id, k] of Object.entries(lv.cost ?? {})) n[id] = (n[id] || 0) + k;
+        return Object.entries(n);
+    },
+    /** Upgrades the container at (x, y) to its next level when you can pay for it. True when it did. */
+    upgrade(x, y){
+        const b = blockAt(x, y), nx = this.next(b);
+        if(!nx || !canAfford(nx.cost)) return false;
+        for(const [id, k] of Object.entries(nx.cost)) player.inventory.take(id, k);
+        b.boxLvl = this.level(b) + 1;
+        b.box.resize(nx.slots);
+        notify(T('chest.upgraded', { name: nameOf(b.id), n: b.box.size }), '#a6f0a0');
+        return true;
+    },
+};
 const TORCH = {
     light: 150,           // glow radius (px)
     safe: 5,              // no hostile creature spawns within this many cells of a torch
@@ -1975,6 +2208,42 @@ const EGGS = { perCell: 3 };
 const BANDAGE = { heal: 15, cooldown: 8 };   // health restored, seconds before the next bandage can be used
 
 /**
+ * Fermentation barrel (1.1.6 "Food for the Journey"): ages food, one stack per slot, each slot on its own timer.
+ *   slots      aging slots (2 rows of 4), at most slotMax items each. Changing a slot's stack (adding or taking
+ *              some) starts its timer over.
+ *   water      the barrel's water: max, and how much one water unit of a canteen / bucket adds (1000 = 40 units).
+ *              The water slot pours one unit every pourSeconds while a whole unit fits.
+ *   bottles    output slots for the empty bottles left when bottled milk turns into butter.
+ *   stages     item -> { into, minutes, water, gives }: after `minutes` (game time running, real minutes) in a
+ *              slot the stack turns into `into`. `water` = water units used per item when it turns (it waits
+ *              while the barrel has too little); `gives` = an item handed back per item (the bottle).
+ *              Milk goes down a line: butter -> cream -> yogurt -> sour cream -> cheese.
+ *   rotMult    the last stage of every line (cheese, yeast, soy sauce, miso) spoils when it's left in the barrel
+ *              rotMult x as long as it took to make (cheese: 5 min x 1.5 = 7.5 min) -> rotInto.
+ */
+const FERMENT = {
+    slots: 8, slotMax: 10,
+    water: { max: 1000, unit: 25, pourSeconds: 1 },
+    bottles: 2,
+    rotMult: 1.5, rotInto: 'spoiled_food',
+    stages: {
+        milk_bottle:   { into:'butter',     minutes:3, gives:'bottle' },
+        butter:        { into:'cream',      minutes:3 },
+        cream:         { into:'yogurt',     minutes:5 },
+        yogurt:        { into:'sour_cream', minutes:2 },
+        sour_cream:    { into:'cheese',     minutes:5 },
+        yeast_starter: { into:'yeast',      minutes:2, water:1 },   // wheat + rotten flesh (kitchen table): koji
+        soy_mash:      { into:'soy_sauce',  minutes:5, water:1 },   // wheat + salt (kitchen table)
+        miso_mash:     { into:'miso',       minutes:6, water:1 },   // rice + yeast (kitchen table)
+    },
+};
+// the end of every line spoils if it's left in too long (rotMult x the time it took to make)
+for(const s of Object.values({ ...FERMENT.stages })) if(!FERMENT.stages[s.into]) FERMENT.stages[s.into] = { into: FERMENT.rotInto, minutes: s.minutes * FERMENT.rotMult, rot: true };
+
+/** Salt: now and then mining stone gives one (a chance per stone block; the difficulty's luck applies, see rollDropList). */
+const SALT = { chance: 0.06 };
+
+/**
  * Stack sizes. One rule decides every item's stack (instead of a number per definition); Items.define
  * applies it to every item, so new items need no stack number (unless they're an exception: STACK_OF).
  *   resources (materials, ores, ingots, logs, planks, seeds, ammo, natural blocks...) and wall blocks: STACK.resource
@@ -1999,16 +2268,24 @@ const HOE_TAGS  = ['grass', 'farmland', 'plant'];
 const CAVE_DARKNESS = 0.7;   // the deepest parts of a cave are this dark even at noon (torches light them up)
 const CAVE_OUTSIDE_DARKNESS = 0.9;   // deep inside a cave, everything outside it gets this dark (the day outside is hard to see from in there)
 /**
+ * The other way round (CaveCover, section 9): from outside a cave you can't see into it. A cave you're not in is
+ * covered this dark: `edge` on the cells at its mouth, rising to `deep` deep inside. Only your own light sees through
+ * the cover (never a torch, ore heart or lit station inside). `fade` = how fast a cave's cover lifts as you walk in
+ * and falls as you walk out (the share it moves per frame at 60 frames a second; the same speed at any frame rate).
+ */
+const CAVE_COVER = { edge: 0.9, deep: 0.985, fade: 0.12 };
+/**
  * Cave darkness heat map: how far into a cave a cell is. A cave cell touching the outside is depth 1,
  * the next ring in 2, and so on. CaveDepth.shade(i) turns that into 0..1 of the full cave darkness:
  * `edge` at depth 1 rising smoothly to 1 at depth `full`, so the light fades out as you walk in
  * (and the outside fades from view the deeper you are). Cached; CaveDepth.reset() when biomes change.
+ * Each cave (a connected patch of cave cells) is a region with its own number: regionOf(i), -1 off the caves.
  */
 const CaveDepth = {
     edge: 0.35,    // share of CAVE_DARKNESS on a cave's edge cells
     full: 5,       // depth (cells) at which a cave is fully dark
-    depth: null,
-    reset(){ this.depth = null; },
+    depth: null, region: null,
+    reset(){ this.depth = null; this.region = null; },
     build(){
         const N = MAP_COLS * MAP_ROWS, d = new Float32Array(N).fill(Infinity), queue = [];
         for(let i = 0; i < N; i++) if(Theaya.biome[i] !== 'cave'){ d[i] = 0; queue.push(i); }
@@ -2018,7 +2295,19 @@ const CaveDepth = {
         }
         for(let i = 0; i < N; i++) if(d[i] === Infinity) d[i] = this.full;   // a map that's all cave
         this.depth = d;
+        // the caves, each a connected patch of cave cells
+        const r = new Int32Array(N).fill(-1);
+        let id = 0;
+        for(let i = 0; i < N; i++){
+            if(r[i] >= 0 || Theaya.biome[i] !== 'cave') continue;
+            r[i] = id; const q = [i];
+            for(let k = 0; k < q.length; k++) for(const j of neighborIdx(q[k])) if(r[j] < 0 && Theaya.biome[j] === 'cave'){ r[j] = id; q.push(j); }
+            id++;
+        }
+        this.region = r;
     },
+    /** Which cave cell i belongs to (-1 = not a cave cell). */
+    regionOf(i){ if(!this.depth) this.build(); return this.region[i]; },
     /** Cells into the cave (0 = not a cave cell). */
     at(i){ if(!this.depth) this.build(); return this.depth[i]; },
     /** 0 (outside) .. 1 (deep in): the share of CAVE_DARKNESS this cell gets. */
@@ -2914,6 +3203,9 @@ const __customDefine = {
         search:true,        //false = no search bar on its recipe list
         //chest:
         slots:20,
+        upgrades:[          //its levels after the first (an Upgrade button in its menu; see BoxUpgrade, CHEST_UPGRADES)
+            { slots:28, cost:{ oak_planks:8 } },   //slots at that level, and what that step costs (item ids; given back when it's broken)
+        ],
         //machine:
         slots:{
             input:4,        //input slots (each holds one kind of ingredient, so a recipe here lists at most 4 kinds)
@@ -3354,8 +3646,9 @@ const Textures = {
  *               (@ = the creature; require.empty = only an empty bucket / canteen counts; require.consume:false = keep it)
  *   workbench   workbenchTag (recipe station key, default: id), recipes:[{ input:{}, output:{ id: n, ... }, chance, time, recipeId }]
  *   container   (what the station makes; a second output is a byproduct given with `chance`),
- *               slots: n (a chest)  or  { input, output, fuel } (a machine: slots, one recipe at a time; no `fuel` = needs no fuel; no slots = craft menu),
+ *               slots: n (a chest; upgrades:[{ slots, cost:{ id: n } }] = its bigger levels, see BoxUpgrade)  or  { input, output, fuel } (a machine: slots, one recipe at a time; no `fuel` = needs no fuel; no slots = craft menu),
  *               verb, also:['hand'], search:false (no recipe search bar; every station has one by default), draw(g, def, block, c, poly, i), machine:{ fuelSeconds, verb, idle, hint, accepts, light, fancyFirst, blurb, listTitle }
+ *               cask:true = a fermentation barrel (aging slots on their own timers + a water slot, see FERMENT)
  *               panel:{ draw(s, block, L), w, h } = its own menu instead of recipes / slots (the heart stone), init(b), onPlace(x, y, b)
  *   skill       max, desc: level => text, onPick(level), onLose(level)  (onLose undoes onPick when dying costs a level; upgrade = a stat pick; both appear in the level-up choices)
  *   structure   something built into the world when it's generated (a goblin camp), see Structures:
@@ -3617,8 +3910,15 @@ ELEMENT_TYPES.workbench = (o, type) => {
         })) Object.defineProperty(MACHINES[station], field, { get: fn, enumerable: true });
         const accepts = m.accepts ?? acceptsFor(station);
         def.init = b => { if(!b.input) Object.assign(b, machineState(cfg, accepts)); };
-    } else if(typeof slots === 'number'){   // a chest
-        def.init = b => { if(!b.box) b.box = new Box(slots); };
+    } else if(o.cask){                      // a fermentation barrel: aging slots, each on its own timer (see FERMENT, tickBarrels)
+        def.init = b => initBarrel(b);
+    } else if(typeof slots === 'number'){   // a chest (`upgrades` give it more slots, see BoxUpgrade)
+        const ups = (o.upgrades ?? []).filter(u => u && u.slots > 0);
+        if(ups.length){
+            BoxUpgrade.defs[o.id] = { base: slots, levels: ups };
+            def.dropsFor = b => [...(Blocks.get(o.id).drops ?? [[o.id, 1]]), ...BoxUpgrade.refund(b)];   // the upgrades' materials come back
+        }
+        def.init = b => { if(!b.box) b.box = new Box(BoxUpgrade.slots(o.id, b.boxLvl, slots)); };   // (b.boxLvl is already set when a save is loaded)
     } else if(o.panel){                     // its own menu: panel:{ draw(s, block, L), w, h }
         PANEL_STATIONS[station] = o.panel;
     } else {                                // a recipe menu
@@ -3856,6 +4156,16 @@ defineElements([
         ]},
         color:'#a7b86a', accent:'#5e8f3e', form:'tall', shape:'leaf',
     },
+    {   // 1.1.6: beans climb like a vine and keep giving pods. Plain raw; the cooking pot bakes them (baked beans)
+        id:'beans', type:'crop', hunger:3, satruation:2, tier:0, regrow:true, rarity:0.7, biomes:['plains', 'forest'],
+        growth:{ stages:[
+            { yeild:0,     time:0.8 },
+            { yeild:1,     time:1.6 },
+            { yeild:[2,4], time:2.5, done:true },
+            { yeild:0,     time:6,   rot:true },
+        ]},
+        color:'#7fae4a', accent:'#4f8a3a', form:'vine', shape:'round',
+    },
 ]);
 defineElements([
     {   // the berries' plant: found in the wild (the biomes place them) or planted; it fruits again and again
@@ -4023,6 +4333,106 @@ defineElements([
     { id:'spiced_tea',     type:'food', hunger:4, satruation:2, thirst:40, instantHealth:4, tags:['drink', 'tea', 'fine_food'], regen:[0.5, 20], color:'#a8602a', accent:'#f3efe2', icon:'food', art:'tea' },
 ]);
 
+/**
+ * 1.1.6 "Food for the Journey": bottles, salt, dairy, fermentation and a lot more food.
+ *   - A bottle (glass + an ash plank, at the workbench) holds milk: use one on a cow. A bottle of milk is drunk, or aged
+ *     in the fermentation barrel (see FERMENT): butter -> cream -> yogurt -> sour cream -> cheese, the bottle coming back.
+ *     Any recipe that uses up a bottled item gives its empty bottle back (see recipeLeftovers).
+ *   - Salt: a rare find when you mine stone (SALT).
+ *   - Fermentation (the barrel, with water): yeast (koji) from a yeast starter, soy sauce from soy mash, miso from miso
+ *     mash. The mashes are mixed at the kitchen table.
+ * Their recipes are in the kitchen table's, cooking pot's and drying rack's specs (further down this section).
+ */
+defineElements([
+    // containers and ingredients
+    { id:'bottle', type:'item', tier:2, tags:['bottle'], stack:16, color:'#bfe3ea', accent:'#8a6a42', icon:'chunk',
+      recipe:{ input:{ glass:2, ash_planks:1 }, count:2 } },
+    { id:'salt',          type:'item', tier:1, tags:['salt', 'ingredient'],  color:'#f4f1ea', accent:'#c9c4b8', icon:'chunk' },
+    { id:'noodles',       type:'item', tier:1, tags:['ingredient'],          color:'#f0dca0', accent:'#c9a860', icon:'chunk' },
+    { id:'pizza_dough',   type:'item', tier:1, tags:['ingredient', 'dough'], color:'#f0dcb0', accent:'#d8b880', icon:'chunk' },
+    { id:'yeast_starter', type:'item', tier:1, tags:['ingredient', 'mash'],  color:'#d8c89a', accent:'#8a7a4a', icon:'chunk' },
+    { id:'soy_mash',      type:'item', tier:1, tags:['ingredient', 'mash'],  color:'#a8783a', accent:'#e8d8b0', icon:'chunk' },
+    { id:'miso_mash',     type:'item', tier:1, tags:['ingredient', 'mash'],  color:'#e8d090', accent:'#a8783a', icon:'chunk' },
+    { id:'yeast',         type:'item', tier:2, tags:['ingredient', 'yeast'], color:'#f0ead8', accent:'#9ab87a', icon:'chunk' },   // koji in Japanese
+    { id:'soy_sauce',     type:'item', tier:2, tags:['ingredient', 'sauce'], color:'#3a2014', accent:'#bfe3ea', icon:'chunk' },
+    { id:'miso',          type:'item', tier:2, tags:['ingredient'],          color:'#c08a3a', accent:'#8a5a22', icon:'chunk' },
+
+    // milk in a bottle, and what it ages into (the barrel). Every stage is food; they're mostly ingredients
+    { id:'milk_bottle', type:'food', hunger:4,  satruation:2, thirst:18, returns:'bottle', tags:['milk', 'drink', 'dairy'], color:'#f6f3ea', accent:'#bfe3ea' },
+    { id:'butter',      type:'food', hunger:4,  satruation:3, tags:['dairy'], color:'#f6dc6a', accent:'#d8b840' },
+    { id:'cream',       type:'food', hunger:5,  satruation:2, thirst:6, tags:['dairy'], color:'#fbf6e6', accent:'#e8dcc0' },
+    { id:'yogurt',      type:'food', hunger:10, satruation:5, instantHealth:2, tags:['dairy'], color:'#f8f4ee', accent:'#c0405a' },
+    { id:'sour_cream',  type:'food', hunger:6,  satruation:3, tags:['dairy'], color:'#f3f0e4', accent:'#7fae4a' },
+    { id:'cheese',      type:'food', hunger:14, satruation:7, instantHealth:2, tags:['dairy'], color:'#f0c850', accent:'#d8a830' },
+    // what's left of anything forgotten in the barrel
+    { id:'spoiled_food', type:'food', hunger:2, satruation:0, poison:{ chance:1 }, color:'#7a7a4a', accent:'#5a6a3a' },
+
+    // raw and plain
+    { id:'dried_berries', type:'food', hunger:8, satruation:4, color:'#7a2a3a', accent:'#a84a5a' },   // drying rack
+    { id:'baked_beans',   type:'food', hunger:20, satruation:9, instantHealth:2, color:'#b8542a', accent:'#f3efe2' },
+
+    // cooking pot: baking and desserts
+    { id:'sweet_berry_bread',     type:'food', hunger:24, satruation:10, instantHealth:3, tags:['fine_food'], regen:[0.4, 15], color:'#b8743a', accent:'#c0304a' },
+    { id:'cornbread',             type:'food', hunger:20, satruation:9,  instantHealth:2, color:'#e8b840', accent:'#a8742a' },
+    { id:'sweet_corn_cake',       type:'food', hunger:26, satruation:11, instantHealth:4, tags:['fine_food'], regen:[0.5, 15], color:'#f0d060', accent:'#e8a030' },
+    { id:'berry_cobbler',         type:'food', hunger:38, satruation:17, instantHealth:8, tags:['fine_food'], regen:[1.0, 30], color:'#8a2a4a', accent:'#d8a860' },
+    { id:'berry_pancakes',        type:'food', hunger:30, satruation:13, instantHealth:5, tags:['fine_food'], regen:[0.5, 20], color:'#d9a860', accent:'#a82a4a' },
+    { id:'flour_biscuits',        type:'food', hunger:14, satruation:7,  instantHealth:1, color:'#e0b878', accent:'#a8783a' },
+    { id:'sweet_potato_pastries', type:'food', hunger:30, satruation:13, instantHealth:5, tags:['fine_food'], regen:[0.6, 20], color:'#d8945a', accent:'#f0c860' },
+    { id:'milk_bread',            type:'food', hunger:30, satruation:14, instantHealth:5, tags:['fine_food'], regen:[0.6, 25], color:'#f0d8a8', accent:'#c98a45' },
+    { id:'crepes',                type:'food', hunger:28, satruation:12, instantHealth:5, tags:['fine_food'], regen:[0.5, 20], color:'#f0d090', accent:'#c0405a' },
+    { id:'custard',               type:'food', hunger:22, satruation:10, instantHealth:4, tags:['fine_food'], regen:[0.4, 20], color:'#f6d860', accent:'#a8642a' },
+    { id:'pudding',               type:'food', hunger:24, satruation:11, instantHealth:4, tags:['fine_food'], regen:[0.4, 20], color:'#f3e6c8', accent:'#b87838' },
+
+    // cooking pot: soups and stews
+    { id:'carrot_soup',             type:'food', hunger:24, satruation:10, thirst:16, instantHealth:4, color:'#ee8a26', accent:'#f3efe2' },
+    { id:'garlic_soup',             type:'food', hunger:22, satruation:10, thirst:16, instantHealth:5, tags:['fine_food'], regen:[0.4, 20], color:'#efe2b0', accent:'#4f8a3a' },
+    { id:'fish_chowder',            type:'food', hunger:40, satruation:18, thirst:12, instantHealth:7, tags:['fine_food'], regen:[1.0, 30], color:'#f2e8c8', accent:'#e98a6c' },
+    { id:'meat_and_potato_soup',    type:'food', name:'Meat and Potato Soup',    hunger:36, satruation:15, thirst:12, instantHealth:5, tags:['fine_food'], regen:[0.6, 25], color:'#a8643a', accent:'#e8d090' },
+    { id:'rabbit_and_carrot_stew',  type:'food', name:'Rabbit and Carrot Stew',  hunger:32, satruation:14, thirst:12, instantHealth:5, tags:['fine_food'], regen:[0.6, 25], color:'#b8743a', accent:'#ee8a26' },
+    { id:'chicken_and_garlic_soup', type:'food', name:'Chicken and Garlic Soup', hunger:36, satruation:15, thirst:14, instantHealth:7, tags:['fine_food'], regen:[0.8, 25], color:'#e8d090', accent:'#f6efe0' },
+    { id:'pork_and_tomato_stew',    type:'food', name:'Pork and Tomato Stew',    hunger:40, satruation:17, thirst:12, instantHealth:6, tags:['fine_food'], regen:[0.9, 28], color:'#c0402a', accent:'#e39a9a' },
+    { id:'miso_soup',               type:'food', hunger:16, satruation:8,  thirst:20, instantHealth:5, tags:['fine_food'], regen:[0.4, 20], color:'#c8a060', accent:'#6fae4a' },
+
+    // cooking pot: meat and fish
+    { id:'garlic_salmon',          type:'food', hunger:28, satruation:12, instantHealth:6, tags:['fine_food'], regen:[0.6, 20], color:'#e98a6c', accent:'#f3d9ae', art:'fish_salmon', cooked:true },
+    { id:'stuffed_trout',          type:'food', name:'Baked Stuffed Trout', hunger:34, satruation:15, instantHealth:8, tags:['fine_food'], regen:[0.8, 25], color:'#8fa36a', accent:'#c98a45', art:'fish_trout', cooked:true },
+    { id:'bacon_wrapped_roast',    type:'food', name:'Bacon-Wrapped Roast', hunger:44, satruation:20, instantHealth:8, tags:['fine_food'], regen:[1.0, 30], color:'#8a4a2a', accent:'#d9786e', art:'slab', cooked:true },
+    { id:'garlic_roasted_chicken', type:'food', name:'Garlic-Roasted Chicken', hunger:32, satruation:14, instantHealth:6, tags:['fine_food'], regen:[0.7, 25], color:'#c88a4a', accent:'#f0c0b0', art:'drumstick', cooked:true },
+    { id:'meat_skewers',           type:'food', name:'Grilled Meat Skewers', hunger:30, satruation:13, instantHealth:5, tags:['fine_food'], regen:[0.5, 20], color:'#8a4a2a', accent:'#d8302a' },
+    { id:'fish_fillet',            type:'food', name:'Cooked Fish Fillet', hunger:18, satruation:8, instantHealth:3, color:'#e8b080', accent:'#f6efe0' },
+    { id:'meatloaf',               type:'food', hunger:40, satruation:18, instantHealth:7, tags:['fine_food'], regen:[0.8, 25], color:'#8a4a2a', accent:'#c0402a' },
+    { id:'meatballs',              type:'food', hunger:20, satruation:9,  instantHealth:3, color:'#8a4a2a', accent:'#a8643a' },
+    { id:'loco_moco',              type:'food', name:'Loco Moco', hunger:46, satruation:21, instantHealth:8, tags:['fine_food'], regen:[1.0, 30], color:'#6a3a22', accent:'#f0c040' },
+
+    // cooking pot: noodles and pasta (fresh noodles from the kitchen table)
+    { id:'pasta',                   type:'food', hunger:30, satruation:13, instantHealth:4, tags:['fine_food'], regen:[0.5, 20], color:'#f0dca0', accent:'#d03a2a' },
+    { id:'ramen',                   type:'food', hunger:42, satruation:19, thirst:14, instantHealth:7, tags:['fine_food'], regen:[1.0, 30], color:'#c89a50', accent:'#f0dca0' },
+    { id:'ravioli',                 type:'food', hunger:32, satruation:14, instantHealth:5, tags:['fine_food'], regen:[0.6, 20], color:'#f0dca0', accent:'#f0c850' },
+    { id:'meat_ravioli',            type:'food', hunger:36, satruation:15, instantHealth:6, tags:['fine_food'], regen:[0.7, 25], color:'#f0dca0', accent:'#8a4a2a' },
+    { id:'spaghetti_and_meatballs', type:'food', name:'Spaghetti and Meatballs', hunger:46, satruation:21, instantHealth:8, tags:['fine_food'], regen:[1.1, 32], color:'#f0dca0', accent:'#c0402a' },
+
+    // cooking pot: potatoes and vegetables
+    { id:'garlic_mashed_potatoes',    type:'food', hunger:28, satruation:12, instantHealth:5, tags:['fine_food'], regen:[0.5, 20], color:'#f3ead0', accent:'#f6dc6a' },
+    { id:'stuffed_potatoes',          type:'food', hunger:34, satruation:15, instantHealth:6, tags:['fine_food'], regen:[0.7, 25], color:'#b8844a', accent:'#f0c850', art:'baked_potato' },
+    { id:'corn_potato_hash',          type:'food', name:'Corn and Potato Hash', hunger:24, satruation:10, instantHealth:3, color:'#d8a850', accent:'#f0cf3a' },
+    { id:'garlic_roasted_vegetables', type:'food', name:'Garlic-Roasted Vegetables', hunger:26, satruation:11, instantHealth:5, tags:['fine_food'], regen:[0.5, 20], color:'#d07a30', accent:'#5fae3f' },
+    { id:'potato_casserole',          type:'food', name:'Baked Potato Casserole', hunger:42, satruation:19, instantHealth:8, tags:['fine_food'], regen:[1.0, 30], color:'#e8c070', accent:'#a8642a' },
+
+    // kitchen table: salads, cold plates and snacks
+    { id:'tomato_salad',         type:'food', hunger:12, satruation:5,  thirst:8, instantHealth:2, color:'#e0402e', accent:'#f4f1ea' },
+    { id:'lettuce_carrot_salad', type:'food', name:'Lettuce and Carrot Salad', hunger:12, satruation:5, thirst:6, instantHealth:2, color:'#8fd05a', accent:'#ee8a26' },
+    { id:'tomato_onion_salad',   type:'food', name:'Tomato and Onion Salad',   hunger:12, satruation:6, thirst:6, instantHealth:2, color:'#e0402e', accent:'#e28ed1' },
+    { id:'carrot_corn_salad',    type:'food', name:'Carrot and Corn Salad',    hunger:16, satruation:7, thirst:4, instantHealth:2, color:'#ee8a26', accent:'#f0cf3a' },
+    { id:'caesar_salad',         type:'food', hunger:30, satruation:13, thirst:6, instantHealth:6, tags:['fine_food'], regen:[0.6, 20], color:'#8fd05a', accent:'#f0c850' },
+    { id:'mixed_berries',        type:'food', hunger:16, satruation:8, thirst:8, instantHealth:2, color:'#c8324d', accent:'#6a3a8a' },
+    { id:'travelers_ration',     type:'food', name:"Traveler's Ration", hunger:40, satruation:20, instantHealth:4, tags:['fine_food'], regen:[0.5, 30], color:'#a8743a', accent:'#7a2a3a' },
+    { id:'blt',                  type:'food', name:'BLT', hunger:32, satruation:14, instantHealth:5, tags:['fine_food'], regen:[0.5, 20], color:'#c98a45', accent:'#d9786e' },
+    { id:'fishermans_platter',   type:'food', name:"Fisherman's Platter", hunger:40, satruation:18, thirst:8, instantHealth:8, tags:['fine_food'], regen:[0.9, 30], color:'#9b6b3d', accent:'#e98a6c' },
+    { id:'garden_platter',       type:'food', name:'Fresh Garden Platter', hunger:30, satruation:13, thirst:10, instantHealth:6, tags:['fine_food'], regen:[0.6, 25], color:'#9b6b3d', accent:'#6fae4a' },
+    { id:'ice_cream',            type:'food', hunger:14, satruation:6, thirst:6, instantHealth:4, tags:['fine_food'], regen:[0.4, 15], color:'#fbf3e6', accent:'#c0405a' },
+]);
+
 defineElements([
     // Biotics: hemp + rotten flesh brewed in the cooking pot. Not food, it's what bandages are made with.
     { id:'biotics', type:'item', tier:2, tags:['biotic'], color:'#7fae5a', icon:'grease', accent:'#3f6a3a' },
@@ -4123,18 +4533,39 @@ defineElements([
             // Sushi: cooked rice + a raw fish (the sushi itself is safe to eat). Three of them with ginger make a platter.
             ...Object.keys(FISH).map(k => ({ input:{ cooked_rice:1, [rawFishId(k)]:1 }, output:{ [`${k}_sushi`]:2 } })),
             { input:{ cod_sushi:1, salmon_sushi:1, trout_sushi:1, ginger:1 }, output:{ sushi_platter:1 } },
-            { input:{ bread:2, berry_jam:2, nut_bar:1, sugar:2 },  output:{ no_bake_cake:1 } },
+            { input:{ bread:1, nut_bar:1, berry_jam:1, cheese:1, cream:1, sugar:1 }, output:{ no_bake_cake:1 } },   // a no-bake cheesecake
             // Egg dishes (boil the eggs in the pot first)
             { input:{ bread:1, boiled_egg:1, lettuce:1 },          output:{ egg_sandwich:1 } },
             { input:{ boiled_egg:2, pepper:1 },                    output:{ deviled_eggs:2 } },
             { input:{ baked_potato:2, boiled_egg:1, onion:1 },     output:{ potato_salad:1 } },
-            // Smoothies and juices (drinks): blended cold with water from a canteen / bucket
+            // Smoothies and juices (drinks): blended cold with water from a canteen / bucket (the pumpkin smoothie with milk)
             { input:{ berries:3, sugar:1, '@water':1 },            output:{ berry_smoothie:1 } },
             { input:{ lettuce:1, berries:2, nuts:1, '@water':1 },  output:{ green_smoothie:1 } },
-            { input:{ pumpkin:1, sugar:1, '@water':1 },            output:{ pumpkin_smoothie:1 } },
+            { input:{ pumpkin:1, sugar:1, milk_bottle:1 },         output:{ pumpkin_smoothie:1 } },
             { input:{ tomato:2, '@water':1 },                      output:{ tomato_juice:1 } },
             { input:{ carrot:2, '@water':1 },                      output:{ carrot_juice:1 } },
             { input:{ sugar_cane:2, '@water':1 },                  output:{ sugar_cane_juice:1 } },
+            // ----- 1.1.6 "Food for the Journey" -----
+            // fresh noodles (cook them in the pot), and the mashes the fermentation barrel ages (see FERMENT)
+            { input:{ flour:2, egg:1, '@water':1 },                output:{ noodles:2 } },
+            { input:{ flour:3, yeast:1, '@water':1 },              output:{ pizza_dough:1 } },        // for pizza (the pot only holds 4 kinds)
+            { input:{ wheat:2, rotten_flesh:1 },                   output:{ yeast_starter:2 } },
+            { input:{ wheat:2, salt:1 },                           output:{ soy_mash:2 } },
+            { input:{ rice:2, yeast:1 },                           output:{ miso_mash:2 } },
+            // salads and cold plates
+            { input:{ tomato:3, salt:1 },                          output:{ tomato_salad:2 } },
+            { input:{ lettuce:2, carrot:1 },                       output:{ lettuce_carrot_salad:1 } },
+            { input:{ tomato:2, onion:1 },                         output:{ tomato_onion_salad:1 } },
+            { input:{ carrot:2, corn:1 },                          output:{ carrot_corn_salad:1 } },
+            { input:{ lettuce:2, cheese:1, bread:1, boiled_egg:1 }, output:{ caesar_salad:1 } },
+            { input:{ '#cooked_fish':1, lettuce:1, carrot:1, tomato:1, onion:1 }, output:{ fishermans_platter:1 } },
+            { input:{ lettuce:1, carrot:1, tomato:1, pepper:1, corn:1 },          output:{ garden_platter:1 } },
+            // snacks
+            { input:{ berries:3 },                                 output:{ mixed_berries:1 } },
+            { input:{ trail_mix:1, dried_berries:2, nut_bar:1 },   output:{ travelers_ration:2 } },   // dried berries: the drying rack
+            { input:{ bread:1, cooked_bacon:1, lettuce:1, tomato:1 }, output:{ blt:1 } },
+            { input:{ cream:1, milk_bottle:1, sugar:1 },           output:{ ice_cream:2 } },          // the milk's bottle comes back
+            { input:{ cooked_rice:2, '#cooked_fish':1, salt:1 },   output:{ onigiri:3 }, recipeId:'kitchen:onigiri_salted' },   // salted: one more
         ],
     },
     {   // a machine: slots + one recipe at a time + fuel. It only cooks food (see isCookable): '@water' comes from a canteen /
@@ -4149,29 +4580,30 @@ defineElements([
             // cooked meat and fish: one raw piece each (MEATS / FISH); grease is left over by the meat's `grease` chance
             ...Object.entries(MEATS).filter(([, m]) => m.cooked).map(([k, m]) => ({ input:{ [rawMeatId(k)]:1 }, output:{ [cookedMeatId(k)]:1, ...(m.grease ? { grease:1 } : {}) }, chance: m.grease, time:10 })),
             ...Object.entries(FISH).map(([k, f]) => ({ input:{ [rawFishId(k)]:1 }, output:{ [cookedFishId(k)]:1, ...(f.grease ? { grease:1 } : {}) }, chance: f.grease, time:8 })),
-            { input:{ flour:3 },                                   output:{ bread:1 },          time:12 },   // flour from the kitchen table (2 wheat -> 3 flour)
+            { input:{ flour:3, yeast:1, '@water':1 },              output:{ bread:2 },          time:14 },   // a yeast bread: flour from the kitchen table (2 wheat -> 3 flour), yeast from the fermentation barrel
             { input:{ rice:2, '@water':1 },                        output:{ cooked_rice:1 },    time:12 },
             { input:{ potato:1 },                                  output:{ baked_potato:1 },   time:8 },
             { input:{ carrot:1, potato:1, onion:1, '@water':1 },   output:{ vegetable_stew:1 }, time:16 },
             // Better food, cooked with grease (heals and / or regenerates health, see the `fine_food` dishes)
             { input:{ potato:2, grease:1 },                        output:{ fried_potatoes:1 }, time:10 },
-            { input:{ bread:1, garlic:1, grease:1 },               output:{ garlic_bread:1 },   time:10 },
+            { input:{ bread:1, garlic:1, butter:1 },               output:{ garlic_bread:2 },   time:10 },   // garlic butter
             { input:{ cooked_rice:1, onion:1, grease:1 },          output:{ fried_rice:1 },     time:12 },
             { input:{ flour:2, '#cooked_meat':1, grease:1 },       output:{ meat_pie:1 },       time:18 },
             { input:{ '#cooked_meat':1, carrot:1, grease:1, '@water':1 }, output:{ hearty_stew:1 }, time:20 },   // was 5 kinds, which never fit
-            // Baking (flour and sugar come from the kitchen table; grease stands in for butter)
-            { input:{ flour:2, sugar:1, nuts:1 },                  output:{ cookie:3 },         time:12 },
-            { input:{ flour:2, egg:1, sugar:1, grease:1 },         output:{ pancakes:1 },       time:14 },
+            // Baking: flour and sugar come from the kitchen table; the milk, butter, cream, cheese and yeast real recipes call for
+            // come from the fermentation barrel (a used milk bottle comes back empty)
+            { input:{ flour:2, sugar:1, butter:1, nuts:1 },        output:{ cookie:3 },         time:12 },
+            { input:{ flour:2, egg:1, milk_bottle:1, sugar:1 },    output:{ pancakes:2 },       time:14 },
             { input:{ flour:2, '#cooked_meat':1, onion:1, '@water':1 }, output:{ dumplings:2 }, time:18 },
-            { input:{ flour:3, tomato:2, '#cooked_meat':1, grease:1 },  output:{ pizza:1 },     time:24 },
-            { input:{ flour:3, sugar:2, egg:2, berries:2 },        output:{ cake:1 },           time:26 },
-            { input:{ flour:2, pumpkin:1, sugar:1, egg:1 },        output:{ pumpkin_pie:1 },    time:22 },
-            { input:{ flour:2, berries:4, sugar:1, grease:1 },     output:{ berry_pie:1 },      time:22 },
+            { input:{ pizza_dough:1, tomato:2, '#cooked_meat':1, cheese:1 }, output:{ pizza:2 }, time:24 },   // the dough (flour + yeast + water) is kneaded at the kitchen table: the pot only holds 4 kinds
+            { input:{ flour:3, sugar:2, egg:2, butter:1 },         output:{ cake:1 },           time:26 },
+            { input:{ flour:2, butter:1, pumpkin:1, custard:1 },   output:{ pumpkin_pie:1 },    time:22 },   // the filling is a custard (egg + milk + sugar)
+            { input:{ flour:2, berries:4, sugar:1, butter:1 },     output:{ berry_pie:1 },      time:22 },
             // Soups and stews
             { input:{ tomato:3, garlic:1, '@water':1 },            output:{ tomato_soup:1 },    time:14 },
             { input:{ pumpkin:1, onion:1, garlic:1, '@water':1 },  output:{ pumpkin_soup:1 },   time:16 },
             { input:{ '#raw_fish':1, potato:1, onion:1, '@water':1 },   output:{ fish_stew:1 },     time:18 },
-            { input:{ corn:2, potato:1, '#cooked_meat':1, '@water':1 }, output:{ corn_chowder:1 },  time:20 },
+            { input:{ corn:2, potato:1, '#cooked_meat':1, milk_bottle:1 }, output:{ corn_chowder:1 }, time:20 },   // a chowder is made with milk
             { input:{ cooked_rice:2, '#cooked_meat':2, pepper:2, '@water':2 }, output:{ curry_rice:1 }, time:30 },
             // Eggs (chickens lay them, see EGGS): an egg with water boils, with grease fries, and with onion + pepper
             // + grease makes an omelette
@@ -4180,8 +4612,8 @@ defineElements([
             { input:{ egg:2, onion:1, pepper:1, grease:1 },        output:{ omelette:1 },       time:14 },
             { input:{ cooked_rice:1, egg:1, onion:1, grease:1 },   output:{ egg_fried_rice:1 }, time:14 },
             { input:{ egg:1, onion:1, '@water':1 },                output:{ egg_drop_soup:1 },  time:12 },
-            { input:{ flour:2, egg:2, onion:1, grease:1 },         output:{ quiche:1 },         time:22 },
-            { input:{ flour:2, egg:1, berries:2 },                 output:{ muffin:2 },         time:16 },
+            { input:{ flour:2, egg:2, cream:1, cheese:1 },         output:{ quiche:2 },         time:22 },
+            { input:{ flour:2, egg:1, berries:2, butter:1 },       output:{ muffin:2 },         time:16 },
             // More from the pot
             { input:{ corn:1 },                                    output:{ roasted_corn:1 },   time:8 },
             { input:{ corn:2, grease:1 },                          output:{ popcorn:3 },        time:8 },
@@ -4192,6 +4624,54 @@ defineElements([
             { input:{ berries:2, sugar:1, '@water':1 },            output:{ berry_tea:2 },      time:8 },
             { input:{ ginger:1, pepper:1, sugar:1, '@water':1 },   output:{ spiced_tea:2 },     time:10 },
             { input:{ hemp:2, rotten_flesh:1 },                    output:{ biotics:1 },        time:45 },   // not food: the one thing the pot makes for bandages
+            // ----- 1.1.6 "Food for the Journey" (no two pot recipes share the same kinds of ingredients) -----
+            // baking and desserts (yeast, butter, cream, cheese: the fermentation barrel; a used milk bottle comes back empty)
+            { input:{ flour:2, yeast:1, berries:3, sugar:1 },      output:{ sweet_berry_bread:2 },     time:16 },
+            { input:{ flour:1, corn:2, egg:1, milk_bottle:1 },     output:{ cornbread:2 },             time:14 },
+            { input:{ corn:2, sugar:1, egg:1, butter:1 },          output:{ sweet_corn_cake:1 },       time:18 },
+            { input:{ berries:4, flour:1, sugar:1, cream:1 },      output:{ berry_cobbler:1 },         time:22 },
+            { input:{ flour:2, egg:1, milk_bottle:1, berries:2 },  output:{ berry_pancakes:2 },        time:14 },
+            { input:{ flour:2, butter:1, milk_bottle:1, salt:1 },  output:{ flour_biscuits:4 },        time:12 },
+            { input:{ flour:2, potato:1, sugar:1, butter:1 },      output:{ sweet_potato_pastries:2 }, time:18 },
+            { input:{ flour:2, milk_bottle:1, sugar:1, yeast:1 },  output:{ milk_bread:2 },            time:18 },
+            { input:{ flour:1, egg:1, milk_bottle:1, butter:1 },   output:{ crepes:2 },                time:12 },
+            { input:{ egg:2, milk_bottle:1, sugar:1 },             output:{ custard:2 },               time:14 },
+            { input:{ cooked_rice:1, milk_bottle:1, sugar:1 },     output:{ pudding:2 },               time:14 },
+            // soups and stews
+            { input:{ carrot:3, onion:1, '@water':1 },             output:{ carrot_soup:1 },           time:14 },
+            { input:{ garlic:3, bread:1, '@water':1 },             output:{ garlic_soup:1 },           time:14 },
+            { input:{ '#cooked_fish':1, potato:1, milk_bottle:1, '@water':1 }, output:{ fish_chowder:1 }, time:20 },
+            { input:{ '#cooked_meat':1, potato:2, '@water':1 },    output:{ meat_and_potato_soup:1 },  time:18 },
+            { input:{ cooked_rabbit:1, carrot:2, '@water':1 },     output:{ rabbit_and_carrot_stew:1 }, time:18 },
+            { input:{ cooked_chicken:1, garlic:2, onion:1, '@water':1 }, output:{ chicken_and_garlic_soup:1 }, time:18 },
+            { input:{ cooked_pork:1, tomato:2, onion:1, '@water':1 },    output:{ pork_and_tomato_stew:1 },    time:20 },
+            { input:{ miso:1, onion:1, '@water':1 },               output:{ miso_soup:2 },             time:10 },
+            { input:{ beans:3, tomato:1, sugar:1 },                output:{ baked_beans:1 },           time:14 },
+            // meat and fish
+            { input:{ raw_salmon:1, garlic:1, grease:1 },          output:{ garlic_salmon:1 },         time:14 },
+            { input:{ raw_trout:1, bread:1, onion:1, garlic:1 },   output:{ stuffed_trout:1 },         time:18 },
+            { input:{ raw_beef:1, raw_bacon:2, garlic:1 },         output:{ bacon_wrapped_roast:1 },   time:24 },
+            { input:{ raw_chicken:1, garlic:2, grease:1 },         output:{ garlic_roasted_chicken:1 }, time:18 },
+            { input:{ stick:2, raw_beef:1, pepper:1, onion:1 },    output:{ meat_skewers:2 },          time:14 },
+            { input:{ '#raw_fish':1, grease:1, salt:1 },           output:{ fish_fillet:2 },           time:10 },
+            { input:{ raw_beef:2, egg:1, bread:1, onion:1 },       output:{ meatloaf:1 },              time:24 },
+            { input:{ raw_beef:1, raw_pork:1, egg:1, flour:1 },    output:{ meatballs:3 },             time:16 },
+            { input:{ cooked_rice:1, cooked_beef:1, egg:1 },       output:{ loco_moco:1 },             time:16 },
+            // noodles (fresh from the kitchen table) and pasta
+            { input:{ noodles:1, tomato:2, garlic:1, '@water':1 }, output:{ pasta:1 },                 time:14 },
+            { input:{ noodles:1, '#cooked_meat':1, soy_sauce:1, '@water':1 }, output:{ ramen:1 },      time:18 },
+            { input:{ noodles:2, cheese:1, tomato:1 },             output:{ ravioli:1 },               time:16 },
+            { input:{ noodles:2, '#cooked_meat':1, tomato:1 },     output:{ meat_ravioli:1 },          time:16 },
+            { input:{ noodles:1, meatballs:2, tomato:2 },          output:{ spaghetti_and_meatballs:1 }, time:18 },
+            // potatoes and vegetables
+            { input:{ potato:2, garlic:1, butter:1, milk_bottle:1 }, output:{ garlic_mashed_potatoes:1 }, time:14 },
+            { input:{ baked_potato:2, cheese:1, cooked_bacon:1 },  output:{ stuffed_potatoes:2 },      time:14 },
+            { input:{ potato:2, corn:1, grease:1 },                output:{ corn_potato_hash:2 },      time:12 },
+            { input:{ carrot:1, potato:1, garlic:1, grease:1 },    output:{ garlic_roasted_vegetables:1 }, time:14 },
+            { input:{ baked_potato:2, cheese:1, cream:1, onion:1 }, output:{ potato_casserole:1 },     time:22 },
+            // salted: a second recipe that gives more
+            { input:{ potato:2, grease:1, salt:1 },                output:{ fried_potatoes:2 }, time:10, recipeId:'pot:fried_potatoes_salted' },
+            { input:{ corn:2, grease:1, salt:1 },                  output:{ popcorn:5 },      time:8,  recipeId:'pot:popcorn_salted' },
         ],
     },
     {   // a machine that runs ONE recipe at a time, picked from what's in its input slots (see machineRecipe)
@@ -4239,9 +4719,28 @@ defineElements([
             { input:{ raw_beef:1 },             output:{ dried_beef:1 },    time:24 },
             { input:{ raw_venison:1 },          output:{ venison_jerky:1 }, time:24 },
             { input:{ raw_bear_meat:1 },        output:{ bear_jerky:1 },    time:28 },
+            { input:{ berries:4 },              output:{ dried_berries:2 }, time:20 },   // for the traveler's ration
         ],
     },
-    { id:'chest', type:'container', tags:['#wood'], icon:'chest', color:'#a0703a', slots: CHEST_SLOTS, recipe:{ input:{ '#planks':8 } } },
+    {   // 1.1.6: ages food, one stack per slot and each slot on its own clock (see FERMENT, tickBarrels, drawBarrelPanel).
+        // Milk in a bottle turns into butter, then cream, yogurt, sour cream and cheese (take it out at the stage you
+        // want); the mashes from the kitchen table take water and turn into yeast (koji), soy sauce and miso.
+        // Anything left at the end of its line spoils.
+        id:'fermentation_barrel', type:'workbench', workbenchTag:'barrel', cask:true, tags:['#wood'], icon:'chest', color:'#8a5a32', accent:'#9aa0a8',
+        hardness:0.7,
+        draw(g, def, b, c){   // an oak barrel with metal hoops (a lighter lid when there's water in it)
+            g.noStroke(); g.fill(0, 0, 0, 40); g.ellipse(c.x + 1, c.y + 12, 26, 8);
+            g.stroke(shade(def.color, -0.5)); g.strokeWeight(1.2); g.fill(def.color);
+            g.beginShape(); g.vertex(c.x - 10, c.y - 11); g.bezierVertex(c.x - 15, c.y - 4, c.x - 15, c.y + 6, c.x - 10, c.y + 12);
+            g.vertex(c.x + 10, c.y + 12); g.bezierVertex(c.x + 15, c.y + 6, c.x + 15, c.y - 4, c.x + 10, c.y - 11); g.endShape(CLOSE);
+            g.stroke(shade(def.color, -0.3)); g.strokeWeight(1); for(const x of [-5, 0, 5]) g.line(c.x + x, c.y - 10, c.x + x * 1.15, c.y + 11);
+            g.stroke('#6a7078'); g.strokeWeight(2.2); g.noFill();
+            g.line(c.x - 12.5, c.y - 5, c.x + 12.5, c.y - 5); g.line(c.x - 12.5, c.y + 6, c.x + 12.5, c.y + 6);
+            g.stroke(shade(def.color, -0.5)); g.strokeWeight(1.2); g.fill(b.water > 0 ? '#6a8aa0' : shade(def.color, 0.15)); g.ellipse(c.x, c.y - 11, 20, 6);
+        },
+        recipe:{ input:{ iron_ingot:3, ash_planks:16 } },
+    },
+    { id:'chest', type:'container', tags:['#wood'], icon:'chest', color:'#a0703a', slots: CHEST_SLOTS, upgrades: CHEST_UPGRADES, recipe:{ input:{ '#planks':8 } } },
     {   // spawn point + slow repairs around it (see HEART_STONE, tickHeartStones, drawHeartStonePanel)
         id:'heart_stone', type:'workbench', tags:['#stone'], icon:'heart_stone', color:'#7d7a86', accent:'#e0506e', hardness:1.2, tool:'pickaxe',
         block:{ passableFor:[], light:40 },
@@ -4531,7 +5030,10 @@ defineElements([
       drops:[ { id:'raw_rabbit' }, { id:'raw_leather', chance:0.35 } ] },
     { id:'cow', type:'creature', hp:30, speed:1.7, size:18, mover:'animal', behaviour:'passive', color:'#f2efe8', biomes:['plains'], count:6, xp:5,
       drops:[ { id:'raw_beef', amount:[2, 4] }, { id:'raw_leather', amount:[1, 2] } ],
-      actions:{ milk:{ display:'Milk @', require:{ item:'bucket', empty:true }, result:{ item:'milk_bucket', count:1 }, cooldown:60 } } },
+      actions:{
+          milk:   { display:'Milk @', require:{ item:'bucket', empty:true }, result:{ item:'milk_bucket', count:1 }, cooldown:60 },
+          bottle: { display:'Bottle milk from @', require:{ item:'bottle' }, result:{ item:'milk_bottle', count:1 }, cooldown:30 },   // 1.1.6: a bottle of milk (the barrel ages it)
+      } },
     // neutral like the bear: tusks for when you start a fight
     { id:'boar', type:'creature', hp:22, speed:2.1, size:14, mover:'animal', behaviour:'neutral', sight:4, damage:6, cooldown:1.4, color:'#6b4a33', biomes:['plains', 'forest'], count:6, xp:8,
       drops:[ { id:'raw_pork', amount:[2, 3] }, { id:'raw_leather', chance:0.6 } ] },
@@ -4585,6 +5087,7 @@ for(const t of logTypes){
 const NATURE_EXTRA = {
     gravel: { drop:[ { id:'self', linked:true, priority:0 }, { id:'flint', chance:0.5, linked:true, priority:1 } ] },   // flint half the time, otherwise the gravel itself
     clay:   { recipe:{ at:'hand', input:{ dirt:1, gravel:1, '@water':1 }, count:2 } },   // wet dirt + gravel = clay
+    stone:  { drop:[ { id:'self' }, { id:'salt', chance: SALT.chance } ] },               // now and then a lump of salt (1.1.6)
 };
 for(const [id, n] of Object.entries(naturalMaterials.nature)){
     if(n.passable) continue;   // a floor (grass), see groundTypes
@@ -4695,7 +5198,12 @@ Content.flush();   // every recipe the specs of sections 5 and 6 queued, now tha
     }
 }
 for(const r of Recipe.for('pot')) if(r.output.id !== 'biotics' && !Items.create(r.output.id).has('consume')) console.warn(`Cooking pot recipe '${r.id}' doesn't make food: the pot only cooks food.`);
-for(const r of Recipe.for('kitchen')) if(!Items.create(r.output.id).has('consume') && !['flour', 'sugar'].includes(r.output.id)) console.warn(`Kitchen recipe '${r.id}' doesn't make food.`);
+for(const r of Recipe.for('kitchen')){   // food, or an ingredient for more food (flour, sugar, noodles, the barrel's mashes: tag 'ingredient')
+    const it = Items.create(r.output.id);
+    if(!it.has('consume') && !it.hasTag('ingredient') && !['flour', 'sugar'].includes(r.output.id)) console.warn(`Kitchen recipe '${r.id}' doesn't make food.`);
+}
+// every fermentation stage names items that exist
+for(const [from, s] of Object.entries(FERMENT.stages)) for(const id of [from, s.into, s.gives].filter(Boolean)) if(!Items.has(id)) console.warn(`FERMENT.stages.${from}: unknown item '${id}'.`);
 
 
 /* ----- Drops and loot ----- */
@@ -5653,7 +6161,9 @@ function playerCell(){ return areaZones.home.positionOf(player); }
 function heldItem(){ return player.inventory.hotbarItem(GameUI.hotbar); }
 // align:false = a new walk heads straight for its next cell. (With the engine default the player first walks back to the
 // center of the cell it is in, so re-planning often, e.g. while fighting, made it jitter backwards.)
-const pathOpts = () => ({ passable: (x, y) => isPassable(x, y), speed: playerSpeed(), align: false });
+// pathing: the smoothed A* (SmoothPathing, section 2) for every walk of the player's, and for the hover preview (clickWalkPath)
+const PLAYER_PATHING = new SmoothPathing({ speed: BASE_WALK_SPEED });
+const pathOpts = () => ({ passable: (x, y) => isPassable(x, y), speed: playerSpeed(), align: false, pathing: PLAYER_PATHING });
 
 /** Best passable cell next to `cell` the player can walk to: { x, y, path } or null. */
 function findApproach(cell){
@@ -5891,6 +6401,9 @@ function finishDigGrass(j){
  *   - nothing regrows (trees, ferns, wind-blown sand) and it can't be dug or tilled
  *   - walls and doors take monsters FOUNDATION.breakMult times longer to break, and a heart stone in range
  *     repairs them FOUNDATION.repairMult times faster
+ *   - it looks only like itself: nothing of the floor it was laid on shows (a cave floor's darkness and the cave
+ *     cover included: CaveDepth.shade, CaveCover.k), and weather leaves no puddles, snow or mud on it (Weather.step);
+ *     rain doesn't flood one laid on a dried lakebed
  * A pickaxe breaks it up again (some of the materials come back; the floor is left dug out).
  * Theaya.foundations: cell index -> kind id.
  */
@@ -5935,7 +6448,7 @@ function finishFoundation(j){
     for(const [id, n] of Object.entries(cost)) player.inventory.take(id, n);
     wearTool(j.tool, 'dirt');
     Theaya.foundations.set(i, j.kind);
-    Theaya.mud.delete(i);
+    Theaya.mud.delete(i); Theaya.puddles.delete(i); Theaya.snow.delete(i);   // a foundation has no weather on it (see Weather.step)
     Theaya.dirty.add(i);
     for(const n of neighborIdx(i)) Theaya.dirty.add(n);   // neighbours redraw without their rim over the slab
     notify(T('foundation.laid', { kind: T('foundation.kind.' + j.kind), items: dropsText(Object.entries(cost)) }), '#a6f0a0');
@@ -6697,6 +7210,7 @@ function inspectCell(x, y){
             if(iw) parts.push(T('inspect.waterSlot', { item: nameOf(b.intake.getSlot(0).id), v: iw.value, c: iw.capacity }));
         }
         if(def.kind === 'ore_heart') parts.push(T('inspect.oreHeart', { ore: nameOf(def.material) }));
+        if(b.cask) parts.push(T('inspect.barrel', { n: b.cask.items.filter(Boolean).length, max: b.cask.size, w: Math.round(b.water), wmax: FERMENT.water.max }));
         if(b.id === 'heart_stone'){
             const st = heartStats(b);
             parts.push(T('inspect.heartStone', { r: st.radius, pct: Math.round(st.rate * 100) }));
@@ -6782,11 +7296,11 @@ function heldCreatureAction(m, held){
         if(need !== held.id) continue;
         const label = creatureActionLabel(m, key, act), why = creatureActionReason(m, key, act);
         if(why) return { label, reason: why };
-        return { label, cursor: 'pointer', run: () => {
+        return { label, cursor: 'pointer', run: Object.assign(() => {
             const pc = playerCell();
             if(pc && hexDist(pc, m) <= 1) doCreatureAction(m, key, act);
             else doNear({ x: m.x, y: m.y }, () => doCreatureAction(m, key, act));
-        } };
+        }, { near: { x: m.x, y: m.y } }) };   // (run.near: where it walks, for the hover path preview)
     }
     return null;
 }
@@ -7028,8 +7542,10 @@ function craft(recipe, times = 1){
     times = Math.max(1, Math.min(times, recipe.maxCrafts(inv)));
     const out = recipe.output;
     if(roomForItems(out.id) < out.count * times){ notify(T('craft.noRoom'), '#ff8a7a'); return false; }
+    const back = recipeLeftovers(recipe, times);   // (empty bottles from bottled milk)
     recipe.consume(inv, times);
     giveItems(out.id, out.count * times, isGear(out.id));   // new gear lands on the hotbar first
+    for(const [id, n] of back) if(giveItems(id, n) > 0) notify(T('use.noRoomFor', { item: nameOf(id) }), '#ffb070');
     const at = recipe.station || 'hand';   // (player.craft[iron_pickaxe], player.craft@workbench)
     TheayaAudio.emit('craft', 'player', { item: Items.create(out.id), count: out.count * times, kind: at, tags: [at] });
     notify(T('craft.crafted', { items: T('item.count', { n: out.count * times, name: nameOf(out.id) }) }), '#a6f0a0');
@@ -7148,8 +7664,11 @@ function tickMachines(dt){
                         b.progress += dt;
                         if(b.progress >= r.time){
                             b.progress = 0;
+                            const back = recipeLeftovers(r);
                             r.consume(b.input);
                             b.output.give(Items.create(out.id, out.count));
+                            // what's left of an ingredient (a milk bottle's bottle): the output slots, else back in the input
+                            for(const [id, n] of back){ const it = Items.create(id, n); if(b.output.give(it) > 0) b.input.give(it); }
                             const bp = r.byproduct;
                             if(bp && Math.random() < (bp.chance ?? 1)) b.output.give(Items.create(bp.id, bp.count ?? 1));
                             if(!r.canCraft(b.input)) b.active = null;
@@ -7171,6 +7690,83 @@ function tickMachines(dt){
 }
 /** Kept for older code / tests: ticks forges AND cooking pots. */
 function tickForges(dt){ tickMachines(dt); }
+
+/**
+ * What crafting recipe r `times` times leaves over: [[itemId, n]] for every ingredient that's in a container
+ * (its ReturnsItem: a bottle of milk leaves the bottle). Only ingredients named by id count ('#tag' ones don't).
+ */
+function recipeLeftovers(r, times = 1){
+    const out = [];
+    for(const [k, n] of Object.entries(r.inputs)){
+        if(/^[#@]/.test(k) || !Items.has(k)) continue;
+        const ret = Items.create(k).get('returnsItem');
+        if(ret && ret.itemId && Items.has(ret.itemId)) out.push([ret.itemId, n * times]);
+    }
+    return out;
+}
+
+/* ----- Fermentation barrel (see FERMENT) -----
+ *   b.cask     the aging slots (Box, FERMENT.slotMax each, only items with a FERMENT stage go in)
+ *   b.ages[k]  slot k's clock: { id, n, t (seconds aged), wait ('water' | 'bottles' | null) }. When the stack in the
+ *              slot changes (another item, more or fewer of it) the clock starts over.
+ *   b.tap      the water slot (a canteen / bucket pours into b.water, like farmland), b.bottles = empty bottles out
+ */
+function initBarrel(b){
+    if(!b.cask){ const cask = new Box(FERMENT.slots, isFermentable); cask.slotMax = FERMENT.slotMax; b.cask = cask; }
+    if(!b.tap) b.tap = new Box(1, it => !!waterOf(it));
+    if(!b.bottles) b.bottles = new Box(FERMENT.bottles, () => false);
+    if(b.water == null) b.water = 0;
+    if(!Array.isArray(b.ages)) b.ages = new Array(FERMENT.slots).fill(null);
+}
+/** Pours the water slot's canteen / bucket into the barrel, one unit every pourSeconds while a whole unit fits. */
+function barrelPour(b, dt){
+    const w = waterOf(b.tap.getSlot(0)), W = FERMENT.water;
+    if(!w || w.value <= 0 || W.max - b.water < W.unit){ b._pourT = 0; return; }
+    b._pourT = (b._pourT || 0) + dt;
+    if(b._pourT < W.pourSeconds) return;
+    b._pourT = 0;
+    w.value -= 1;
+    b.water += W.unit;
+}
+/** One slot of a barrel ages by dt seconds; a stack that has aged its stage's time turns into the next stage. */
+function agingTick(b, k, dt){
+    const it = b.cask.getSlot(k), a = b.ages[k];
+    if(!it){ b.ages[k] = null; return; }
+    if(!a || a.id !== it.id || a.n !== it.count){ b.ages[k] = { id: it.id, n: it.count, t: 0, wait: null }; return; }   // a new or changed stack: its clock starts over
+    const s = FERMENT.stages[it.id];
+    if(!s) return;   // (spoiled food: nothing more happens to it)
+    const need = (s.water || 0) * it.count * FERMENT.water.unit;
+    if(need > b.water){ a.wait = 'water'; return; }
+    if(s.gives && b.bottles.roomFor(Items.create(s.gives)) < it.count){ a.wait = 'bottles'; return; }
+    a.wait = null;
+    a.t += dt;
+    if(a.t < s.minutes * 60) return;
+    b.water -= need;
+    if(s.gives) b.bottles.give(Items.create(s.gives, it.count));
+    const out = Items.create(s.into, it.count);
+    b.cask.setSlot(k, out);
+    b.ages[k] = { id: out.id, n: out.count, t: 0, wait: null };
+    TheayaAudio.emit('done', b, { item: out, kind:'barrel', tags:['barrel', s.rot ? 'spoiled' : 'aged'] });   // (block[fermentation_barrel].done[cheese])
+}
+/** Slot k's state for the panel: { stage, into, frac (0..1), left (s), wait } or null for an empty slot. */
+function agingInfo(b, k){
+    const it = b.cask.getSlot(k), a = b.ages[k], s = it && FERMENT.stages[it.id];
+    if(!it) return null;
+    if(!s) return { stage: null };
+    const total = s.minutes * 60, t = a && a.id === it.id && a.n === it.count ? a.t : 0;
+    return { stage: s, into: s.into, frac: Math.min(1, t / total), left: Math.max(0, total - t), wait: a && a.wait };
+}
+function tickBarrels(dt){
+    if(!Theaya.barrels.size) return;
+    for(const i of Theaya.barrels){
+        const b = Theaya.blocks[i];
+        if(!b || !b.cask){ Theaya.barrels.delete(i); continue; }
+        barrelPour(b, dt);
+        for(let k = 0; k < b.cask.size; k++) agingTick(b, k, dt);
+        const wet = b.water > 0;
+        if(wet !== !!b._wet){ b._wet = wet; Theaya.dirty.add(i); }   // the lid shows water
+    }
+}
 function tickWorld(){
     const now = sceneTime();
     for(const [i, t] of Theaya.growing){
@@ -7318,6 +7914,7 @@ const Weather = {
     next: null,      // { type, start, duration } rolled for today
     lastDay: -1,
     acc: 0,
+    rainAcc: 0,      // water units of `recharge` built up and not yet given to the water cells (see step)
     flash: 0,        // lightning flash, 1 -> 0
     bolt: null,      // { x, y, until } last lightning strike (world position)
     get type(){ return this.current ? this.current.type : 'clear'; },
@@ -7375,7 +7972,8 @@ const Weather = {
         const chance = rate => Math.random() < (rate || 0) * k;
         const randomCell = (test, tries = 25) => { for(let t = 0; t < tries; t++){ const i = Math.floor(Math.random() * N); if(test(i)) return i; } return -1; };
         const tempOf = i => { const { x, y } = cellXY(i); return temperatureAt(x, y); };
-        const openFloor = i => T.biome[i] !== 'cave' && T.ground[i] === FLOOR && !blocksMover(Blocks.get(T.blocks[i] && T.blocks[i].id), 'animal') && !(T.blocks[i] && Blocks.get(T.blocks[i].id).kind === 'farmland');
+        // (where puddles, snow and mud can form: open floor, never a foundation, which weather doesn't touch)
+        const openFloor = i => T.biome[i] !== 'cave' && T.ground[i] === FLOOR && !T.foundations.has(i) && !blocksMover(Blocks.get(T.blocks[i] && T.blocks[i].id), 'animal') && !(T.blocks[i] && Blocks.get(T.blocks[i].id).kind === 'farmland');
         const pc = playerCell(), notPlayer = i => !pc || cellIndex(pc.x, pc.y) !== i;
 
         if(W.precipitation){
@@ -7395,8 +7993,19 @@ const Weather = {
                 const i = T.waterCells[Math.floor(Math.random() * T.waterCells.length)];
                 if(T.biome[i] === 'cave') continue;   // rain never reaches a cave
                 if(T.dried.has(i)){
-                    if(!T.blocks[i] && notPlayer(i)){ T.dried.delete(i); const { x, y } = cellXY(i); T.water[i] = 1; setGround(x, y, 'water'); }
+                    if(!T.blocks[i] && notPlayer(i) && !T.foundations.has(i)){ T.dried.delete(i); const { x, y } = cellXY(i); T.water[i] = 1; setGround(x, y, 'water'); }   // (a foundation on a dried lakebed stays)
                 } else if(isWaterCell(i) && (T.water[i] ?? 0) < WATER_UNITS){
+                    T.water[i] = (T.water[i] ?? 0) + 1; T.refilling.delete(i); T.dirty.add(i);
+                }
+            }
+            // Recharge: every open-air water cell slowly fills back up while it rains (a unit at a time,
+            // all together, once enough rain has built up; snow fills them at 30%).
+            this.rainAcc += (W.recharge || 0) * k;
+            if(this.rainAcc >= 1){
+                this.rainAcc -= 1;
+                for(const i of T.waterCells){
+                    if(T.biome[i] === 'cave' || !isWaterCell(i) || (T.water[i] ?? 0) >= WATER_UNITS) continue;
+                    if(tempOf(i) <= 0 && Math.random() >= 0.3) continue;
                     T.water[i] = (T.water[i] ?? 0) + 1; T.refilling.delete(i); T.dirty.add(i);
                 }
             }
@@ -7449,7 +8058,7 @@ const Weather = {
         for(const i of T.snow){
             if(Math.random() < k * 0.8 && tempOf(i) > 0){
                 T.snow.delete(i);
-                if(!T.blocks[i] && Math.random() < 0.5) T.puddles.set(i, 1);   // melt water
+                if(!T.blocks[i] && !T.foundations.has(i) && Math.random() < 0.5) T.puddles.set(i, 1);   // melt water
                 T.dirty.add(i);
             }
         }
@@ -8667,7 +9276,9 @@ function tickCombat(dt){
         }
         return;
     }
-    // out of range: (re)plan a walk to the best spot every 0.4 s or when the target moved
+    // out of range. With auto-pathing off (Settings) you stay where you are and hit it once it's in reach again
+    if(!Settings.autoPath()) return;
+    // otherwise (re)plan a walk to the best spot every 0.4 s or when the target moved
     // (melee aims at the cell it's stepping into: the one it's leaving doesn't count any more)
     const goal = melee && m.next ? { x: m.next.x, y: m.next.y } : m;
     c.plan -= dt;
@@ -8684,6 +9295,8 @@ function attackActionFor(m){
     const w = weaponInfo(heldItem());
     const label = T('combat.attack', { creature: m.def.name, weapon: w.name }) + (w.kind === 'ranged' ? T('combat.range', { n: w.range }) : '') + T('combat.attackEnd');
     if(w.kind === 'ranged' && !bestArrow()) return { label, reason: T('combat.noArrows'), mob: m };
+    const pc = playerCell();
+    if(!Settings.autoPath() && pc && !inAttackRange(pc, m, w)) return { label, reason: T('combat.outOfReach'), mob: m };   // (Settings: auto-pathing off)
     return { label, run: () => startAttack(m), mob: m };
 }
 
@@ -8715,6 +9328,7 @@ function gameTick(dt){
     tickPlants(dt);
     tickForges(dt);
     tickHeartStones(dt);
+    tickBarrels(dt);   // fermentation barrels age what's in them (FERMENT)
     Regrowth.tick(dt);
     if(!Tutorial.active){ Mobs.tick(dt); Structures.tick(dt); }   // (the tutorial world is calm: no monsters, and its camps stay empty)
     tickCombat(dt);
@@ -8753,6 +9367,8 @@ function gameTick(dt){
  *   version  the layout of the save data (SaveGame.capture). A save with a newer layout is refused.
  *
  * Game version (GAME_VERSION, 'major.minor.patch'): every save is stamped with it (data.gameVersion).
+ *   Major and minor compare as numbers, the patch digit by digit like decimals (SaveVersion.compare):
+ *   1.1.5 < 1.1.53 < 1.1.6 < 1.1.61 (so 1.1.10 comes before 1.1.2: go to 1.1.20 / 1.2.0 instead).
  *   - A save from any version from SaveVersion.OLDEST up to this one loads. One from an older version is brought
  *     up to date first: SAVE_PATCHES['x.y.z'] runs for every version after the save's, up to this one, oldest
  *     first (SaveVersion.upgrade), so a change to the save's contents (a new field, a renamed one) only needs a
@@ -8763,8 +9379,8 @@ function gameTick(dt){
  *   To ship a change: bump GAME_VERSION and, when old saves need fixing up, add
  *   SAVE_PATCHES['<new version>'] = data => { ...edit data in place... }.
  */
-const GAME_VERSION = '1.1.53'; //user data patching
-const GAME_VERSION_NAME = 'It comes to Life';   // 1.1.X
+const GAME_VERSION = '1.1.6'; //user data patching  (1.1.6 "Food for the Journey"; patch numbers compare digit by digit, so 1.1.6 is newer than 1.1.53)
+const GAME_VERSION_NAME = 'Food for the Journey';   // 1.1.6 (1.1.5x: 'It comes to Life')
 /** Save fix-ups by version: SAVE_PATCHES['1.1.0'] turns an older save into a 1.1.0 one (edits `data` in place). */
 const SAVE_PATCHES = {
     // 0.5.1: structures are saved as { list, gone } (gone = when each type ran out, so goblin camps can come back)
@@ -8774,13 +9390,17 @@ const SAVE_PATCHES = {
     // 1.1.0: saves carry the world's gamerules and game numbers (WOT_GAMERULES / WOT_GAME_NUMBERS in
     // world_of_theaya_console.js); an older world gets the defaults and starts counting from zero
     '1.1.0': data => { if(data.gamerules == null) data.gamerules = {}; if(data.numbers == null) data.numbers = {}; },
+    // 1.1.6: chests can be upgraded (b.boxLvl, see BoxUpgrade); an older chest has no level, which reads as level 1,
+    // so nothing to change
+    '1.1.6': () => {},
 };
 const SaveVersion = {
     LEGACY: '0.5.0',
     OLDEST: '0.5.0',   // the oldest version whose saves still load (the patches after it bring them up to date)
-    /** 'a.b.c' -> [a, b, c], or null when it isn't a version. */
-    parse(v){ const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(typeof v === 'string' ? v.trim() : ''); return m ? m.slice(1).map(Number) : null; },
-    /** -1 / 0 / 1: a is older than / the same as / newer than b (both [a, b, c]). */
+    /** 'a.b.c' -> [a, b, 'c'] (the patch stays its digits, see compare), or null when it isn't a version. */
+    parse(v){ const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(typeof v === 'string' ? v.trim() : ''); return m ? [Number(m[1]), Number(m[2]), m[3]] : null; },
+    /** -1 / 0 / 1: a is older than / the same as / newer than b (both from parse). Major and minor compare as numbers,
+     *  the patch digit by digit like decimals ('53' < '6' < '61'), so 1.1.6 is newer than 1.1.53. */
     compare(a, b){ for(let k = 0; k < 3; k++) if(a[k] !== b[k]) return a[k] < b[k] ? -1 : 1; return 0; },
     /** The version a save was made with (LEGACY when it has no stamp), or null when its stamp is broken. */
     of(data){ return data.gameVersion == null ? this.parse(this.LEGACY) : this.parse(data.gameVersion); },
@@ -9165,7 +9785,11 @@ const SaveGame = {
         Object.assign(b, state);       // ...and may reset values (a machine starts out cold): the saved ones win
         for(const [k, box] of Object.entries(boxes)){
             const live = b[k];
-            if(live instanceof Box) for(let s = 0; s < live.size; s++) live.setSlot(s, box.getSlot(s));
+            if(live instanceof Box){
+                // a chest saved with more slots than its level gives (its upgrade table changed): grow it rather than lose items
+                if(k === 'box' && box.items.some((it, s) => it && s >= live.size)) live.resize(box.size);
+                for(let s = 0; s < live.size; s++) live.setSlot(s, box.getSlot(s));
+            }
             else b[k] = box;
         }
         // the saved field order (which item comes first decides $item / $ref), so saving it again gives the same file
@@ -9206,7 +9830,7 @@ const SaveGame = {
         BiomeHeat.reset(); CaveDepth.reset();   // the biomes may differ from the freshly generated ones
         // the blocks: empty every cell and its trackers, then put the saved ones back (setBlock rebuilds the trackers)
         Th.blocks.fill(null, 0, N);
-        for(const set of [Th.trees, Th.plants, Th.lights, Th.hearts, Th.heartStones, Th.built, ...Object.values(Th.machines)]) set.clear();
+        for(const set of [Th.trees, Th.plants, Th.lights, Th.hearts, Th.heartStones, Th.barrels, Th.built, ...Object.values(Th.machines)]) set.clear();
         for(let i = 0; i < N; i++){
             const p = W.blocks[i];
             if(p == null) continue;
@@ -9228,6 +9852,7 @@ const SaveGame = {
             const [i, kind] = Array.isArray(e) ? e : [e, 'stone'];
             if(Number.isInteger(i) && i >= 0 && i < N && Th.ground[i] === FLOOR) Th.foundations.set(i, FOUNDATION.kinds[kind] ? kind : 'stone');
         }
+        for(const i of Th.foundations.keys()){ Th.mud.delete(i); Th.puddles.delete(i); Th.snow.delete(i); }   // (older saves could have weather on a foundation)
         Th.growing.clear(); for(const [i, t] of pairs(W.growing)) Th.growing.set(i, now + num(t, 0));
         Th.refilling.clear(); for(const [i, t] of pairs(W.refilling)) Th.refilling.set(i, now + num(t, 0));
         Th.home = Number.isInteger(W.home) ? W.home : -1;
@@ -9944,6 +10569,7 @@ const GameUI = {
     station: null,        // { x, y, kind, openedInventory }
     wheel: null,          // { x, y, options, from }
     picked: null,         // click-to-swap: first slot clicked ({ box, i })
+    lastSlotClick: null,  // { ref, t }: the last slot click, for double-clicks (slotClick)
     press: null,          // { ref, x, y, dragging, shift }
     itemMenu: null,       // right-click menu on an inventory stack: { ref, x, y, amount, dragging }
     confirmDelete: null,  // { ref } while the delete pop-up is open
@@ -11180,7 +11806,8 @@ function quickActionFor(x, y, wx = null, wy = null){
         const g = Theaya.zone.inBounds(x, y) ? groundAt(x, y) : null, pc = playerCell();
         if(g && g.water && pc && !(pc.x === x && pc.y === y)){
             const why = fishWaterReason(x, y);
-            return why ? { label: castLabel(rod), reason: why } : { label: castLabel(rod, x, y), run: () => castLine(x, y) };
+            // (out of casting reach it walks next to the water first: run.near, see clickWalkPath)
+            return why ? { label: castLabel(rod), reason: why } : { label: castLabel(rod, x, y), run: Object.assign(() => castLine(x, y), castReach(pc, x, y) ? {} : { near: { x, y } }) };
         }
     }
     // A creature: its own action when you hold what that action needs (a bucket on a cow: milk it), otherwise attack it
@@ -11190,7 +11817,8 @@ function quickActionFor(x, y, wx = null, wy = null){
     const pc = playerCell();
     if(!pc) return null;
     const held = heldItem(), cell = { x, y }, b = blockAt(x, y), def = b && Blocks.get(b.id);
-    const near = fn => () => (hexDist(pc, cell) === 0 && !blocksMover(def, 'player')) ? fn() : doNear(cell, fn);
+    // an action done from next to the cell (walking there first); run.near tells the hover path preview where it walks (clickWalkPath)
+    const near = fn => Object.assign(() => (hexDist(pc, cell) === 0 && !blocksMover(def, 'player')) ? fn() : doNear(cell, fn), { near: cell });
     // Something to pick up by hand (eggs): whatever you're holding
     if(def && def.kind === 'pickup') return { label: pickUpLabel(b), run: near(() => pickUpBlock(x, y)) };
     // Canteen / bucket on a water cell or puddle: walk over and fill it
@@ -11320,6 +11948,8 @@ function quickMoveRef(ref){
         targets = [c.seeds.accepts(item) ? c.seeds : null, c.intake.accepts(item) ? c.intake : null].filter(Boolean);
         if(!targets.length && item instanceof CropSeedItem){ notify(plantReason(c, item) ?? T('farm.seedsCantGo'), '#ffb070'); return; }
     }
+    else if(c.cask)   // fermentation barrel: a canteen / bucket into the water slot, food that ages into the aging slots
+        targets = [c.tap.accepts(item) ? c.tap : null, c.cask.accepts(item) ? c.cask : null].filter(Boolean);
     else {
         const fuelOk = !(MACHINES[GameUI.station.kind] || {}).noFuel && c.fuel.accepts(item) && (!c.fuel.getSlot(0) || c.fuel.getSlot(0).canStackWith(item));
         targets = [fuelOk ? c.fuel : null, c.input.accepts(item) ? c.input : null].filter(Boolean);
@@ -11462,13 +12092,21 @@ function handleItemMenuInput(hit, mx, my){
     }
     return true;
 }
+/** ms between two clicks on the same stack that make a double-click (it quick moves the stack, like Shift+click). */
+const SLOT_DOUBLE_CLICK_MS = 350;
 function slotClick(ref, shift){
-    const inv = player.inventory;
+    const inv = player.inventory, now = performance.now(), last = GameUI.lastSlotClick;
+    GameUI.lastSlotClick = { ref, t: now };
     if(!GameUI.inventoryOpen && ref.box === inv){
         if(inv.isHotbarSlot(ref.i)) GameUI.hotbar = ref.i - inv.hotbarStart + 1;
         return;
     }
     if(shift){ quickMoveRef(ref); GameUI.picked = null; return; }
+    // the second click of a double-click on a stack (the first one picked it up): quick move it, like Shift+click
+    if(last && sameRef(last.ref, ref) && now - last.t <= SLOT_DOUBLE_CLICK_MS && sameRef(GameUI.picked, ref)){
+        GameUI.lastSlotClick = null;
+        quickMoveRef(ref); GameUI.picked = null; return;
+    }
     if(GameUI.picked == null){ if(refItem(ref)) GameUI.picked = ref; return; }
     if(sameRef(GameUI.picked, ref)){ GameUI.picked = null; return; }
     moveOrSwapRef(GameUI.picked, ref);
@@ -11495,6 +12133,9 @@ function setPaused(on = true){
 const togglePause = () => setPaused(!GameUI.paused);
 /** The player looked away (another window focused / tab hidden): open the pause menu if a game is being played. */
 function pauseOnLeave(){
+    // the world stops ticking at once (world.whenHidden / whenUnfocused 'pause'), so gameTick can't hold the sounds
+    // until you come back: hold them now. gameTick lets them go on again when the game does.
+    TheayaAudio.hold(true);
     if(!Theaya.ready || Menu.active || GameUI.choice) return;   // start menu / level-up pick: nothing is running anyway
     setPaused(true);
 }
@@ -11824,9 +12465,10 @@ function drawFoundation(g, kind, c, poly, h){
     }
     g.noFill(); g.stroke(L.seam); g.strokeWeight(1); polyShape(g, poly, 1, c);   // its own edge instead of the floor's outline
 }
-/** Foundations, puddles, snow and dried cracks drawn over a cell's floor. */
+/** Foundations, puddles, snow and dried cracks drawn over a cell's floor. A foundation shows only itself: nothing of the
+ *  floor it was laid on, and no weather (no puddles, snow or drought cracks on it). */
 function drawGroundCover(g, i, c, poly, h){
-    if(Theaya.foundations.has(i)) drawFoundation(g, foundationKind(i), c, poly, h);
+    if(Theaya.foundations.has(i)){ drawFoundation(g, foundationKind(i), c, poly, h); return; }
     if(Theaya.dried.has(i)){
         g.stroke('#6f5f40'); g.strokeWeight(1.2);
         g.line(c.x - 12, c.y - 3, c.x - 2, c.y + 1); g.line(c.x - 2, c.y + 1, c.x + 4, c.y - 7); g.line(c.x - 2, c.y + 1, c.x + 8, c.y + 9);
@@ -12067,11 +12709,25 @@ function drawBlockLook(g, def, b, c, poly, i, tex){
             g.stroke(shade(def.color, -0.3)); g.strokeWeight(1);
             g.line(c.x - 12, c.y - 4, c.x + 12, c.y - 4); g.line(c.x - 3, c.y - 14, c.x - 3, c.y - 4); g.line(c.x + 5, c.y - 4, c.x + 5, c.y + 6);
             break;
-        case 'door': {
-            const pc = playerCell(), open = !!(pc && cellIndex(pc.x, pc.y) === i);
-            g.fill(shade(def.color, -0.35)); g.stroke(shade(def.color, -0.5)); g.rect(c.x - 15, c.y - 16, 30, 30, 3);
-            g.fill(open ? '#2a2018' : def.color); g.stroke(shade(def.color, -0.4)); g.rect(c.x - 11, c.y - 13, open ? 6 : 22, 25, 2);
-            if(!open){ g.noStroke(); g.fill('#e0c060'); g.circle(c.x + 6, c.y, 4); }
+        case 'door': {   // the cell's own hexagon: a frame and the door in it, with a knob (drawn open while you stand in it)
+            const pc = playerCell(), open = !!(pc && cellIndex(pc.x, pc.y) === i), R = Math.hypot(poly[0].x - c.x, poly[0].y - c.y);
+            g.fill(shade(def.color, -0.35)); g.stroke(shade(def.color, -0.55)); polyShape(g, poly, 0.96, c);   // the frame
+            if(open){
+                g.noStroke(); g.fill('#2a2018'); polyShape(g, poly, 0.74, c);                                 // the doorway
+                g.fill(def.color); g.stroke(shade(def.color, -0.45)); g.strokeWeight(1);                      // the door, swung back against the frame
+                g.quad(c.x - R * 0.72, c.y - R * 0.36, c.x - R * 0.5, c.y - R * 0.6, c.x - R * 0.5, c.y + R * 0.6, c.x - R * 0.72, c.y + R * 0.36);
+                break;
+            }
+            g.fill(def.color); g.stroke(shade(def.color, -0.45)); polyShape(g, poly, 0.76, c);                // the door
+            g.stroke(shade(def.color, -0.25)); g.strokeWeight(1);
+            if(def.tag === 'wood') for(const k of [-0.33, 0, 0.33]) g.line(c.x + k * R, c.y - R * (0.7 - Math.abs(k) * 0.55), c.x + k * R, c.y + R * (0.7 - Math.abs(k) * 0.55));   // planks
+            else {   // stone: two courses of blocks
+                g.line(c.x - R * 0.6, c.y - R * 0.22, c.x + R * 0.6, c.y - R * 0.22); g.line(c.x - R * 0.6, c.y + R * 0.24, c.x + R * 0.6, c.y + R * 0.24);
+                g.line(c.x - R * 0.12, c.y - R * 0.22, c.x - R * 0.12, c.y + R * 0.24); g.line(c.x + R * 0.2, c.y - R * 0.6, c.x + R * 0.2, c.y - R * 0.22); g.line(c.x - R * 0.3, c.y + R * 0.24, c.x - R * 0.3, c.y + R * 0.6);
+            }
+            g.noStroke(); g.fill('#7a6020'); g.circle(c.x + R * 0.42, c.y + R * 0.04, R * 0.34);   // the knob on its plate
+            g.fill('#e0c060'); g.circle(c.x + R * 0.42, c.y + R * 0.04, R * 0.24);
+            g.fill(255, 255, 255, 160); g.circle(c.x + R * 0.38, c.y - R * 0.01, R * 0.08);
             break;
         }
         case 'ore_heart': {
@@ -12302,6 +12958,98 @@ function ringArc(cx, cy, r, frac, col, weight){
     pop();
 }
 
+/**
+ * The path a left click on cell (x, y) would walk you along, for the hover path preview (Settings > Path preview), or
+ * null when the click wouldn't walk (it can't be done, or it's done from where you stand). q = quickActionFor's answer
+ * for the cell. It follows what the click does: a plain click walks onto the cell, or next to it when it can't be
+ * stood on (moveToward); an action walks next to the cell its run names (run.near, then doNear); an attack walks into
+ * range (tickCombat, with auto-pathing on). The paths come from the same pathfinding the walk uses.
+ * reach = how many steps away each cell is (HoverPath.reachable: one flood fill, -1 = you can't get there). With it a
+ * cell you can't get to gets no path at once (the pathfinding would search everything it can reach before giving up,
+ * ~15 ms), and of the cells next to a target only the closest one is pathed to (the one findApproach picks).
+ */
+function clickWalkPath(x, y, q, reach = null){
+    const pc = playerCell(), zone = areaZones.home;
+    if(!pc || !zone.inBounds(x, y) || (q && q.reason)) return null;
+    const steps = c => reach ? reach[cellIndex(c.x, c.y)] : 0;
+    const to = c => c && !(c.x === pc.x && c.y === pc.y) && steps(c) >= 0 ? zone.findPath(pc, c, pathOpts()) : null;
+    const nextTo = c => {   // doNear: from the closest cell next to c that you can walk to (the first of the closest, as findApproach picks it)
+        const d = hexDist(pc, c), b = blockAt(c.x, c.y), def = b && Blocks.get(b.id);
+        if(d === 1 || (d === 0 && !blocksMover(def, 'player'))) return null;
+        let best = null, bestN = null;
+        for(const n of zone.neighbors(c.x, c.y)){
+            if(!isPassable(n.x, n.y) || steps(n) < 0) continue;
+            if(reach){ if(!bestN || steps(n) < steps(bestN)) bestN = n; continue; }   // (the flood fill already knows how far each one is)
+            const path = zone.findPath(pc, n, pathOpts());
+            if(path && (!best || path.length < best.length)) best = path;
+        }
+        if(bestN) best = zone.findPath(pc, bestN, pathOpts());
+        return best && best.length ? best : null;
+    };
+    if(!q){   // a plain click: moveToward
+        if(pc.x === x && pc.y === y) return null;
+        return isPassable(x, y) ? to({ x, y }) : nextTo({ x, y });
+    }
+    if(q.mob){   // an attack: tickCombat walks into range (auto-pathing off: you stay where you are)
+        const m = q.mob, w = weaponInfo(heldItem());
+        if(!Settings.autoPath() || inAttackRange(pc, m, w)) return null;
+        return to(attackCellFor(w.kind === 'melee' && m.next ? { x: m.next.x, y: m.next.y } : m, w));
+    }
+    return q.run && q.run.near ? nextTo(q.run.near) : null;
+}
+/**
+ * The hover path preview (Settings > Path preview, like the dots of the walk you're on): before you click, dots show the
+ * path a left click on the hovered cell would walk, and a ring where you'd stop, in their own color (PATH_COLORS.preview)
+ * so they're never mistaken for the walk you're on.
+ * The path is worked out again when the hovered cell, your cell, what you hold or the target creature's cell changes,
+ * and twice a second (what's in the way can move).
+ */
+/** The path dots' colors [r, g, b]: the walk you're on (white), and the hover preview of where a click would walk (light blue). */
+const PATH_COLORS = { walking: [255, 255, 255], preview: [110, 200, 255] };
+const HoverPath = {
+    key: '', path: null,
+    reach: null, reachKey: '',
+    of(hc, q){
+        const pc = playerCell(), held = heldItem(), m = q && q.mob;
+        if(!pc) return null;
+        const key = [hc.x, hc.y, pc.x, pc.y, held ? held.id : '', q ? (q.reason ? 'no' : 'do') : 'walk', m ? m.x + ',' + m.y : '',
+                     Settings.autoPath() ? 'a' : '', Fishing.line ? 'f' : '', Math.floor(performance.now() / 500)].join('|');
+        if(key !== this.key){ this.key = key; this.path = clickWalkPath(hc.x, hc.y, q, this.reachable(pc)); }
+        return this.path;
+    },
+    /** How many steps away each cell is from where you stand, -1 where you can't walk (one flood fill, kept for a
+     *  second): see clickWalkPath's reach. */
+    reachable(pc){
+        const key = `${pc.x},${pc.y}|${Math.floor(performance.now() / 1000)}`;
+        if(key === this.reachKey) return this.reach;
+        const zone = areaZones.home, dist = new Int32Array(MAP_COLS * MAP_ROWS).fill(-1), queue = [pc];
+        dist[cellIndex(pc.x, pc.y)] = 0;
+        for(let k = 0; k < queue.length; k++){
+            const c = queue[k], d = dist[cellIndex(c.x, c.y)] + 1;
+            for(const n of zone.neighbors(c.x, c.y)){
+                const j = cellIndex(n.x, n.y);
+                if(dist[j] >= 0 || !isPassable(n.x, n.y)) continue;
+                dist[j] = d; queue.push(n);
+            }
+        }
+        this.reachKey = key; this.reach = dist;
+        return dist;
+    },
+    draw(hc, q, cam){
+        const path = this.of(hc, q);
+        if(!path || !path.length) return;
+        const zone = Theaya.zone, [r, g, b] = PATH_COLORS.preview;
+        push();
+        path.forEach((c, k) => {
+            const w = zone.toWorld(c.x, c.y);
+            if(w.x < cam.left || w.x > cam.right || w.y < cam.top || w.y > cam.bottom) return;
+            if(k < path.length - 1){ stroke(0, 0, 0, 70); strokeWeight(1); fill(r, g, b, 165); circle(w.x, w.y, 5); }
+            else { noFill(); stroke(0, 0, 0, 70); strokeWeight(3.5); circle(w.x, w.y, 12); stroke(r, g, b, 200); strokeWeight(1.8); circle(w.x, w.y, 12); }   // where you'd stop
+        });
+        pop();
+    },
+};
+
 /** World-space overlay drawn above the player: canopies, hover, path, mining progress. */
 const worldOverlay = {
     id: 'theaya_world_overlay', scenes: [SCENE_ID], layer: 10, deleted: false, tags: [],
@@ -12315,9 +13063,9 @@ const worldOverlay = {
     _draw(){
         const zone = Theaya.zone, cam = World.camera.renderBounds();   // the render range (VIEW.renderMargin past the screen): nothing outside it is drawn
         const pp = player.transform.position;
-        // path preview
-        push(); noStroke(); fill(255, 255, 255, 140);
-        for(const c of zone.remainingPath(player)){ const w = zone.toWorld(c.x, c.y); if(w.x >= cam.left && w.x <= cam.right && w.y >= cam.top && w.y <= cam.bottom) circle(w.x, w.y, 5); }
+        // path preview (Settings: Path preview)
+        push(); noStroke(); fill(...PATH_COLORS.walking, 140);
+        if(Settings.pathPreview()) for(const c of zone.remainingPath(player)){ const w = zone.toWorld(c.x, c.y); if(w.x >= cam.left && w.x <= cam.right && w.y >= cam.top && w.y <= cam.bottom) circle(w.x, w.y, 5); }
         pop();
         // hovered / targeted cells
         drawHeartRadius();
@@ -12328,6 +13076,7 @@ const worldOverlay = {
             if(hc){
                 const q = quickActionFor(hc.x, hc.y, mouse.x, mouse.y);   // gold = left click uses the tool here, red = it can't
                 const rgb = !q ? [255, 255, 255] : q.reason ? [255, 110, 90] : [255, 215, 94];
+                if(Settings.pathPreview()) HoverPath.draw(hc, q, cam);   // where a click there would walk you, before you click
                 selectionOutline(hc.x, hc.y, rgb, !!(q || snap), snap);
             }
         }
@@ -12710,10 +13459,58 @@ function drawFishingLine(){
     if(biting){ fill(255, 230, 120); textSize(16); textStyle(BOLD); textAlign(CENTER, BOTTOM); text('!', at.x, at.y - 10); textStyle(NORMAL); }
 }
 
+/** Your own light's radius (px): wider while you hold a torch or lamp (TORCH.heldLight). */
+function playerLightRadius(){
+    const held = heldItem(), def = held instanceof BlockItem ? Blocks.get(held.block) : null;
+    return def && def.light && held.hasTag('light') ? Math.max(120, def.light * TORCH.heldLight / TORCH.light) : 120;
+}
+/**
+ * The cave cover: the reverse of the outside fading while you're deep in a cave. From outside, a cave's inside is
+ * almost black (CAVE_COVER, section 4: lighter at its mouth, darkest deep in), and only your own light sees into it,
+ * within its radius. A torch, ore heart or lit station inside doesn't (nor does their glow), its zombies' eyes
+ * don't glow through, and the cursor doesn't name what's hidden under it. Each cave is covered on its own
+ * (CaveDepth.regionOf): walking into one lifts its cover (fading, CAVE_COVER.fade), walking out lays it back, and
+ * every other cave stays covered. skyLayer._darkness draws it over everything else in the world.
+ */
+const CaveCover = {
+    region: -1,     // the cave you're in, or were last in
+    open: 0,        // 0 (covered) .. 1 (lifted): that cave's cover
+    started: false, lastT: 0,
+    /** Once a frame (skyLayer._darkness): follow the cave you're in. */
+    update(){
+        const pc = playerCell(), r = pc ? CaveDepth.regionOf(cellIndex(pc.x, pc.y)) : -1, now = performance.now();
+        if(r >= 0 && r !== this.region){ this.region = r; this.open = this.started ? 0 : 1; }   // another cave: its cover starts down (in at once on the first frame)
+        const target = r >= 0 && r === this.region ? 1 : 0;
+        const frames = this.started ? Math.min(60, (now - this.lastT) / (1000 / 60)) : 60;   // (60 fps frames since the last one)
+        this.open += (target - this.open) * (1 - Math.pow(1 - CAVE_COVER.fade, frames));
+        this.lastT = now;
+        if(Math.abs(target - this.open) < 0.005) this.open = target;
+        this.started = true;
+    },
+    /** 0..1: how covered cave cell i is (0 off the caves, on a foundation, and in the cave you're in). */
+    k(i){
+        if(Theaya.foundations.has(i)) return 0;   // a foundation shows nothing of the cave it was laid in
+        const r = CaveDepth.regionOf(i);
+        return r < 0 ? 0 : r === this.region ? 1 - this.open : 1;
+    },
+    /** How dark cell i's cover is when it's fully down: CAVE_COVER.edge at a cave's mouth .. deep inside. */
+    dark(i){
+        const t = Math.max(0, Math.min(1, (CaveDepth.shade(i) - CaveDepth.edge) / (1 - CaveDepth.edge)));
+        return CAVE_COVER.edge + (CAVE_COVER.deep - CAVE_COVER.edge) * t;
+    },
+    /** Is world point (x, y) hidden under the cover (a covered cave cell out of your own light)? */
+    hidden(x, y){
+        const c = Theaya.zone.toCell(x, y);
+        if(!c || this.k(cellIndex(c.x, c.y)) < 0.5) return false;
+        const p = player.transform.position;
+        return Math.hypot(x - p.x, y - p.y) > playerLightRadius() * 0.85;   // (the light's soft edge)
+    },
+};
+
 /**
  * Sky layer (screen space, over the world, under the HUD): rain / snow / hail,
  * lightning, drought haze, and the day / night darkness with light around the
- * player and lit forges.
+ * player and lit forges, then the cave cover (CaveCover) over caves you're not in.
  */
 const modp = (a, m) => ((a % m) + m) % m;
 const skyLayer = {
@@ -12731,31 +13528,84 @@ const skyLayer = {
         this._flash();
         pop();
     },
+    /**
+     * Rain / snow / hail and the drought haze. A cave shows none of it while you're in one, but a foundation laid on a
+     * cave floor drops the cave's rules and goes by the foundation's (below), like any other foundation. A foundation is sheltered
+     * from the falling rain / snow / hail and the haze: standing on one shows none of them, and from outside they
+     * don't show over a foundation cell. The rain's darkening (the dim tint over the screen) still covers everything,
+     * foundations and the player standing on one included.
+     * With no foundation on screen it's drawn straight onto the canvas; otherwise into `gfxRain`, the foundation
+     * cells are erased from it (slightly enlarged hexes, so no rain shows in the seams), and that goes on the canvas.
+     */
     _precipitation(){
         const cur = Weather.current;
-        const pc0 = playerCell();
-        if(!cur || (pc0 && Theaya.biome[cellIndex(pc0.x, pc0.y)] === 'cave')) return;   // caves are sheltered: no weather visuals
+        const pc0 = playerCell(), i0 = pc0 ? cellIndex(pc0.x, pc0.y) : -1;
+        if(!cur || (i0 >= 0 && Theaya.biome[i0] === 'cave' && !isFoundation(i0))) return;   // caves are sheltered: no weather visuals (a foundation laid in a cave goes by the foundation's rules instead)
         const W = Weather.data(), z = World.camera.scale, sp = { x: World.camera.superPosition.x * z, y: World.camera.superPosition.y * z }, t = performance.now() / 1000;   // (sp in screen px: the drops drift with the world)
-        if(Weather.type === 'drought'){ noStroke(); fill(255, 170, 70, 28 + 10 * Math.sin(t * 0.7)); rect(0, 0, width, height); return; }
-        if(!W.precipitation) return;
-        const snow = playerAmbient() <= 0 && Weather.type !== 'hail', hail = cur.hail, I = W.intensity ?? 0.6;
-        noStroke(); fill(20, 30, 50, 25 + 35 * I); rect(0, 0, width, height);
-        const n = Math.floor((snow ? 160 : 240) * I);
-        const u = 1 / (World.active ? World.active.uiScale : 1);   // (screen px, but not part of the UI: the UI scale doesn't size or speed them up)
-        for(let k = 0; k < n; k++){
-            const s = 0.7 + 0.6 * hash2(k, 3, 77);
-            const isHail = hail && k % 3 === 0;
-            const vy = (snow ? 55 * s : isHail ? 900 * s : 650 * s) * u;
-            const vx = (snow ? 18 * Math.sin(t * 0.8 + k) : -110) * u;
-            const x = modp(hash2(k, 1, 77) * width + vx * t - sp.x, width), y = modp(hash2(k, 2, 77) * height + vy * t - sp.y, height);
-            if(isHail){ fill(235, 240, 250, 230); circle(x, y, 4 * u); }
-            else if(snow){ fill(255, 255, 255, 220); circle(x, y, (2.5 + 2 * s) * u); }
-            else { stroke(175, 200, 255, 150); strokeWeight(1.3 * u); line(x, y, x + vx * 0.022, y + vy * 0.022); noStroke(); }
+        const drought = Weather.type === 'drought';
+        if(!drought && !W.precipitation) return;
+        const I = W.intensity ?? 0.6;
+        if(!drought){ noStroke(); fill(20, 30, 50, 25 + 35 * I); rect(0, 0, width, height); }   // the rain's darkening: not sheltered by a foundation
+        if(i0 >= 0 && isFoundation(i0)) return;   // standing on a foundation: no rain / snow / hail falling, no haze
+        const sheltered = this._shelteredCells();
+        let g = window;   // (p5 global mode: the canvas)
+        if(sheltered.length){
+            const d = pixelDensity();
+            if(!this.gfxRain || this.gfxRain.width !== width || this.gfxRain.height !== height || this.gfxRain.pixelDensity() !== d){
+                if(this.gfxRain) this.gfxRain.remove();
+                this.gfxRain = createGraphics(width, height); this.gfxRain.pixelDensity(d);
+            }
+            g = this.gfxRain; g.clear();
         }
+        if(drought){ g.noStroke(); g.fill(255, 170, 70, 28 + 10 * Math.sin(t * 0.7)); g.rect(0, 0, width, height); }
+        else {
+            const snow = playerAmbient() <= 0 && Weather.type !== 'hail', hail = cur.hail;
+            g.noStroke();
+            const n = Math.floor((snow ? 160 : 240) * I);
+            const u = 1 / (World.active ? World.active.uiScale : 1);   // (screen px, but not part of the UI: the UI scale doesn't size or speed them up)
+            for(let k = 0; k < n; k++){
+                const s = 0.7 + 0.6 * hash2(k, 3, 77);
+                const isHail = hail && k % 3 === 0;
+                const vy = (snow ? 55 * s : isHail ? 900 * s : 650 * s) * u;
+                const vx = (snow ? 18 * Math.sin(t * 0.8 + k) : -110) * u;
+                const x = modp(hash2(k, 1, 77) * width + vx * t - sp.x, width), y = modp(hash2(k, 2, 77) * height + vy * t - sp.y, height);
+                if(isHail){ g.fill(235, 240, 250, 230); g.circle(x, y, 4 * u); }
+                else if(snow){ g.fill(255, 255, 255, 220); g.circle(x, y, (2.5 + 2 * s) * u); }
+                else { g.stroke(175, 200, 255, 150); g.strokeWeight(1.3 * u); g.line(x, y, x + vx * 0.022, y + vy * 0.022); g.noStroke(); }
+            }
+        }
+        if(g === window) return;
+        // cut the foundation cells out of the weather, then put it on the canvas
+        const zone = Theaya.zone, cam = World.camera, wsp = cam.superPosition, ctx = g.drawingContext;
+        ctx.save();
+        ctx.globalCompositeOperation = 'destination-out'; ctx.fillStyle = '#000';
+        ctx.beginPath();
+        for(const c of sheltered){
+            const wc = zone.toWorld(c.x, c.y);
+            zone.cellPolygon(c.x, c.y).forEach((p, k) => {
+                const X = (wc.x + (p.x - wc.x) * 1.04 - wsp.x) * z, Y = (wc.y + (p.y - wc.y) * 1.04 - wsp.y) * z;
+                if(k) ctx.lineTo(X, Y); else ctx.moveTo(X, Y);
+            });
+            ctx.closePath();
+        }
+        ctx.fill();
+        ctx.restore();
+        image(g, 0, 0, width, height);
+    },
+    /** The foundation cells on screen ({ x, y }): weather doesn't show over them (see _precipitation). */
+    _shelteredCells(){
+        const out = [];
+        if(!Theaya.foundations.size) return out;
+        const zone = Theaya.zone, b = World.camera.getBounds(HEX_W);
+        for(const i of Theaya.foundations.keys()){
+            const c = cellXY(i), p = zone.toWorld(c.x, c.y);
+            if(p.x >= b.left && p.x <= b.right && p.y >= b.top && p.y <= b.bottom) out.push(c);
+        }
+        return out;
     },
     _darkness(){
-        const pcD = playerCell(), inCaveD = !!(pcD && Theaya.biome[cellIndex(pcD.x, pcD.y)] === 'cave');
-        const dark = Math.min(0.82, (1 - Clock.light()) * 0.74 + (inCaveD ? 0 : Weather.param('darkness', 0)));   // storm clouds don't darken a cave
+        const pcD = playerCell(), iD = pcD ? cellIndex(pcD.x, pcD.y) : -1, inCaveD = iD >= 0 && Theaya.biome[iD] === 'cave' && !isFoundation(iD);
+        const dark = Math.min(0.82, (1 - Clock.light()) * 0.74 + (inCaveD ? 0 : Weather.param('darkness', 0)));   // storm clouds don't darken a cave (a foundation laid in one: they do, as on any foundation)
         // caves stay dark in daytime too: find the cave cells on screen
         const zone = Theaya.zone, cam = World.camera.getBounds(HEX_W), caves = [], outside = [];
         // standing in a cave: the world outside it fades toward black, more the deeper in you are (and fades back in when you leave)
@@ -12764,17 +13614,22 @@ const skyLayer = {
         this.caveK = (this.caveK || 0) + (caveTarget - (this.caveK || 0)) * 0.12;
         if(!inCave && this.caveK < 0.01) this.caveK = 0;
         const outK = this.caveK, outDark = Math.max(dark, CAVE_OUTSIDE_DARKNESS * outK);
-        if(dark < CAVE_DARKNESS || outK > 0){
+        CaveCover.update();
+        const covered = [];   // cave cells under the cave cover (caves you're not in): { x, y, a }
+        {
             const a = zone.toCell(cam.left, cam.top), b = zone.toCell(cam.right, cam.bottom);
             const x0 = Math.max(0, (a ? a.x : 0) - 1), y0 = Math.max(0, (a ? a.y : 0) - 1);
             const x1 = Math.min(MAP_COLS - 1, (b ? b.x : MAP_COLS - 1) + 1), y1 = Math.min(MAP_ROWS - 1, (b ? b.y : MAP_ROWS - 1) + 1);
             for(let y = y0; y <= y1; y++) for(let x = x0; x <= x1; x++){
                 const i = cellIndex(x, y);
-                if(Theaya.biome[i] === 'cave'){ const td = CAVE_DARKNESS * CaveDepth.shade(i); if(dark < td) caves.push({ x, y, td }); }   // heat map: lighter near the mouth
+                if(Theaya.biome[i] === 'cave'){
+                    const td = CAVE_DARKNESS * CaveDepth.shade(i); if(dark < td) caves.push({ x, y, td });   // heat map: lighter near the mouth
+                    const k = CaveCover.k(i); if(k > 0.01) covered.push({ x, y, a: k * CaveCover.dark(i) });
+                }
                 else if(outK > 0) outside.push({ x, y });
             }
         }
-        if(dark < 0.01 && !caves.length && !outside.length) return;
+        if(dark < 0.01 && !caves.length && !outside.length && !covered.length) return;
         const sc = 0.5, w = Math.ceil(width * sc), h = Math.ceil(height * sc);
         if(!this.gfx || this.gfx.width !== w || this.gfx.height !== h){ this.gfx = createGraphics(w, h); this.gfx.pixelDensity(1); }
         const g = this.gfx, cam2 = World.camera, z = cam2.scale, sp = cam2.superPosition;
@@ -12798,10 +13653,10 @@ const skyLayer = {
                 g.endShape(CLOSE);
             }
         }
-        // holding a light (torch, grease torch, lamp) widens your own light: its glow x heldLight / light
+        // holding a light (torch, grease torch, lamp) widens your own light: its glow x heldLight / light (playerLightRadius)
         const held = heldItem(), heldDef = held instanceof BlockItem ? Blocks.get(held.block) : null;
         const holdsLight = !!(heldDef && heldDef.light && held.hasTag('light'));
-        const heldR = holdsLight ? Math.max(120, heldDef.light * TORCH.heldLight / TORCH.light) : 120;
+        const heldR = playerLightRadius();
         const lights = [{ x: player.transform.position.x, y: player.transform.position.y, r: heldR, warm: holdsLight }];
         for(const M of Object.values(MACHINES)) for(const i of M.cells()){   // lit machines (forges, cooking pots...) glow by their `light`
             const b = Theaya.blocks[i];
@@ -12833,6 +13688,30 @@ const skyLayer = {
             if(!L.warm) continue;
             fill(255, 150, 60, 40 * glow); circle(sx(L.x), sy(L.y), L.r * 1.2 * z);
         }
+        // the cave cover over everything else (the lights and their glow included): only your own light sees through it
+        if(covered.length){
+            if(!this.gfxCover || this.gfxCover.width !== w || this.gfxCover.height !== h){ this.gfxCover = createGraphics(w, h); this.gfxCover.pixelDensity(1); }
+            const gc = this.gfxCover, ctx = gc.drawingContext, levels = new Map();
+            gc.clear(); gc.noStroke();
+            // one path per darkness (to 1/64): far fewer draws than a shape per cell, and the cells' slightly
+            // enlarged hexes (no gaps between them) don't double up where they overlap
+            for(const c of covered){ const a = Math.round(c.a * 64) / 64; if(!levels.has(a)) levels.set(a, []); levels.get(a).push(c); }
+            for(const [a, cells] of levels){
+                ctx.fillStyle = `rgba(4, 6, 14, ${a})`;
+                ctx.beginPath();
+                for(const c of cells){
+                    const wc = zone.toWorld(c.x, c.y);
+                    zone.cellPolygon(c.x, c.y).forEach((p, k) => { const X = sx(wc.x + (p.x - wc.x) * 1.06) * sc, Y = sy(wc.y + (p.y - wc.y) * 1.06) * sc; if(k) ctx.lineTo(X, Y); else ctx.moveTo(X, Y); });
+                    ctx.closePath();
+                }
+                ctx.fill();
+            }
+            const me = lights[0], lx = sx(me.x) * sc, ly = sy(me.y) * sc, lr = me.r * z;
+            gc.erase(42, 0);
+            for(let k = 0; k < 12; k++) gc.circle(lx, ly, 2 * lr * sc * (1 - k / 13));
+            gc.noErase();
+            image(gc, 0, 0, width, height);
+        }
     },
     /** Zombie eyes glow through the dark. */
     _eyes(){
@@ -12842,7 +13721,7 @@ const skyLayer = {
         noStroke(); fill(255, 70, 50, 220 * dark);
         for(const m of Mobs.list){
             if(m.type !== 'zombie' || (Textures.replaces('zombie') && !Textures.entry('zombie').main?.eyes)) continue;   // a texture draws its own eyes (eyes:true keeps the glow)
-            if(!cam.inRenderRange(m.px, m.py, m.def.size)) continue;
+            if(!cam.inRenderRange(m.px, m.py, m.def.size) || CaveCover.hidden(m.px, m.py)) continue;   // (not through the cave cover)
             const fx = Math.cos(m.facing), fy = Math.sin(m.facing), s = m.def.size;
             for(const side of [-1, 1]) circle((m.px - sp.x + fx * s * 0.45 - fy * s * 0.13 * side) * z, (m.py - sp.y + fy * s * 0.45 + fx * s * 0.13 * side) * z, 3 * z);
         }
@@ -13748,6 +14627,229 @@ const ICON_ART = {
 // raw / cooked fish: art 'fish_<kind>' for every ICON_FISH species (a FISH entry without one keeps the plain fish icon)
 for(const [k, P] of Object.entries(ICON_FISH)) ICON_ART[`fish_${k}`] = (cx, cy, r, L) => iconFish(cx, cy, r, P, !!L.cooked);
 
+/* --- 1.1.6 "Food for the Journey": bottles, dairy, fermentation, and shared looks for the new dishes --- */
+/** A glass bottle with a cork, filled to `level` (0..1) with `liquid` (null = empty). */
+function iconBottle(cx, cy, r, liquid, level = 0.7){
+    stroke('#7a9aa6'); strokeWeight(1.5); fill(225, 240, 245, 130);
+    beginShape(); vertex(cx - r * 0.12, cy - r * 0.56); vertex(cx + r * 0.12, cy - r * 0.56); vertex(cx + r * 0.12, cy - r * 0.3);
+    bezierVertex(cx + r * 0.42, cy - r * 0.22, cx + r * 0.42, cy - r * 0.1, cx + r * 0.42, cy + r * 0.05); vertex(cx + r * 0.42, cy + r * 0.62);
+    vertex(cx - r * 0.42, cy + r * 0.62); vertex(cx - r * 0.42, cy + r * 0.05); bezierVertex(cx - r * 0.42, cy - r * 0.1, cx - r * 0.42, cy - r * 0.22, cx - r * 0.12, cy - r * 0.3); endShape(CLOSE);
+    if(liquid){ noStroke(); fill(liquid); const t = cy + r * 0.58 - level * r * 0.9; rect(cx - r * 0.37, t, r * 0.74, cy + r * 0.58 - t, 0, 0, 3, 3); }
+    iconSheen(cx - r * 0.24, cy + r * 0.15, r * 0.09, r * 0.4);
+    stroke('#7a5432'); strokeWeight(1.2); fill('#b08a5a'); rect(cx - r * 0.15, cy - r * 0.74, r * 0.3, r * 0.22, 2);
+}
+/** A stoneware crock with a cloth tied over it (mashes, yeast, miso): the cloth in `cloth`, a dab of `fill` showing. */
+function iconCrock(cx, cy, r, inside, cloth = '#e8dcc0'){
+    stroke('#6a5040'); strokeWeight(1.5); fill('#b8946a');
+    beginShape(); vertex(cx - r * 0.5, cy - r * 0.3); bezierVertex(cx - r * 0.7, cy + r * 0.1, cx - r * 0.6, cy + r * 0.6, cx - r * 0.4, cy + r * 0.66);
+    vertex(cx + r * 0.4, cy + r * 0.66); bezierVertex(cx + r * 0.6, cy + r * 0.6, cx + r * 0.7, cy + r * 0.1, cx + r * 0.5, cy - r * 0.3); endShape(CLOSE);
+    noStroke(); fill('#8a6a4a'); rect(cx - r * 0.56, cy + r * 0.06, r * 1.12, r * 0.1);
+    stroke(shade(cloth, -0.35)); strokeWeight(1.2); fill(cloth); ellipse(cx, cy - r * 0.32, r * 1.16, r * 0.36);
+    noStroke(); fill(inside); ellipse(cx, cy - r * 0.36, r * 0.5, r * 0.16);
+    stroke('#8a5a34'); strokeWeight(r * 0.06); line(cx - r * 0.54, cy - r * 0.22, cx + r * 0.54, cy - r * 0.22);
+}
+/** A flat plate (from above) and a mound on it. */
+function iconPlate(cx, cy, r){ stroke('#c8c8c8'); strokeWeight(1.3); fill('#fafafa'); ellipse(cx, cy + r * 0.2, r * 1.6, r * 0.9); noFill(); stroke('#e4e4e4'); ellipse(cx, cy + r * 0.2, r * 1.24, r * 0.64); }
+Object.assign(ICON_ART, {
+    bottle(cx, cy, r){ iconBottle(cx, cy, r, null); },
+    milk_bottle(cx, cy, r, L){ iconBottle(cx, cy, r, L.color, 0.78); },
+    soy_sauce(cx, cy, r, L){ iconBottle(cx, cy, r, L.color, 0.6); noStroke(); fill('#f3efe2'); rect(cx - r * 0.3, cy + r * 0.12, r * 0.6, r * 0.28, 2); fill('#c0402a'); circle(cx, cy + r * 0.26, r * 0.14); },
+    salt(cx, cy, r, L){              // a little heap of white crystals
+        stroke(shade(L.color, -0.3)); strokeWeight(1.3); fill(L.color);
+        beginShape(); vertex(cx - r * 0.7, cy + r * 0.5); bezierVertex(cx - r * 0.5, cy - r * 0.1, cx - r * 0.2, cy - r * 0.45, cx, cy - r * 0.45);
+        bezierVertex(cx + r * 0.2, cy - r * 0.45, cx + r * 0.5, cy - r * 0.1, cx + r * 0.7, cy + r * 0.5); endShape(CLOSE);
+        for(const [x, y, s] of [[-0.3, 0.15, 0.2], [0.1, -0.1, 0.24], [0.35, 0.25, 0.18], [-0.05, 0.3, 0.16]]){
+            stroke(L.accent ?? '#c9c4b8'); strokeWeight(1); fill('#ffffff'); rect(cx + (x - s / 2) * r, cy + (y - s / 2) * r, s * r, s * r, 1);
+        }
+    },
+    butter(cx, cy, r, L){            // a block of butter on its dish, a pat cut off
+        stroke('#a8a8a8'); strokeWeight(1.3); fill('#f4f4f4'); ellipse(cx, cy + r * 0.38, r * 1.6, r * 0.5);
+        stroke(shade(L.color, -0.4)); fill(shade(L.color, -0.1)); rect(cx - r * 0.5, cy - r * 0.1, r * 0.82, r * 0.42, 2);
+        fill(L.color); quad(cx - r * 0.5, cy - r * 0.1, cx + r * 0.32, cy - r * 0.1, cx + r * 0.46, cy - r * 0.28, cx - r * 0.36, cy - r * 0.28);
+        fill(L.color); rect(cx + r * 0.42, cy + r * 0.04, r * 0.24, r * 0.2, 2);
+    },
+    cream(cx, cy, r, L){             // a little jug
+        stroke('#8a8478'); strokeWeight(1.5); noFill(); strokeWeight(r * 0.12); arc(cx + r * 0.42, cy + r * 0.12, r * 0.44, r * 0.5, -Math.PI / 2, Math.PI / 2);
+        strokeWeight(1.5); fill('#6a8ab0'); beginShape(); vertex(cx - r * 0.5, cy - r * 0.38); vertex(cx + r * 0.4, cy - r * 0.38); vertex(cx + r * 0.36, cy + r * 0.62); vertex(cx - r * 0.42, cy + r * 0.62); vertex(cx - r * 0.5, cy - r * 0.38); vertex(cx - r * 0.66, cy - r * 0.48); endShape(CLOSE);
+        noStroke(); fill(L.color); ellipse(cx - r * 0.05, cy - r * 0.38, r * 0.86, r * 0.18);
+    },
+    yogurt(cx, cy, r, L){            // a cup with a spoonful of berries on top
+        stroke('#a8a8a8'); strokeWeight(1.4); fill('#ffffff'); quad(cx - r * 0.55, cy - r * 0.3, cx + r * 0.55, cy - r * 0.3, cx + r * 0.4, cy + r * 0.62, cx - r * 0.4, cy + r * 0.62);
+        noStroke(); fill('#6a9ad0'); rect(cx - r * 0.48, cy + r * 0.05, r * 0.96, r * 0.18);
+        stroke('#d8d2c8'); fill(L.color); ellipse(cx, cy - r * 0.3, r * 1.1, r * 0.3);
+        iconDots(cx, cy, r, L.accent ?? '#c0405a', [[-0.12, -0.34], [0.1, -0.3], [0, -0.42]], 0.16);
+    },
+    sour_cream(cx, cy, r, L){        // a tub with chives on top
+        stroke('#a8a8a8'); strokeWeight(1.4); fill('#ffffff'); rect(cx - r * 0.6, cy - r * 0.2, r * 1.2, r * 0.8, 4);
+        noStroke(); fill('#3a7ab0'); rect(cx - r * 0.6, cy + r * 0.1, r * 1.2, r * 0.16);
+        stroke('#d8d2c8'); fill(L.color); ellipse(cx, cy - r * 0.2, r * 1.2, r * 0.32);
+        iconDots(cx, cy, r, L.accent ?? '#7fae4a', [[-0.25, -0.22], [0.05, -0.18], [0.28, -0.24], [-0.05, -0.28]], 0.08);
+    },
+    cheese(cx, cy, r, L){            // a wedge with holes
+        stroke(shade(L.color, -0.45)); strokeWeight(1.5); fill(shade(L.color, -0.08));
+        quad(cx - r * 0.7, cy + r * 0.1, cx + r * 0.7, cy - r * 0.3, cx + r * 0.7, cy + r * 0.32, cx - r * 0.7, cy + r * 0.6);
+        fill(L.color); triangle(cx - r * 0.7, cy + r * 0.1, cx + r * 0.7, cy - r * 0.3, cx + r * 0.2, cy - r * 0.48);
+        iconDots(cx, cy, r, shade(L.color, -0.25), [[-0.4, 0.34], [0.1, 0.22], [0.45, 0.06], [0.3, 0.3], [-0.1, -0.18]], 0.14);
+    },
+    spoiled_food(cx, cy, r, L){      // a grey-green lump, with a fly
+        stroke(shade(L.color, -0.45)); strokeWeight(1.5); fill(L.color);
+        iconBlob(cx, cy + r * 0.1, r, [[-0.62, 0.3], [-0.45, -0.2], [0, -0.36], [0.5, -0.18], [0.62, 0.28], [0.1, 0.48]]);
+        iconDots(cx, cy + r * 0.1, r, L.accent ?? '#5a6a3a', [[-0.3, 0], [0.2, 0.1], [0.05, -0.15]], 0.16);
+        noStroke(); fill(30); circle(cx + r * 0.45, cy - r * 0.55, r * 0.12); fill(255, 255, 255, 150); ellipse(cx + r * 0.38, cy - r * 0.62, r * 0.14, r * 0.08); ellipse(cx + r * 0.52, cy - r * 0.62, r * 0.14, r * 0.08);
+    },
+    yeast_starter(cx, cy, r, L){ iconCrock(cx, cy, r, L.color); },
+    soy_mash(cx, cy, r, L){ iconCrock(cx, cy, r, L.color); },
+    miso_mash(cx, cy, r, L){ iconCrock(cx, cy, r, L.color); },
+    miso(cx, cy, r, L){ iconCrock(cx, cy, r, L.color, '#c8b090'); },
+    yeast(cx, cy, r, L){             // koji: a tray of rice grains with a fluffy white bloom
+        stroke('#7a5432'); strokeWeight(1.4); fill('#a8784a'); rect(cx - r * 0.72, cy, r * 1.44, r * 0.4, 3);
+        noStroke(); for(const [x, y] of [[-0.45, -0.05], [-0.15, -0.12], [0.15, -0.08], [0.45, -0.04], [-0.3, 0.04], [0.3, 0.05], [0, 0.02]]){ fill(L.color); circle(cx + x * r, cy + y * r, r * 0.36); }
+        iconDots(cx, cy, r, L.accent ?? '#9ab87a', [[-0.3, -0.1], [0.2, -0.16], [0.42, 0.0]], 0.08);
+    },
+    pizza_dough(cx, cy, r, L){       // a ball of dough on a floured board
+        stroke('#8a6a42'); strokeWeight(1.3); fill('#c9a46a'); ellipse(cx, cy + r * 0.32, r * 1.6, r * 0.6);
+        iconDots(cx, cy, r, '#f6f0e2', [[-0.5, 0.32], [0.45, 0.38], [0.1, 0.5], [-0.2, 0.46]], 0.1);
+        stroke(shade(L.color, -0.35)); strokeWeight(1.4); fill(L.color); ellipse(cx, cy + r * 0.02, r * 1.1, r * 0.8);
+        noFill(); stroke(L.accent ?? '#d8b880'); strokeWeight(1); arc(cx + r * 0.1, cy + r * 0.05, r * 0.6, r * 0.36, 0.3, 2.4);
+        iconSheen(cx - r * 0.22, cy - r * 0.16, r * 0.3, r * 0.14);
+    },
+    noodles(cx, cy, r, L){           // a nest of fresh noodles
+        noFill(); stroke(shade(L.color, -0.3)); strokeWeight(r * 0.1);
+        for(let k = 0; k < 4; k++) arc(cx + (k - 1.5) * r * 0.12, cy + r * 0.05, r * (1.3 - k * 0.18), r * (0.9 - k * 0.12), 0.2 * k, Math.PI * 1.7 + 0.2 * k);
+        stroke(L.color); strokeWeight(r * 0.07);
+        for(let k = 0; k < 4; k++) arc(cx + (k - 1.5) * r * 0.12, cy + r * 0.05, r * (1.3 - k * 0.18), r * (0.9 - k * 0.12), 0.2 * k, Math.PI * 1.7 + 0.2 * k);
+    },
+    beans(cx, cy, r, L){             // a split pod with the beans inside
+        stroke(shade(L.color, -0.45)); strokeWeight(1.5); fill(L.color);
+        push(); translate(cx, cy); rotate(-0.5);
+        ellipse(0, 0, r * 1.5, r * 0.56);
+        noStroke(); fill(shade(L.color, 0.25)); ellipse(0, -r * 0.02, r * 1.2, r * 0.28);
+        for(const x of [-0.4, -0.13, 0.14, 0.41]){ stroke('#5a3020'); strokeWeight(1); fill('#8a4a2a'); ellipse(x * r, -r * 0.02, r * 0.26, r * 0.22); }
+        pop();
+    },
+    dried_berries(cx, cy, r, L){     // wrinkled dark berries
+        for(const [x, y] of [[-0.3, 0.1], [0.25, 0.15], [0, -0.2], [-0.05, 0.38], [0.4, -0.15]]){
+            stroke(shade(L.color, -0.5)); strokeWeight(1.2); fill(L.color); ellipse(cx + x * r, cy + y * r, r * 0.42, r * 0.36);
+            noFill(); stroke(L.accent ?? '#a84a5a'); strokeWeight(1); arc(cx + x * r, cy + y * r, r * 0.22, r * 0.14, 0.2, 2.6);
+        }
+    },
+    fermentation_barrel(cx, cy, r){  // an oak barrel with metal hoops
+        stroke('#4a2e18'); strokeWeight(1.5); fill('#8a5a32');
+        beginShape(); vertex(cx - r * 0.42, cy - r * 0.62); bezierVertex(cx - r * 0.66, cy - r * 0.2, cx - r * 0.66, cy + r * 0.3, cx - r * 0.42, cy + r * 0.66);
+        vertex(cx + r * 0.42, cy + r * 0.66); bezierVertex(cx + r * 0.66, cy + r * 0.3, cx + r * 0.66, cy - r * 0.2, cx + r * 0.42, cy - r * 0.62); endShape(CLOSE);
+        stroke('#6a4024'); strokeWeight(1); for(const x of [-0.22, 0, 0.22]) line(cx + x * r, cy - r * 0.6, cx + x * 1.15 * r, cy + r * 0.64);
+        stroke('#6a7078'); strokeWeight(r * 0.1); line(cx - r * 0.56, cy - r * 0.28, cx + r * 0.56, cy - r * 0.28); line(cx - r * 0.56, cy + r * 0.32, cx + r * 0.56, cy + r * 0.32);
+        stroke('#4a2e18'); strokeWeight(1.3); fill('#a8784a'); ellipse(cx, cy - r * 0.62, r * 0.84, r * 0.22);
+    },
+    /* shared looks: a bowl of soup / stew in the dish's colors */
+    soup(cx, cy, r, L){
+        iconBowl(cx, cy, r, L.color, '#f2f2ee', '#3f6a8a');
+        iconDots(cx, cy, r, L.accent ?? '#f3efe2', [[-0.35, -0.02], [0.05, 0.05], [0.35, -0.04]], 0.16);
+        iconDots(cx, cy, r, '#4f8a3a', [[-0.15, -0.08], [0.22, 0.04]], 0.08);
+        iconSteam(cx - r * 0.1, cy - r * 0.2, r);
+    },
+    stew(cx, cy, r, L){
+        iconBowl(cx, cy, r, L.color);
+        noStroke(); fill(L.accent ?? '#ee8a26'); rect(cx - r * 0.42, cy - r * 0.08, r * 0.22, r * 0.16, 3); rect(cx + r * 0.08, cy - r * 0.02, r * 0.2, r * 0.15, 3);
+        iconDots(cx, cy, r, '#e8d090', [[-0.1, -0.1], [0.38, -0.04]], 0.13);
+        iconDots(cx, cy, r, '#5fae3f', [[0.05, -0.14], [-0.55, 0.02]], 0.09);
+        iconSteam(cx - r * 0.2, cy - r * 0.22, r);
+    },
+    salad(cx, cy, r, L){
+        noStroke(); fill(shade(L.color, -0.2)); for(const [x, y, d] of [[-0.35, -0.1, 0.4], [0.3, -0.1, 0.4], [0, -0.22, 0.46]]) circle(cx + x * r, cy + y * r, d * r);
+        iconBowl(cx, cy, r, L.color, '#e8e2d0');
+        iconDots(cx, cy, r, L.accent ?? '#d84a3a', [[-0.3, -0.04], [0.28, 0.02], [0.02, -0.1]], 0.18);
+        iconDots(cx, cy, r, shade(L.color, 0.3), [[0.45, -0.04], [-0.48, 0.04]], 0.14);
+    },
+    platter(cx, cy, r, L){           // a board laid out with little heaps of food
+        stroke('#5a3a1e'); strokeWeight(1.5); fill(L.color); rect(cx - r * 0.8, cy - r * 0.3, r * 1.6, r * 0.8, 5);
+        for(const [x, y, c] of [[-0.45, 0.0, '#8fd05a'], [-0.05, 0.12, '#ee8a26'], [0.4, -0.02, '#e0402e'], [0.15, 0.3, '#e28ed1'], [-0.4, 0.3, L.accent ?? '#f0cf3a']]){
+            stroke(shade(c, -0.4)); strokeWeight(1); fill(c); ellipse(cx + x * r, cy + y * r, r * 0.36, r * 0.26);
+        }
+    },
+    noodle_plate(cx, cy, r, L){      // noodles twirled on a plate with sauce on top
+        iconPlate(cx, cy, r);
+        noFill(); stroke(L.color); strokeWeight(r * 0.08); for(const w of [1.0, 0.76, 0.52]) ellipse(cx, cy + r * 0.12, r * w, r * w * 0.55);
+        noStroke(); fill(L.accent ?? '#c0402a'); iconBlob(cx, cy + r * 0.05, r * 0.5, [[-0.6, 0.1], [-0.3, -0.4], [0.3, -0.36], [0.6, 0.1], [0.2, 0.4], [-0.3, 0.36]]);
+        iconDots(cx, cy, r, '#4f8a3a', [[-0.05, 0.0], [0.12, 0.08]], 0.08);
+    },
+    ravioli(cx, cy, r, L){           // pillows with crimped edges on a plate
+        iconPlate(cx, cy, r);
+        for(const [x, y] of [[-0.3, 0.05], [0.3, 0.05], [0, 0.35]]){
+            stroke(shade(L.color, -0.35)); strokeWeight(1.2); fill(L.color); rect(cx + (x - 0.2) * r, cy + (y - 0.17) * r, r * 0.4, r * 0.34, 3);
+            noStroke(); fill(shade(L.color, 0.2)); ellipse(cx + x * r, cy + y * r, r * 0.22, r * 0.16);
+        }
+        iconDots(cx, cy, r, L.accent ?? '#c0402a', [[-0.05, 0.12], [0.45, 0.32], [-0.45, 0.3]], 0.1);
+    },
+    ramen(cx, cy, r, L){             // a deep bowl: noodles, a half egg, nori and green onion
+        stroke('#5a6068'); strokeWeight(r * 0.14); line(cx + r * 0.2, cy - r * 0.05, cx + r * 0.75, cy - r * 0.7); line(cx + r * 0.32, cy - r * 0.02, cx + r * 0.85, cy - r * 0.6);
+        iconBowl(cx, cy, r, L.color, '#c0402a', '#f3efe2');
+        noFill(); stroke(L.accent ?? '#f0dca0'); strokeWeight(r * 0.06); for(const x of [-0.3, -0.1, 0.1]) arc(cx + x * r, cy, r * 0.3, r * 0.14, 0, Math.PI);
+        noStroke(); fill('#22302a'); rect(cx - r * 0.62, cy - r * 0.3, r * 0.2, r * 0.3, 1);
+        fill('#fbfaf5'); ellipse(cx + r * 0.32, cy - r * 0.02, r * 0.34, r * 0.18); fill('#f0b030'); circle(cx + r * 0.32, cy - r * 0.02, r * 0.14);
+        iconDots(cx, cy, r, '#5fae3f', [[-0.4, 0.0], [0.0, -0.06]], 0.08);
+        iconSteam(cx - r * 0.25, cy - r * 0.25, r);
+    },
+    pudding(cx, cy, r, L){           // a set pudding on a dish with caramel on top
+        stroke('#c8c8c8'); strokeWeight(1.3); fill('#fafafa'); ellipse(cx, cy + r * 0.48, r * 1.5, r * 0.36);
+        stroke(shade(L.color, -0.35)); fill(L.color); quad(cx - r * 0.4, cy - r * 0.3, cx + r * 0.4, cy - r * 0.3, cx + r * 0.55, cy + r * 0.46, cx - r * 0.55, cy + r * 0.46);
+        noStroke(); fill(L.accent ?? '#a8642a'); ellipse(cx, cy - r * 0.3, r * 0.8, r * 0.2); rect(cx - r * 0.3, cy - r * 0.3, r * 0.08, r * 0.22, 0, 0, 4, 4); rect(cx + r * 0.18, cy - r * 0.3, r * 0.08, r * 0.3, 0, 0, 4, 4);
+        iconSheen(cx - r * 0.2, cy + r * 0.05, r * 0.1, r * 0.3);
+    },
+    skewers(cx, cy, r, L){           // two sticks of grilled meat, pepper and onion
+        for(const d of [-0.18, 0.18]){
+            stroke('#a8743a'); strokeWeight(r * 0.07); line(cx - r * 0.75, cy + r * (0.45 + d), cx + r * 0.75, cy - r * (0.45 - d));
+            for(const [t, c] of [[-0.45, L.color], [-0.15, L.accent ?? '#d8302a'], [0.15, L.color], [0.45, '#e28ed1']]){
+                stroke(shade(c, -0.4)); strokeWeight(1); fill(c); rect(cx + t * r * 1.2 - r * 0.13, cy - t * r * 0.72 + d * r - r * 0.12, r * 0.26, r * 0.24, 3);
+            }
+        }
+    },
+    meatballs(cx, cy, r, L){
+        iconPlate(cx, cy, r);
+        for(const [x, y] of [[-0.28, 0.12], [0.28, 0.12], [0, -0.1]]){ stroke(shade(L.color, -0.45)); strokeWeight(1.3); fill(L.color); circle(cx + x * r, cy + y * r, r * 0.5); iconSheen(cx + (x - 0.08) * r, cy + (y - 0.08) * r, r * 0.12, r * 0.08); }
+    },
+    loco_moco(cx, cy, r, L){         // rice, a patty with gravy, a fried egg on top
+        iconPlate(cx, cy, r);
+        stroke('#d8d2c0'); strokeWeight(1.2); fill('#f8f5ec'); ellipse(cx, cy + r * 0.2, r * 1.1, r * 0.5);
+        stroke('#3a2012'); fill(L.color); ellipse(cx, cy + r * 0.08, r * 0.86, r * 0.36);
+        stroke('#d8d0c0'); fill('#fbfaf5'); iconBlob(cx, cy - r * 0.08, r * 0.62, [[-0.7, 0.1], [-0.4, -0.4], [0.3, -0.42], [0.72, 0.05], [0.3, 0.42], [-0.4, 0.36]]);
+        noStroke(); fill(L.accent ?? '#f0c040'); circle(cx + r * 0.04, cy - r * 0.1, r * 0.3);
+    },
+    mash(cx, cy, r, L){              // a mound of mash with butter melting on top
+        iconBowl(cx, cy, r, L.color, '#e8e2d0');
+        stroke(shade(L.color, -0.25)); strokeWeight(1.2); fill(L.color); arc(cx, cy + r * 0.02, r * 1.2, r * 0.9, Math.PI, 0, CHORD);
+        noStroke(); fill(L.accent ?? '#f6dc6a'); rect(cx - r * 0.12, cy - r * 0.36, r * 0.24, r * 0.16, 2);
+        iconDots(cx, cy, r, '#4f8a3a', [[-0.25, -0.15], [0.25, -0.12]], 0.07);
+    },
+    skillet(cx, cy, r, L){           // a pan of something fried
+        stroke('#3a3a40'); strokeWeight(r * 0.14); line(cx + r * 0.55, cy + r * 0.05, cx + r * 0.9, cy - r * 0.2);
+        stroke('#3a3a40'); strokeWeight(1.5); fill('#8a8f98'); ellipse(cx - r * 0.1, cy + r * 0.12, r * 1.4, r * 0.86);
+        noStroke(); fill(L.color); ellipse(cx - r * 0.1, cy + r * 0.1, r * 1.16, r * 0.66);
+        iconDots(cx - r * 0.1, cy, r, L.accent ?? '#f0cf3a', [[-0.35, 0.1], [0.0, 0.2], [0.3, 0.05], [-0.1, -0.05], [0.2, 0.3]], 0.14);
+        iconDots(cx - r * 0.1, cy, r, '#5fae3f', [[-0.2, 0.25], [0.12, -0.02]], 0.08);
+    },
+    ice_cream(cx, cy, r, L){         // a cone with two scoops
+        stroke('#a8742a'); strokeWeight(1.3); fill('#d8a860'); triangle(cx - r * 0.34, cy - r * 0.05, cx + r * 0.34, cy - r * 0.05, cx, cy + r * 0.76);
+        stroke('#b88a40'); strokeWeight(1); for(const t of [0.15, 0.4]){ line(cx - r * 0.3 + t * r * 0.5, cy - r * 0.05 + t * r * 0.9, cx + r * 0.3 - t * r * 0.1, cy - r * 0.05); }
+        stroke(shade(L.accent ?? '#c0405a', -0.3)); strokeWeight(1.2); fill(L.accent ?? '#c0405a'); circle(cx, cy - r * 0.18, r * 0.62);
+        stroke('#d8d0c0'); fill(L.color); circle(cx, cy - r * 0.5, r * 0.56);
+        iconSheen(cx - r * 0.1, cy - r * 0.58, r * 0.14, r * 0.1);
+    },
+});
+// the new dishes that share a look (ICON_ART[id] -> a shared drawing in the dish's own colors; see the specs' color / accent)
+for(const [art, ids] of Object.entries({
+    bread: ['sweet_berry_bread', 'cornbread', 'milk_bread', 'meatloaf'],
+    cake: ['sweet_corn_cake'], berry_pie: ['berry_cobbler'], pancakes: ['berry_pancakes'], cookie: ['flour_biscuits'],
+    pumpkin_pie: ['sweet_potato_pastries'], omelette: ['crepes'], pudding: ['custard'], meat_pie: ['potato_casserole'],
+    soup: ['carrot_soup', 'garlic_soup', 'fish_chowder', 'chicken_and_garlic_soup', 'miso_soup'],
+    stew: ['meat_and_potato_soup', 'rabbit_and_carrot_stew', 'pork_and_tomato_stew', 'baked_beans'],
+    salad: ['tomato_salad', 'lettuce_carrot_salad', 'tomato_onion_salad', 'carrot_corn_salad', 'caesar_salad', 'mixed_berries'],
+    platter: ['fishermans_platter', 'garden_platter'], nut_bar: ['travelers_ration'], meat_sandwich: ['blt'],
+    noodle_plate: ['pasta', 'spaghetti_and_meatballs'], ravioli: ['meat_ravioli'], skewers: ['meat_skewers'],
+    mash: ['garlic_mashed_potatoes'], skillet: ['corn_potato_hash', 'garlic_roasted_vegetables'],
+})) for(const id of ids) if(!ICON_ART[id]) ICON_ART[id] = ICON_ART[art];
+ICON_ART.fish_fillet = (cx, cy, r, L) => ICON_ART.fish_cod(cx, cy, r, Object.assign({}, L, { cooked: true }));
+
 /** Draws an item (instance or id) centered at (cx, cy) in a box of size s. */
 function drawItemIcon(item, cx, cy, s){
     const look = Items.look(item), col = look.color, dk = shade(col, -0.4), r = s / 2;
@@ -13881,10 +14983,15 @@ function drawItemIcon(item, cx, cy, s){
             rect(cx - r * 0.65, cy - r * 0.55, r * 1.3, r * 1.1, 2);
             stroke(shade(col, -0.35)); line(cx - r * 0.65, cy, cx + r * 0.65, cy); line(cx - r * 0.1, cy - r * 0.55, cx - r * 0.1, cy); line(cx + r * 0.25, cy, cx + r * 0.25, cy + r * 0.55);
             break;
-        case 'door':
-            rect(cx - r * 0.4, cy - r * 0.7, r * 0.8, r * 1.4, 3);
-            noStroke(); fill('#e0c060'); circle(cx + r * 0.22, cy, r * 0.16);
+        case 'door': {   // like the placed door: a hexagon with a knob (planks on a wooden one)
+            beginShape(); for(const p of hexPoints(cx, cy, r * 0.76)) vertex(p.x, p.y); endShape(CLOSE);
+            const id = typeof item === 'string' ? item : item && item.id;
+            stroke(shade(col, -0.3)); strokeWeight(1);
+            if(!String(id).startsWith('stone')) for(const k of [-0.25, 0.25]) line(cx + k * r, cy - r * 0.5, cx + k * r, cy + r * 0.5);
+            else { line(cx - r * 0.56, cy - r * 0.16, cx + r * 0.56, cy - r * 0.16); line(cx - r * 0.56, cy + r * 0.2, cx + r * 0.56, cy + r * 0.2); }
+            noStroke(); fill('#e0c060'); circle(cx + r * 0.36, cy + r * 0.03, r * 0.22);
             break;
+        }
         case 'heart_stone': {   // like the placed block: a stone plinth with a glowing heart crystal on top
             const ac = look.accent || '#e0506e';
             fill(shade(col, -0.15)); rect(cx - r * 0.62, cy + r * 0.14, r * 1.24, r * 0.5, 3);
@@ -14365,6 +15472,8 @@ function drawInventory(){
     panel(L.x, L.y, L.w, L.h, T('inv.backpack'));
     noStroke(); fill(170); textSize(11); textAlign(RIGHT, TOP);
     text(T('inv.tabClose', keyVars()), L.x + L.w - 42, L.y + 13);
+    textSize(15); textStyle(BOLD); const titleW = textWidth(T('inv.backpack')); textStyle(NORMAL);   // Auto stack, right of the title
+    button(L.x + 14 + titleW + 12, L.y + 8, 100, 20, T('inv.autoStack'), true, () => inv.stackAll(), true);
     const slots = inv.backpackSlots;
     for(let k = 0; k < slots.length; k++){
         const cx = k % L.cols, cy = Math.floor(k / L.cols);
@@ -14402,6 +15511,10 @@ function stationLayout(){
         const w = own.w ?? 460, h = Math.min(height - 170, own.h ?? 300);
         return { x: GameUI.inventoryOpen ? width / 2 + 8 : width / 2 - w / 2, y: Math.max(12, hotbarLayout().y - 44 - h), w, h };
     }
+    if(cb && cb.cask){   // fermentation barrel: 2 rows of aging slots, the water slot and gauge, the bottles, and what ages into what
+        const w = 470, h = Math.min(height - 170, 400);
+        return { x: GameUI.inventoryOpen ? width / 2 + 8 : width / 2 - w / 2, y: Math.max(12, hotbarLayout().y - 44 - h), w, h };
+    }
     const farm = !!(cb && cb.seeds);  // farmland: seedling slots + water slot + water gauge
     const w = farm ? (FARM.slots + 1) * (SLOT + SLOT_GAP) + 70 : slots ? 8 * (SLOT + SLOT_GAP) - SLOT_GAP + 28 : 460;
     const h = farm ? 236 : slots ? Math.ceil(slots / 8) * (SLOT + SLOT_GAP) - SLOT_GAP + 62 : Math.min(height - 170, 560);
@@ -14422,16 +15535,35 @@ function drawStation(){
         return;
     }
     if(b.box){
-        panel(L.x, L.y, L.w, L.h, T('station.chestTitle', { name: STATION_TITLES[s.kind], n: b.box.size }));
-        noStroke(); fill(170); textSize(11); textAlign(RIGHT, TOP); text(stationCloseText(), L.x + L.w - 42, L.y + 13);
+        if(s.upgrade && BoxUpgrade.of(b)){ drawBoxUpgradePanel(s, b, L); return; }
+        const title = T('station.chestTitle', { name: STATION_TITLES[s.kind], n: b.box.size });
+        panel(L.x, L.y, L.w, L.h, title);
+        textSize(15); textStyle(BOLD); let free = L.x + 14 + textWidth(title) + 12; textStyle(NORMAL);   // where the title row is free
+        // Upgrade (containers with `upgrades`), right of the title: opens the upgrade menu in this panel (drawBoxUpgradePanel)
+        if(BoxUpgrade.of(b)){ button(free, L.y + 8, 80, 20, T('chest.upgrade'), true, () => { s.upgrade = true; }, true); free += 90; }
+        // the "... to close" line in what's left of the row: smaller when it doesn't fit, left out when it still doesn't (long in Japanese)
+        const closeT = stationCloseText(), room = L.x + L.w - 42 - free;
+        let ts = 11; textSize(ts);
+        while(ts > 8.5 && textWidth(closeT) > room) textSize(ts -= 0.5);
+        if(textWidth(closeT) <= room){ noStroke(); fill(170); textAlign(RIGHT, TOP); text(closeT, L.x + L.w - 42, L.y + 13 + (11 - ts) / 2); }
         for(let k = 0; k < b.box.size; k++){
             const cx = k % 8, cy = Math.floor(k / 8);
             drawSlot(L.x + 14 + cx * (SLOT + SLOT_GAP), L.y + 36 + cy * (SLOT + SLOT_GAP), slotRef(b.box, k));
         }
-        button(L.x + L.w - 120, L.y + L.h - 26, 106, 20, T('station.takeAll'), !b.box.isEmpty, () => { b.box.emptyInto(player.inventory); }, true);
+        // Auto stack | Put all (the backpack, not the hotbar) | Take all
+        const inv = player.inventory, bw = 100, by = L.y + L.h - 26, bx = L.x + L.w - 14 - bw;
+        const canPut = inv.backpackSlots.some(i => inv[i] && b.box.accepts(inv[i]));
+        button(bx - 2 * (bw + 8), by, bw, 20, T('inv.autoStack'), !b.box.isEmpty, () => { b.box.stackAll(); }, true);
+        button(bx - (bw + 8), by, bw, 20, T('station.putAll'), canPut, () => {
+            if(b.box.putAllFrom(inv) > 0) notify(T('station.putAllFull', { station: STATION_TITLES[s.kind].toLowerCase() }), '#ffb070');
+        }, true);
+        button(bx, by, bw, 20, T('station.takeAll'), !b.box.isEmpty, () => {
+            if(!b.box.emptyInto(inv)) notify(T('inv.notEnoughRoom'), '#ffb070');
+        }, true);
         return;
     }
     if(b.seeds){ drawFarmlandPanel(s, b, L); return; }
+    if(b.cask){ drawBarrelPanel(s, b, L); return; }
     // machines (forge, cooking pot, drying rack...): input -> fuel -> output (see defineStation)
     const M = MACHINES[s.kind], rack = M.noFuel;
     panel(L.x, L.y, L.w, L.h, STATION_TITLES[s.kind]);
@@ -14462,6 +15594,48 @@ function drawStation(){
     // picking a recipe makes it the machine's recipe and pulls its ingredients from the backpack into the input slots (shift: as many batches as fit)
     drawRecipeList(L.x + 10, by + 84, L.w - 20, L.y + L.h - by - 94, Recipe.for(s.kind), 'station', T('machine.select'),
         (r, shift) => selectMachineRecipe(b, s.kind, r, shift), have, true, b.selected);   // machines get the search bar too
+}
+
+/**
+ * A container's upgrade menu (its panel's Upgrade button; GameUI.station.upgrade while it's open): its level,
+ * how many slots it has now -> after the upgrade, what the upgrade costs (green = you have it, red = short),
+ * Back (to its slots) and Upgrade (BoxUpgrade.upgrade, then back to its slots).
+ */
+function drawBoxUpgradePanel(s, b, L){
+    const lvl = BoxUpgrade.level(b), max = BoxUpgrade.maxLevel(b), nx = BoxUpgrade.next(b), inv = player.inventory;
+    panel(L.x, L.y, L.w, L.h, T('chest.upgradeTitle', { name: STATION_TITLES[s.kind] }));
+    noStroke(); fill(170); textSize(11); textAlign(RIGHT, TOP); text(stationCloseText(), L.x + L.w - 42, L.y + 13);
+    const x = L.x + 16;
+    let y = L.y + 40;
+    fill(150); textSize(10.5); textAlign(LEFT, TOP); text(T('chest.upgradeBlurb'), x, y, L.w - 32); y += 34;
+    // level + pips
+    fill(240); textSize(13); text(T('chest.level', { lvl, max }), x, y);
+    for(let k = 0; k < max; k++){ fill(k < lvl ? '#e0a050' : 'rgba(255,255,255,0.15)'); rect(x + k * 16, y + 20, 12, 5, 2); }
+    y += 36;
+    // slots: now -> after the upgrade
+    fill(200); textSize(11.5); text(T('chest.slots'), x, y); y += 16;
+    textSize(22); let tx = x;
+    const part = (t, c, dy = 0) => { fill(c); text(t, tx, y + dy); tx += textWidth(t); };   // (dy: small text sits level with the big numbers' middle)
+    part(String(b.box.size), 235);
+    if(nx){ part('  →  ', 150); part(String(nx.slots), '#8fe39a'); textSize(12); part('   ' + T('chest.moreSlots', { n: nx.slots - b.box.size }), '#8fe39a', 7); }
+    else { textSize(12); part('   ' + T('chest.maxed'), '#8fe39a', 7); }
+    y += 34;
+    // what it costs
+    if(nx){
+        fill(200); textSize(11.5); textAlign(LEFT, TOP); text(T('chest.cost'), x, y); y += 17;
+        textSize(12);
+        for(const [id, need] of Object.entries(nx.cost)){
+            const have = inv.countOf(id);
+            fill(have >= need ? '#8fe39a' : '#ff8a7a');
+            text(T('chest.costRow', { item: T('item.count', { n: need, name: Recipe.label(id) }), have }), x + 8, y);
+            y += 17;
+        }
+    }
+    const by = L.y + L.h - 30;
+    button(L.x + 14, by, 90, 22, T('chest.back'), true, () => { s.upgrade = false; }, true);
+    button(L.x + L.w - 14 - 130, by, 130, 22, nx ? T('chest.upgrade') : T('chest.maxed'), !!nx && canAfford(nx.cost), () => {
+        if(BoxUpgrade.upgrade(s.x, s.y)) s.upgrade = false;   // back to its slots, which now has the new ones
+    }, true);
 }
 
 /** The farmland panel: FARM.slots seedling slots (state + growth under each), the water slot, the water gauge and Harvest. */
@@ -14500,6 +15674,54 @@ function drawFarmlandPanel(s, b, L){
     text(T('farmPanel.waterSlotHelp', { unit: FARM.bucketUnit, max: FARM.waterMax }), L.x + 16, gy + 38);
     const hl = farmHarvestLabel(b);
     button(L.x + 16, L.y + L.h - 32, Math.min(bw, 280), 22, hl ?? T('farmPanel.nothingReady'), !!hl, () => harvestFarmland(s.x, s.y), true);
+}
+
+/** m:ss from seconds. */
+const mmss = secs => { const s = Math.max(0, Math.ceil(secs)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+/**
+ * The fermentation barrel panel: FERMENT.slots aging slots in two rows (each with its clock and what it turns into),
+ * the water slot with the barrel's water gauge, the empty bottles, and a list of what ages into what.
+ */
+function drawBarrelPanel(s, b, L){
+    panel(L.x, L.y, L.w, L.h, STATION_TITLES[s.kind]);
+    noStroke(); fill(170); textSize(11); textAlign(RIGHT, TOP); text(stationCloseText(), L.x + L.w - 42, L.y + 13);
+    const top = L.y + 40, col = SLOT + 14, rowH = SLOT + 34, per = Math.ceil(b.cask.size / 2);
+    fill(200); textSize(11); textAlign(LEFT, TOP);
+    text(T('barrel.slots', { n: FERMENT.slotMax }), L.x + 16, top);
+    for(let k = 0; k < b.cask.size; k++){
+        const sx = L.x + 16 + (k % per) * col, sy = top + 16 + Math.floor(k / per) * rowH, info = agingInfo(b, k);
+        const tint = info && info.wait ? 'rgba(255,170,70,0.25)' : info && info.stage && info.stage.rot ? 'rgba(140,100,40,0.3)' : null;
+        drawSlot(sx, sy, slotRef(b.cask, k), { hint: T('barrel.slotHint'), tint });
+        if(!info || !info.stage) continue;
+        noStroke(); fill(255, 255, 255, 25); rect(sx, sy + SLOT + 4, SLOT, 4, 2);
+        fill(info.stage.rot ? '#a08050' : '#c8a0e8'); rect(sx, sy + SLOT + 4, SLOT * info.frac, 4, 2);
+        fill(info.wait ? '#ffb070' : info.stage.rot ? '#d8b070' : 200); textSize(10); textAlign(CENTER, TOP);
+        text(info.wait ? T('barrel.wait.' + info.wait) : mmss(info.left), sx + SLOT / 2, sy + SLOT + 11);
+    }
+    // the water slot and the gauge, then the bottles
+    const rx = L.x + 16 + per * col + 14, gw = L.x + L.w - 16 - rx;
+    fill(200); textSize(11); textAlign(LEFT, TOP); text(T('barrel.waterIn'), rx, top);
+    drawSlot(rx, top + 16, slotRef(b.tap, 0), { hint: T('farmPanel.waterHint') });
+    noStroke(); fill(255, 255, 255, 25); rect(rx + SLOT + 8, top + 16, gw - SLOT - 8, 10, 5);
+    fill('#4aa3ff'); rect(rx + SLOT + 8, top + 16, (gw - SLOT - 8) * Math.min(1, b.water / FERMENT.water.max), 10, 5);
+    fill('#bfe3ff'); textSize(10.5); textAlign(LEFT, TOP);
+    text(T('barrel.water', { w: Math.round(b.water), max: FERMENT.water.max }), rx + SLOT + 8, top + 30, gw - SLOT - 8);
+    fill(200); textSize(11); text(T('barrel.bottles'), rx, top + 16 + rowH);
+    for(let k = 0; k < b.bottles.size; k++) drawSlot(rx + k * (SLOT + SLOT_GAP), top + 32 + rowH, slotRef(b.bottles, k));
+    // how it works, and what ages into what
+    let y = top + 16 + 2 * rowH + 6;
+    fill(150); textSize(10.5); textAlign(LEFT, TOP);
+    text(T('barrel.blurb', { unit: FERMENT.water.unit, max: FERMENT.water.max, mult: FERMENT.rotMult }), L.x + 16, y, L.w - 32); y += 44;
+    fill(210); textSize(12); text(T('barrel.guide'), L.x + 16, y); y += 20;
+    const lines = Object.entries(FERMENT.stages).filter(([, st]) => !st.rot);
+    const half = Math.ceil(lines.length / 2), cw = (L.w - 32) / 2;
+    lines.forEach(([from, st], n) => {
+        const gx = L.x + 16 + (n >= half ? cw : 0), gy = y + (n % half) * 20;
+        if(gy + 18 > L.y + L.h - 6) return;
+        drawItemIcon(from, gx + 8, gy + 7, 16); drawItemIcon(st.into, gx + 30, gy + 7, 16);
+        noStroke(); fill(230); textSize(11); textAlign(LEFT, CENTER);
+        fitLine(T('barrel.line', { from: nameOf(from), into: nameOf(st.into), time: mmss(st.minutes * 60) }) + (st.water ? T('barrel.lineWater', { n: st.water }) : ''), gx + 42, gy + 7, cw - 48);
+    });
 }
 
 /** The heart stone panel: spawn point, what it's repairing, and the radius / speed upgrades with their costs. */
@@ -15140,7 +16362,7 @@ function drawSettingsMenu(){
     region(0, 0, width, height, { kind:'pauseScreen' });   // nothing under the menu reacts to the mouse
     if(GameUI.settingsView === 'controls'){ drawControlsPanel(); return; }
     if(GameUI.settingsView === 'audio'){ drawAudioPanel(); return; }
-    const w = 440, rowH = 40, uiH = 84, devH = 126, diffH = 104, h = 240 + rowH + uiH + devH + diffH;   // (the show-controls button: 34 px, where a slider took 78)
+    const w = 440, rowH = 40, uiH = 84, devH = 126, diffH = 104, pathH = 100, h = 240 + rowH + uiH + devH + diffH + pathH;   // (the show-controls button: 34 px, where a slider took 78)
     MenuView.draw('settings', w, h, (x, y) => drawSettingsPanel(x, y, w, h, rowH, devH, diffH, uiH));   // (scrolls when it doesn't fit the window)
 }
 /**
@@ -15213,7 +16435,14 @@ function drawSettingsPanel(x, y, w, h, rowH, devH, diffH, uiH){
     // the controls list on the HUD's right side (drawHelp): green while it's shown, red while it's hidden
     const dy = fy + diffH;
     colorButton(bx, dy, bw, 34, T('settings.showControls'), true, () => { GameUI.showHelp = !GameUI.showHelp; }, GameUI.showHelp ? '#3d7347' : '#8a3434');
-    const half = (bw - 10) / 2;   // the Audio and Controls panels, side by side
+    const half = (bw - 10) / 2;   // (two buttons side by side)
+    // walking and combat: auto-pathing (a creature you click out of reach: walk over to it) and the path preview; green = on
+    const py = dy + 48, onOff = on => T(on ? 'settings.on' : 'settings.off');
+    fill(220); noStroke(); textSize(13); textAlign(LEFT, TOP); text(T('settings.pathing'), bx, py);
+    fill(140); textSize(10.5); text(T('settings.pathingHelp'), bx, py + 18, bw);
+    colorButton(bx, py + 50, half, 30, T('settings.autoPath', { state: onOff(Settings.autoPath()) }), true, () => Settings.toggle('autoPath'), Settings.autoPath() ? '#3d7347' : '#8a3434');
+    colorButton(bx + half + 10, py + 50, half, 30, T('settings.pathPreview', { state: onOff(Settings.pathPreview()) }), true, () => Settings.toggle('pathPreview'), Settings.pathPreview() ? '#3d7347' : '#8a3434');
+    // the Audio and Controls panels, side by side
     button(bx, y + h - 92, half, 34, T('settings.audio'), true, () => openAudio(), true);
     button(bx + half + 10, y + h - 92, half, 34, T('pause.controls'), true, () => openControls(), true);
     button(bx, y + h - 48, bw, 34, T('ui.back'), true, () => closeSettings(), true);
@@ -15393,6 +16622,8 @@ function itemInfoLines(item){
     if(bd) lines.push(T('tip.bandage', { hp: bd.heal, secs: bd.cooldown }));
     if(item.id === 'biotics') lines.push(T('tip.biotics'));
     if(isCookable(item) && !waterOf(item)) lines.push(T('tip.cookable'));
+    if(isFermentable(item)){ const st = FERMENT.stages[item.id]; lines.push(T('tip.ferments', { into: nameOf(st.into), time: mmss(st.minutes * 60) })); }   // (the fermentation barrel)
+    if(item.id === 'bottle') lines.push(T('tip.bottle'));
     if(L) lines.push(T('tip.ranged', { range: L.range, power: L.power, cd: L.cooldown }));
     else if(atk && item.hasTag('weapon')) lines.push(T('tip.melee', { dmg: atk.damage }));
     if(ammo) lines.push(T('tip.arrow', { dmg: ammo.damage }));
@@ -15418,6 +16649,8 @@ function drawQuickHint(){
     if(GameUI.wheel || (GameUI.press && GameUI.press.dragging) || (!PadSnap.onCell() && uiHit(mouse.rawX, mouse.rawY))) return;
     const c = areaZones.home.toCell(mouse.x, mouse.y), q = c ? quickActionFor(c.x, c.y, mouse.x, mouse.y) : null;
     if(!q) return;
+    const wc = areaZones.home.toWorld(c.x, c.y);
+    if(CaveCover.hidden(wc.x, wc.y)) return;   // under the cave cover: no label (or tool cursor) gives away what's there
     GameUI.quick = { q, x: c.x, y: c.y };   // the mouse cursor shows the tool for it (Cursor.forAction)
     const t = q.reason ? T('quick.labelReason', { label: q.label, reason: q.reason }) : q.label;
     textSize(11.5); const w = textWidth(t) + 14;
