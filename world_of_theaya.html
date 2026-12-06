@@ -4,6 +4,56 @@
     <meta charset="utf-8" />
     <!-- Phones: the page is the screen's width, not zoomed, and taps aren't held back for a double-tap zoom -->
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <script>
+      // Phones and tablets: the game runs in a frame of this page, so fullscreen stays on through its reloads. A browser
+      // leaves fullscreen whenever its page reloads, and the game reloads for a new game, the tutorial, loading a save and
+      // the main menu. So on a phone or tablet this page (on the website) stops loading the game itself and holds it in a
+      // frame instead (this same page with ?frame): only the frame reloads, and fullscreen, asked for on this page
+      // (TheayaShell.fullscreen, from the game's MobileFullscreen on a tap), stays. Computers, an iPhone (no fullscreen
+      // for pages) and the page opened from disk (file://) run the game right here, as before. ?noframe turns it off.
+      (function(){
+        var d = document, nav = navigator, ua = nav.userAgent || '', q = location.search || '';
+        if(window.top !== window || /[?&](frame|noframe)\b/.test(q) || !/^https?:$/.test(location.protocol)) return;
+        if(!(d.fullscreenEnabled || d.webkitFullscreenEnabled) || /[?&]device=computer\b/.test(q)) return;
+        var mobile = /[?&]device=mobile\b/.test(q) || (nav.userAgentData && nav.userAgentData.mobile === true)   // (as World.detectDevice)
+          || /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobi|Silk|Kindle/i.test(ua)
+          || (/Macintosh/.test(ua) && nav.maxTouchPoints > 1)
+          || (nav.maxTouchPoints > 0 && !!window.matchMedia && !window.matchMedia('(any-pointer: fine)').matches);
+        if(!mobile) return;
+        // the rest of this page (the engine, the game) isn't run here, the frame runs it: from here on it's only text, in a
+        // hidden <plaintext>, so the page still finishes loading and draws (window.stop() left it never drawing at all)
+        d.write('<plaintext style="display:none">');
+        var html = d.documentElement;
+        d.title = 'World Of Theaya';
+        var style = d.createElement('style');
+        style.textContent = 'html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#0b0e15;touch-action:none;overscroll-behavior:none}' +
+          '#theaya{position:fixed;left:0;top:0;width:100%;height:100%;border:0;display:block}';
+        (d.head || html).appendChild(style);
+        var f = d.createElement('iframe');
+        f.id = 'theaya'; f.title = 'World Of Theaya';
+        f.setAttribute('allow', 'fullscreen; autoplay; gamepad'); f.setAttribute('allowfullscreen', '');
+        f.src = location.pathname + (q ? q + '&' : '?') + 'frame' + location.hash;
+        window.TheayaShell = {
+          frame: f,
+          want: true,   // the game's MobileFullscreen.want, kept here through its reloads
+          available: function(){ return !!(d.fullscreenEnabled || d.webkitFullscreenEnabled); },
+          on: function(){ return !!(d.fullscreenElement || d.webkitFullscreenElement); },
+          /** Called by the game in a tap's pointerup: the tap counts for this page too, so it may go fullscreen. */
+          fullscreen: function(){
+            var ask = html.requestFullscreen || html.webkitRequestFullscreen;
+            try { var p = ask.call(html, { navigationUI: 'hide' }); if(p && p.catch) p.catch(function(){}); } catch(e){}
+          },
+          /** Leaving the game (Return to Home Page): this page goes, not just the frame. */
+          go: function(url){ location.href = url; },
+        };
+        f.addEventListener('load', function(){
+          // the address bar follows the game's (#seed=..., #tutorial), so reloading the page opens the same thing again
+          try { history.replaceState(null, '', location.pathname + q + f.contentWindow.location.hash); } catch(e){}
+          try { f.contentWindow.focus(); } catch(e){}
+        });
+        d.addEventListener('DOMContentLoaded', function(){ d.body.appendChild(f); });
+      })();
+    </script>
     <!--
       A local p5.js copy so this page runs directly from disk
       (file://) without needing an internet connection:

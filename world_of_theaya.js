@@ -39,6 +39,12 @@
 
 
 /* ----- The page ----- */
+// p5's friendly errors check the arguments of every p5 call (fill, rect, text...) while the game draws, and the page loads
+// the unminified p5.js, where they're on: that took a good share of every frame (a phone fell behind). Off for the game.
+if(typeof p5 !== 'undefined') p5.disableFriendlyErrors = true;
+/** The page holding the game in a frame on a phone or tablet (the script at the top of world_of_theaya.html: there fullscreen
+ *  stays on through the game's reloads, see MobileFullscreen and goHome), or null when the game is the page itself. */
+const PageShell = (() => { try { return (window.parent !== window && window.parent.TheayaShell) || null; } catch(e){ return null; } })();
 var world;
 function setup(){
     world = new World(20);
@@ -10629,6 +10635,7 @@ const GameUI = {
     picked: null,         // click-to-swap: first slot clicked ({ box, i })
     lastSlotClick: null,  // { ref, t }: the last slot click, for double-clicks (slotClick)
     press: null,          // { ref, x, y, dragging, shift }
+    touchTip: null,       // played by touch: the slot ({ ref }) or recipe ({ itemId }) the last finger press landed on, the only one with a tooltip (drawTooltip)
     itemMenu: null,       // right-click menu on an inventory stack: { ref, x, y, amount, dragging }
     confirmDelete: null,  // { ref } while the delete pop-up is open
     regions: [],          // clickable screen areas, rebuilt every frame by the HUD
@@ -10861,7 +10868,7 @@ const Binds = {
     /** The bind the player sees for an action: the controller's while it's in use (when it has one), on a mobile device its
      *  gesture or on-screen button (MobileUI.shownBind), else the keyboard's. */
     shown(action){
-        if(MobileUI.active && !Pad.active){ const m = MobileUI.shownBind(action); if(m) return m; }
+        if(MobileUI.touch()){ const m = MobileUI.shownBind(action); if(m) return m; }
         return (Pad.active && this.padActions.includes(action) && this.get(action, 'controller')) || this.get(action);
     },
     valid(input, device = 'keyboard'){
@@ -10979,11 +10986,15 @@ const keyVars = () => Object.fromEntries(Binds.buttonActions.map(a => [a, bindTe
 const bindName = action => /^hotbar\d$/.test(action) ? T('bind.hotbar', { n: action.slice(6) }) : T('bind.' + action);
 /** The hotbar keys, short: '1-7' for the defaults, else every key in order ('LB / RB' with a controller). */
 function hotbarKeysLabel(){
-    if(MobileUI.active && !Pad.active) return T('key.mobile.hotbar');
+    if(MobileUI.touch()) return T('key.mobile.hotbar');
     if(Pad.active) return onDevice('controller', `${bindLabel(Binds.get('hotbarprev', 'controller'))} / ${bindLabel(Binds.get('hotbarnext', 'controller'))}`);
     const keys = HOTBAR_ACTIONS.map(a => bindLabel(Binds.get(a)));
     return onDevice('keyboard', keys.join('') === '1234567' ? '1-7' : keys.join(' '));
 }
+/** The text key to show for `key`: played by touch (MobileUI.touch), its '<key>Mobile' version when it has one. That's
+ *  how a text that names the mouse, hovering, Shift or a key says what to tap, hold or drag instead ('inv.helpMobile',
+ *  'station.closeMobile', 'tip.armorMobile', and every 'tut.*Mobile', which TK picks). */
+const touchKey = key => MobileUI.touch() && THEAYA_TEXT[key + 'Mobile'] ? key + 'Mobile' : key;
 
 /**
  * Which input device the game listens to (pause menu > Settings > Input device, saved as Settings.data.inputDevice):
@@ -11753,6 +11764,7 @@ const Keys = {
             if(this.quickTarget()) this.now['mouse@left'] = true;   // (a one-tick click: a slot acts when it's let go, next tick)
             else if(skillLevel('hunter') > 0) Pad.sneak = !Pad.sneak;
         }
+        Swipe.filter(this);   // a finger on a menu / list that scrolls: a swipe scrolls it, a tap is a click on the lift
     },
     /** What the controller's sneak bind Shift+clicks when it's pressed: a slot or a Craft button under the cursor / selection (null: it sneaks). */
     quickTarget(){
@@ -11836,7 +11848,10 @@ window.addEventListener('mousemove', e => { if(!(e.buttons & 1) && MobileUI.emul
  * hotbar, buttons and menus are sized to the screen (fit(), applied by UiScale) and the stats panel, clock and controls list
  * smaller than them (side(), drawSmaller), hidden behind open menus. A phone held upright is asked to turn sideways
  * (drawRotate; the game pauses meanwhile). Held sideways, the first
- * finger tap makes the page fullscreen where the browser allows it (MobileFullscreen).
+ * finger tap makes the page fullscreen where the browser allows it (MobileFullscreen); on the website the game runs in a
+ * frame of world_of_theaya.html (PageShell), so fullscreen stays through the game's reloads.
+ * Menus too big for the screen are drawn smaller and scroll with a swipe (MenuView.fitScale, Swipe), and so do the recipe
+ * lists; the tutorial panel is drawn smaller and keeps off what its step points at (drawTutorial, tutPanelSpot).
  * Gestures only start on the world: a touch on the HUD or under a menu is the menu's (worldTouch, the gestures' filter).
  */
 const MobileUI = {
@@ -11913,10 +11928,14 @@ const MobileUI = {
     },
     /** The mouse's buttons are a finger (or a pen) right now; with _devSecrets.mobile the real mouse's are too. */
     touchMouse(){ return this.active && typeof mouse !== 'undefined' && !!mouse && (this.emulated || (!!mouse.pointerType && mouse.pointerType !== 'mouse')); },
+    /** Played by touch: a mobile device with no controller in use (Pad.active). Texts then name taps and the on-screen
+     *  buttons (Binds.shown, touchKey) instead of the mouse and keys, and nothing is hovered (hoverless). */
+    touch(){ return this.active && !Pad.active; },
     /** Played by touch, so nothing is hovered: the world shows no previews of what a click on the cell under the mouse would
-     *  do (worldOverlay's cell outline and hover path, drawQuickHint's label), which would only stay on the last touched cell.
-     *  With a controller's cursor or snap selection in use (Pad.active) they're back. */
-    hoverless(){ return this.active && !Pad.active; },
+     *  do (worldOverlay's cell outline and hover path, drawQuickHint's label), which would only stay on the last touched cell;
+     *  the walk you're on is drawn like the hover path instead. With a controller's cursor or snap selection in use
+     *  (Pad.active) they're back. */
+    hoverless(){ return this.touch(); },
     /** An action's mobile binds (a list of 'mobile@...' inputs). */
     binds(action){
         const b = World.active && World.active.defaults.binds[action], m = b && typeof b === 'object' && !Array.isArray(b) ? b.mobile : null;
@@ -11938,6 +11957,7 @@ const MobileUI = {
         const upright = this.portrait();
         if(this._upright && !upright) MobileFullscreen.want = true;   // turned sideways: the next tap goes fullscreen
         this._upright = upright;
+        MobileFullscreen.watch();   // (in a frame: fullscreen left on the page around it)
         const g = World.active && World.active.gestures;
         const ev = g && (g.event('doubletap') || g.event('hold') || g.event('singletap'));
         if(ev) this.at = { x: ev.wx, y: ev.wy };   // (the world point under the finger when it touched, not where the camera is now)
@@ -11971,8 +11991,21 @@ const MobileUI = {
     side(){
         if(!this.active) return 1;
         if(GameUI.inventoryOpen || GameUI.station || GameUI.skillsOpen || GameUI.choice) return 0;
+        return this.sideScale();
+    },
+    /** side() whatever is open: the size the whole HUD has at SIDE's fit, next to the UI's size now (1 on a computer). The
+     *  tutorial panel is drawn this size too, so it stays the same size when a menu opens (and shrinks the UI). */
+    sideScale(){
+        if(!this.active) return 1;
         const p = World.pageSize(), f = Math.max(0.5, Math.min(1, p.width / this.SIDE.w, p.height / this.SIDE.h));
         return Math.min(1, f * UiScale.get() / (World.active ? World.active.uiScale : 1));
+    },
+    /** The round buttons' column at the bottom right (draw), as a box, or null when they aren't shown. */
+    buttonsRect(){
+        if(!this.active || GameUI.paused || GameUI.choice) return null;
+        const r = this.BTN, n = 2 + (skillLevel('hunter') > 0 ? 1 : 0), bottom = height - 18;
+        const top = bottom - n * 2 * r - (n - 1) * 12;
+        return { x: width - 2 * r - 16, y: top - 2, w: 2 * r + 4, h: bottom - top + 4 };
     },
     /**
      * The canvas size (px at UI scale 1) the open menus need, or null when none is open. The backpack (8 columns on a mobile
@@ -12095,24 +12128,43 @@ const MobileUI = {
  * sideways (MobileUI.tick) or the page shown again; that tap still does what it does in the game. Leaving fullscreen
  * yourself (the back gesture) keeps it off until one of those happens again. A browser without fullscreen for pages
  * (Safari on an iPhone) is left as it is.
+ * A reload leaves fullscreen, and the game reloads for a new game, the tutorial, a save and the main menu. So on the
+ * website a phone or tablet runs the game in a frame of world_of_theaya.html (PageShell: see the script at the top of the
+ * page), and it's that page that goes fullscreen: it stays, while only the frame reloads. Then `want` is kept there too.
  */
 const MobileFullscreen = {
-    want: true,   // the next finger tap in landscape asks for fullscreen
-    available(){ const d = document; return !!(d.fullscreenEnabled || d.webkitFullscreenEnabled); },
-    on(){ const d = document; return !!(d.fullscreenElement || d.webkitFullscreenElement); },
+    _want: true,
+    /** The next finger tap in landscape asks for fullscreen. */
+    get want(){ return PageShell ? !!PageShell.want : this._want; },
+    set want(v){ if(PageShell) PageShell.want = !!v; else this._want = !!v; },
+    available(){ if(PageShell) return PageShell.available(); const d = document; return !!(d.fullscreenEnabled || d.webkitFullscreenEnabled); },
+    on(){ if(PageShell) return PageShell.on(); const d = document; return !!(d.fullscreenElement || d.webkitFullscreenElement); },
     tap(e){
         if(!this.want || e.pointerType === 'mouse' || !MobileUI.active || MobileUI.portrait() || this.on() || !this.available()) return;
         this.want = false;
+        if(PageShell){ PageShell.fullscreen(); return; }   // (the page holding the frame: the tap counts there too)
         const el = document.documentElement, ask = el.requestFullscreen || el.webkitRequestFullscreen;
         try { const p = ask.call(el, { navigationUI: 'hide' }); if(p && p.catch) p.catch(() => {}); }   // (refused: the game goes on as it is)
         catch(err){ /* old browser */ }
     },
     /** Fullscreen ended: when the page is still showing, the player left it (not an app switch), so it's not asked for again yet. */
     changed(){ if(!this.on() && !document.hidden) this.want = false; },
+    /** MobileUI.tick, in a frame (PageShell): fullscreen changes on the page around it, so they're noticed by looking. */
+    watch(){
+        if(!PageShell) return;
+        const on = this.on();
+        if(this._was && !on) this.changed();
+        this._was = on;
+    },
 };
 window.addEventListener('pointerup', e => MobileFullscreen.tap(e), true);   // (capture: before anything can stop it)
 for(const type of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(type, () => MobileFullscreen.changed());
 document.addEventListener('visibilitychange', () => { if(!document.hidden) MobileFullscreen.want = true; });   // back on the page
+/** Leaves the game for the home page (start menu / pause menu > Home Page): the whole page, the frame's holder too. */
+function goHome(){
+    if(PageShell){ PageShell.go('index.html'); return; }
+    window.location.href = 'index.html';
+}
 
 /** The backpack on the hotbar's backpack button (MobileUI): centered on (cx, cy), about s across from the middle. */
 function drawBackpackIcon(cx, cy, s){
@@ -12606,6 +12658,9 @@ function handleInput(){
         MobileUI.uprightPause = false;
         if(GameUI.paused && GameUI.pauseView === 'main' && !GameUI.settingsOpen) setPaused(false);
     }
+    // played by touch nothing is hovered: a tooltip is only for the slot / recipe a finger last pressed (drawTooltip), not for
+    // whatever a panel that opens afterwards puts under that spot (tapping a station opens its recipe list there)
+    if(MobileUI.hoverless() && Keys.pressed('mouse@left')) GameUI.touchTip = hit && (hit.kind === 'slot' || hit.kind === 'recipe') ? { ref: hit.ref, itemId: hit.itemId } : null;
     if(AdminConsole.input(hit)) return;   // Enter: the admin console, for admin accounts (world_of_theaya_console.js)
     if(ZeawendTester.input(hit)) return;  // the Zeawend tester's panel (_devSecrets.zeawend)
 
@@ -13419,7 +13474,8 @@ function clickWalkPath(x, y, q, reach = null){
  * The path is worked out again when the hovered cell, your cell, what you hold or the target creature's cell changes,
  * and twice a second (what's in the way can move). Played by touch there's no hover, so no preview (MobileUI.hoverless).
  */
-/** The path dots' colors [r, g, b]: the walk you're on (white), and the hover preview of where a click would walk (light blue). */
+/** The path dots' colors [r, g, b]: the walk you're on (white), and the hover preview of where a click would walk (light blue).
+ *  Played by touch there's no hover preview, and the walk you're on is drawn in the preview's look (HoverPath.dots). */
 const PATH_COLORS = { walking: [255, 255, 255], preview: [110, 200, 255] };
 const HoverPath = {
     key: '', path: null,
@@ -13450,8 +13506,10 @@ const HoverPath = {
         this.reachKey = key; this.reach = dist;
         return dist;
     },
-    draw(hc, q, cam){
-        const path = this.of(hc, q);
+    draw(hc, q, cam){ this.dots(this.of(hc, q), cam); },
+    /** A path (cells) in this preview's look: outlined dots, and a ring on its last cell, where you'd stop. Played by touch
+     *  nothing is hovered, so worldOverlay draws the walk you're on this way instead (it's all the path there is to see). */
+    dots(path, cam){
         if(!path || !path.length) return;
         const zone = Theaya.zone, [r, g, b] = PATH_COLORS.preview;
         push();
@@ -13478,10 +13536,17 @@ const worldOverlay = {
     _draw(){
         const zone = Theaya.zone, cam = World.camera.renderBounds();   // the render range (VIEW.renderMargin past the screen): nothing outside it is drawn
         const pp = player.transform.position;
-        // path preview (Settings: Path preview)
-        push(); noStroke(); fill(...PATH_COLORS.walking, 140);
-        if(Settings.pathPreview()) for(const c of zone.remainingPath(player)){ const w = zone.toWorld(c.x, c.y); if(w.x >= cam.left && w.x <= cam.right && w.y >= cam.top && w.y <= cam.bottom) circle(w.x, w.y, 5); }
-        pop();
+        // path preview (Settings: Path preview): the walk you're on. Played by touch there's no hover preview of a tap's walk,
+        // so the walk itself is drawn in its look (outlined dots, a ring where you'll stop; HoverPath.dots), easy to see
+        if(Settings.pathPreview()){
+            const path = zone.remainingPath(player);
+            if(MobileUI.hoverless()) HoverPath.dots(path, cam);
+            else {
+                push(); noStroke(); fill(...PATH_COLORS.walking, 140);
+                for(const c of path){ const w = zone.toWorld(c.x, c.y); if(w.x >= cam.left && w.x <= cam.right && w.y >= cam.top && w.y <= cam.bottom) circle(w.x, w.y, 5); }
+                pop();
+            }
+        }
         // hovered / targeted cells
         drawHeartRadius();
         if(Tutorial.active) Tutorial.drawWorld();
@@ -14173,37 +14238,50 @@ const SLOT = 46, SLOT_GAP = 5;
  * taller than the window (less a small margin), the panel is drawn in a window-sized view instead: clipped to it,
  * scrolled, with scroll bars on its edges. It scrolls with the mouse wheel (Shift + wheel or a sideways swipe: across),
  * by dragging a bar, with the controller's free cursor pushed against an edge (edge), and to whatever the controller's
- * menu navigation selects (PadNav.focus -> reveal). Nothing else changes for the drawing code: while a view is being
- * drawn, region() puts its regions where they are on screen and only lets them be hit inside the view (r.clip),
- * and the mouse is moved into the panel's coordinates (so hover checks work) and put back afterwards.
+ * menu navigation selects (PadNav.focus -> reveal), and on a mobile device with a finger (Swipe). Nothing else changes
+ * for the drawing code: while a view is being drawn, region() puts its regions where they are on screen and only lets
+ * them be hit inside the view (r.clip), and the mouse is moved into the panel's coordinates (so hover checks work) and
+ * put back afterwards.
+ * On a mobile device a menu that doesn't fit is first drawn smaller (fitScale: v.k, down to minScale of the UI at 100%),
+ * so most of them fit a phone held sideways; only what still doesn't fit then scrolls. The view's size, its scroll and
+ * the scroll bars are in screen px; v.k maps the panel's own coordinates onto it (toScreen, region, the mouse).
  */
 const MenuView = {
     margin: 8,
+    minScale: 0.72,   // a mobile device: a menu is drawn no smaller than this times the UI at 100% (then it scrolls instead)
     cur: null,        // the view being drawn right now, or null
-    views: {},        // id -> the view as last drawn: { id, x, y, w, h (on screen), cw, ch (the panel), mx, my (most it scrolls), sx, sy, frame, bars }
-    scroll: {},       // id -> { x, y }: how far it's scrolled (px)
+    views: {},        // id -> the view as last drawn: { id, x, y, w, h (on screen), cw, ch (the panel, on screen), k, mx, my (most it scrolls), sx, sy, frame, bars }
+    scroll: {},       // id -> { x, y }: how far it's scrolled (screen px)
     drag: null,       // a scroll bar being dragged: { id, axis, grab }
     lastId: null,     // the view that scrolls, drawn last
+    /** How big a w x h menu is drawn: 1, or on a mobile device as small as it has to be to fit the window, down to minScale. */
+    fitScale(w, h){
+        if(!MobileUI.active) return 1;
+        const M = this.margin, fit = Math.min(1, (width - 2 * M) / w, (height - 2 * M) / h);
+        return Math.max(Math.min(1, this.minScale / (World.active ? World.active.uiScale : 1)), fit);
+    },
     draw(id, w, h, fn){
-        const M = this.margin, fitW = w <= width - 2 * M, fitH = h <= height - 2 * M;
-        const px = fitW ? Math.round(width / 2 - w / 2) : M, py = fitH ? Math.max(M, Math.round(height / 2 - h / 2)) : M;
+        const M = this.margin, k = this.fitScale(w, h), cw = w * k, ch = h * k;   // (cw x ch: the panel's size on screen)
+        const fitW = cw <= width - 2 * M + 0.01, fitH = ch <= height - 2 * M + 0.01;
+        const px = fitW ? Math.round(width / 2 - cw / 2) : M, py = fitH ? Math.max(M, Math.round(height / 2 - ch / 2)) : M;
         const prev = this.views[id];
         if(!this.scroll[id] || !prev || prev.frame < Pad.frames - 1) this.scroll[id] = { x: 0, y: 0 };   // (opened again: from the top)
-        const v = { id, x: px, y: py, w: fitW ? w : width - 2 * M, h: fitH ? h : height - 2 * M, cw: w, ch: h, frame: Pad.frames };
-        v.mx = Math.max(0, w - v.w); v.my = Math.max(0, h - v.h);
+        const v = { id, x: px, y: py, w: fitW ? cw : width - 2 * M, h: fitH ? ch : height - 2 * M, cw, ch, k, frame: Pad.frames };
+        v.mx = Math.max(0, Math.round(cw - v.w)); v.my = Math.max(0, Math.round(ch - v.h));
         const s = this.scroll[id];
         s.x = Math.max(0, Math.min(v.mx, s.x)); s.y = Math.max(0, Math.min(v.my, s.y));
         v.sx = s.x; v.sy = s.y;
         this.views[id] = v;
-        if(!v.mx && !v.my){ fn(px, py); return; }   // it fits: drawn as it always was
-        this.lastId = id;
+        if(!v.mx && !v.my && k === 1){ fn(px, py); return; }   // it fits: drawn as it always was
+        if(v.mx || v.my) this.lastId = id;
         region(v.x, v.y, v.w, v.h, { kind:'menuView', view: id });   // (under everything in it)
         const real = { x: mouse.rawX, y: mouse.rawY }, inside = this.inside(v, real.x, real.y);
         push();
         drawingContext.save();
         drawingContext.beginPath(); drawingContext.rect(v.x, v.y, v.w, v.h); drawingContext.clip();
-        translate(-v.sx, -v.sy);
-        mouse.rawX = inside ? real.x + v.sx : -1e6; mouse.rawY = inside ? real.y + v.sy : -1e6;   // (outside the view nothing in it is hovered)
+        translate(px - v.sx, py - v.sy); scale(k); translate(-px, -py);
+        // (the mouse in the panel's coordinates; outside the view nothing in it is hovered)
+        mouse.rawX = inside ? px + (real.x - px + v.sx) / k : -1e6; mouse.rawY = inside ? py + (real.y - py + v.sy) / k : -1e6;
         this.cur = v;
         try { fn(px, py); }
         finally {
@@ -14212,7 +14290,12 @@ const MenuView = {
             drawingContext.restore();
             pop();
         }
-        this.drawBars(v);
+        if(v.mx || v.my) this.drawBars(v);
+    },
+    /** A point in the panel being drawn (MenuView.cur) -> where it is on screen (canvas px). */
+    toScreen(x, y){
+        const v = this.cur;
+        return v ? { x: v.x + (x - v.x) * v.k - v.sx, y: v.y + (y - v.y) * v.k - v.sy } : { x, y };
     },
     inside(v, x, y){ return x >= v.x && x <= v.x + v.w && y >= v.y && y <= v.y + v.h; },
     /** The view that scrolls in the menu shown now (drawn in the last frame), or null. (Pad.frame runs at the start of
@@ -14296,6 +14379,87 @@ const MenuView = {
     },
 };
 /**
+ * A finger's swipe scrolls what it's on, on a mobile device: a menu too big for the screen (MenuView: the start menu, the
+ * pause menu, Settings...) and the recipe lists (hand crafting, the stations). Keys.update calls filter() every tick. A
+ * finger that lands on one of those is held back: the game doesn't see the press yet. Lifted without moving, it was a tap,
+ * and the press goes through then (for that tick: buttons, rows and slots work as always, on the lift). Moved more than
+ * `slop` CSS px, it scrolls with the finger instead and the press never happens; let go while moving, the scroll goes on
+ * and slows down (fling). A finger on a slider, a scroll bar, a slot or a text box isn't held (those are dragged / typed in).
+ */
+const Swipe = {
+    slop: 10,        // CSS px a finger moves before it's a swipe, not a tap
+    friction: 0.9,   // how much of a fling's speed is kept from one tick to the next
+    t: null,         // the finger being watched: { x0, y0, lx, ly, target, swiping, dead, vx, vy } (canvas px)
+    fling: null,     // after a swipe: { target, vx, vy } (px per tick)
+    /** Keys.update, every tick (K = Keys): holds a finger's press back, scrolls, or lets the press through as a tap. */
+    filter(K){
+        if(this.fling) this.flingTick();
+        const down = !!K.real['mouse@left'], t = this.t;
+        if(!t){
+            if(!down || K.realPrev['mouse@left'] || !MobileUI.touchMouse()) return;   // only a finger's new press
+            const target = this.targetAt(mouse.rawX, mouse.rawY);
+            if(!target) return;
+            this.fling = null;   // (a touch stops a fling)
+            this.t = { x0: mouse.rawX, y0: mouse.rawY, lx: mouse.rawX, ly: mouse.rawY, target, swiping: false, dead: false, vx: 0, vy: 0 };
+            this.hold(K);
+            return;
+        }
+        if(!down){   // lifted
+            this.t = null;
+            if(t.dead) return;
+            if(t.swiping){ this.fling = { target: t.target, vx: t.vx, vy: t.vy }; return; }
+            K.now['mouse@left'] = K.real['mouse@left'] = true;   // a tap: the press happens now (and is let go next tick)
+            return;
+        }
+        if(t.dead || !this.valid(t.target)){ t.dead = true; this.hold(K); return; }   // (its menu went away meanwhile: no press)
+        const x = mouse.rawX, y = mouse.rawY;
+        if(!t.swiping && Math.hypot(x - t.x0, y - t.y0) * (World.canvasCssScale || 1) > this.slop) t.swiping = true;
+        if(t.swiping){
+            const dx = t.lx - x, dy = t.ly - y;   // (what's under the finger follows it: moving it up scrolls down)
+            this.scrollBy(t.target, dx, dy);
+            t.vx = 0.5 * t.vx + 0.5 * dx; t.vy = 0.5 * t.vy + 0.5 * dy;
+        }
+        t.lx = x; t.ly = y;
+        this.hold(K);
+    },
+    hold(K){ K.now['mouse@left'] = !!K.pad.move; K.real['mouse@left'] = false; },
+    /** What a finger landing at (x, y) would scroll: { view } (a MenuView that scrolls), { list } (a recipe list), or null. */
+    targetAt(x, y){
+        const hits = uiHitAll(x, y), top = hits[0];
+        if(!top || top.text || ['slider', 'menuScroll', 'scrollbar', 'slot', 'itemSlider'].includes(top.kind)) return null;
+        const v = MenuView.shown();
+        if(v && top.view === v.id) return { view: v.id };
+        const k = hits.findIndex(r => r.kind === 'panel' && r.scroll && r.maxScroll > 0);
+        if(k < 0) return null;
+        const L = hits[k], inL = r => r.x >= L.x - 1 && r.y >= L.y - 1 && r.x + r.w <= L.x + L.w + 1 && r.y + r.h <= L.y + L.h + 1;
+        // (only when nothing else is on top of the list: its rows and their buttons are)
+        if(!hits.slice(0, k).every(r => r.scroll === L.scroll || (r.kind === 'button' && inL(r)))) return null;
+        return { list: L.scroll, rowH: L.rowH || 46, acc: 0 };
+    },
+    valid(target){
+        if(target.view){ const v = MenuView.shown(); return !!v && v.id === target.view; }
+        return GameUI.regions.some(r => r.kind === 'panel' && r.scroll === target.list);
+    },
+    /** Scrolls a target by (dx, dy) screen px; false when it couldn't go any further. */
+    scrollBy(target, dx, dy){
+        if(target.view){ const m = MenuView.by(target.view, dx, dy); return m.x !== 0 || m.y !== 0; }
+        const r = GameUI.regions.find(q => q.kind === 'panel' && q.scroll === target.list);
+        if(!r) return false;
+        target.acc += dy;   // (a list scrolls by whole rows)
+        const rows = Math.trunc(target.acc / target.rowH);
+        if(!rows) return true;
+        target.acc -= rows * target.rowH;
+        const was = GameUI.scroll[target.list] || 0, now = Math.max(0, Math.min(r.maxScroll || 0, was + rows));
+        GameUI.scroll[target.list] = now;
+        return now !== was;
+    },
+    flingTick(){
+        const f = this.fling;
+        f.vx *= this.friction; f.vy *= this.friction;
+        if(Math.hypot(f.vx, f.vy) < 0.4 || !this.valid(f.target) || !this.scrollBy(f.target, f.vx, f.vy)) this.fling = null;
+    },
+};
+/**
  * One line of help text kept within maxW (a footer like the backpack's, where the text is longer in some languages or
  * with some binds): a smaller font first (down to minSize), then whole " | " parts dropped from the end, so a text puts
  * its least needed part last. Draws with the current fill / alignment.
@@ -14326,9 +14490,10 @@ function drawSmaller(k, ax, ay, fn){
 function region(x, y, w, h, props){
     const r = Object.assign({ x, y, w, h }, props), v = MenuView.cur;
     if(Smaller.cur) Object.assign(r, Smaller.rect(r, Smaller.cur));   // drawn smaller (drawSmaller): where it is on screen
-    if(v){   // drawn in a scrolling menu (MenuView): where it is on screen, and it's only hit where the view shows it
-        r.x -= v.sx; r.y -= v.sy;
-        if(r.sx != null) r.sx -= v.sx;   // (a slider's bar)
+    if(v){   // drawn in a scrolling (or smaller) menu (MenuView): where it is on screen, and it's only hit where the view shows it
+        const k = v.k || 1;
+        r.x = v.x + (r.x - v.x) * k - v.sx; r.y = v.y + (r.y - v.y) * k - v.sy; r.w *= k; r.h *= k;
+        if(r.sx != null){ r.sx = v.x + (r.sx - v.x) * k - v.sx; if(r.sw != null) r.sw *= k; }   // (a slider's bar)
         r.view = v.id; r.clip = { x: v.x, y: v.y, w: v.w, h: v.h };
     }
     GameUI.regions.push(r);
@@ -15638,6 +15803,10 @@ function drawStats(){
     if(Levels.flash.until > performance.now()){ fill('#d8ff9a'); textSize(10.5); text(Levels.flash.text, 24, 130); }
     textSize(11); textAlign(LEFT, CENTER);
     extra.forEach(([t, c], k) => { fill(c); text(t, 24, 148 + k * 18); });
+    // where the bars are on screen (health, hunger, thirst, then the level line with its bar), for the tutorial's
+    // highlights (tutStatRow); drawn smaller on a mobile device (drawSmaller), so mapped like its regions
+    GameUI.statRows = [[17, 20, 232, 20], [17, 42, 232, 20], [17, 64, 232, 20], [17, 87, 232, 37]]
+        .map(([x, y, w, h]) => Smaller.cur ? Smaller.rect({ x, y, w, h }, Smaller.cur) : { x, y, w, h });
     return bottom;   // y of the panel's bottom edge
 }
 /** The level-up pick: three cards over a dimmed world. Click one or press 1 / 2 / 3. */
@@ -15753,7 +15922,7 @@ function drawChoiceConfirm(c){
     colorButton(x + 20, by, bw, 32, T('choice.back'), ready, () => { c.confirm = null; }, '#4a5160');
     colorButton(x + 30 + bw, by, bw, 32, T('choice.confirm'), ready, () => pickChoice(id), '#3d7347');
     fill(140); textSize(10.5); textAlign(CENTER, TOP);
-    text(Pad.active ? T('choice.confirmPad', { close: bindText(Binds.shown('close')) })
+    if(!MobileUI.touch()) text(Pad.active ? T('choice.confirmPad', { close: bindText(Binds.shown('close')) })   // (played by touch the two buttons are all there is)
                     : T('choice.confirmKeys', { key: bindText(Binds.get(HOTBAR_ACTIONS[k])), close: bindText(Binds.get('close')) }), x + w / 2, by - 20);
 }
 /** K: every skill and upgrade, with its level. In two columns on a mobile device (a short, wide screen: skillsLayout). */
@@ -15950,8 +16119,10 @@ function drawInventory(){
 function drawCloseButton(L){
     button(L.x + L.w - 32, L.y + 9, 22, 20, '×', true, () => closeMenus(), true).close = true;   // (PadNav doesn't start a menu on it)
 }
-/** A station panel's "... to close" line. With a controller {interact} is left out: in menus it selects (PadNav). */
-const stationCloseText = (craftMax = false) => T(Pad.active ? (craftMax ? 'station.closePadCraftMax' : 'station.closePad') : craftMax ? 'station.closeCraftMax' : 'station.close', keyVars());
+/** A station panel's "... to close" line. With a controller {interact} is left out: in menus it selects (PadNav). Played
+ *  by touch it names the × and the backpack button (a tap on the station doesn't close it, and there's no craft max). */
+const stationCloseText = (craftMax = false) => T(MobileUI.touch() ? 'station.closeMobile'
+    : Pad.active ? (craftMax ? 'station.closePadCraftMax' : 'station.closePad') : craftMax ? 'station.closeCraftMax' : 'station.close', keyVars());
 
 function stationLayout(){
     const st = GameUI.station, cb = st && blockAt(st.x, st.y), slots = cb && cb.box ? cb.box.size : 0;   // a container (chest) shows its slots in a grid
@@ -16243,7 +16414,7 @@ function drawRecipeList(x, y, w, h, recipes, scrollKey, verb, onCraft, source = 
         query = RecipeSearch.value.trim();
         y += sh + 8; h -= sh + 8;
     }
-    const listRegion = region(x, y, w, h, { kind:'panel', scroll: scrollKey, maxScroll: 0 });   // (maxScroll: the controller's edge scrolling, see Pad)
+    const listRegion = region(x, y, w, h, { kind:'panel', scroll: scrollKey, maxScroll: 0, rowH });   // (maxScroll: the controller's edge scrolling, see Pad; rowH: a finger's swipe, Swipe)
     const matches = NameSearch.matcher(query);   // by name, or in Japanese also by reading (斧 / おの / オノ / ono)
     const sorted = recipes.map((r, i) => ({ r, i, ok: r.canCraft(inv) }))
         .filter(e => (!onlyCraftable || e.ok) && matches(e.r.output.id))
@@ -16623,7 +16794,7 @@ function drawPauseMenu(){
     // the main view's buttons: [label, onClick, enabled, { sub: under the Game Data drop down, drop: the drop down itself }]
     const sub = { sub: true };
     const buttons = [
-        [T('pause.resume', keyVars()), () => setPaused(false)],
+        [T(touchKey('pause.resume'), keyVars()), () => setPaused(false)],   // ("Resume (P / Esc)"; played by touch just "Resume")
         [T('pause.gameData'), () => { GameUI.gameDataOpen = !dataOpen; }, true, { drop: true, open: dataOpen }],
         ...(dataOpen ? [   // see SaveSlots / AutoSave / SaveGame (section 8); none of them saves in the tutorial
             [T(Tutorial.active ? 'pause.saveClientTutorial' : 'pause.saveClient'), () => AutoSave.saveNow(), AutoSave.can() && !AutoSave.leaving, sub],
@@ -16636,7 +16807,7 @@ function drawPauseMenu(){
         [T('pause.restart'), () => { GameUI.pauseView = 'restart'; }],
         // leaving auto saves first (AutoSave, 12c)
         [AutoSave.leaving ? T('autosave.saving') : T('pause.mainMenu'), () => AutoSave.leave(() => relaunch('')), !AutoSave.leaving],
-        [AutoSave.leaving ? T('autosave.saving') : T('pause.home'), () => AutoSave.leave(() => { ReloadResume.skip(); window.location.href = 'index.html'; }), !AutoSave.leaving],   // the game picker
+        [AutoSave.leaving ? T('autosave.saving') : T('pause.home'), () => AutoSave.leave(() => { ReloadResume.skip(); goHome(); }), !AutoSave.leaving],   // the game picker
     ];
     const h = view === 'restart' ? 170 : 92 + buttons.reduce((s, b) => s + pauseButtonH(b) + 10, 0) + 34;
     MenuView.draw('pause.' + view, w, h, (x, y) => drawPausePanel(x, y, w, h, view, buttons));   // (scrolls when it doesn't fit the window)
@@ -17056,7 +17227,7 @@ function itemInfoLines(item){
     const w = waterOf(item);
     if(m) lines.push(T('tip.tool', { tool: nameOf(m.classes[0]), tier: m.tier, speed: m.speed.toFixed(1) }));
     if(m && m.classes.includes('hoe')) lines.push(T('tip.hoe', { tier: m.tier }));
-    if(m && m.classes.includes('shovel')) lines.push(T('tip.shovel'));
+    if(m && m.classes.includes('shovel')) lines.push(T(touchKey('tip.shovel')));   // (played by touch: "tap", not "left-click")
     if(d) lines.push(T('tip.durability', { v: Math.ceil(d.value), max: d.max }));
     if(w) lines.push(T('tip.water', { v: w.value, c: w.capacity }) + (item instanceof Bucket ? T('tip.forFarmland') : ''));
     if(c) lines.push(T('tip.food', { hunger: c.hunger, sat: c.saturation }) + (c.health ? T('use.ateHealth', { hp: c.health }) : ''));
@@ -17082,12 +17253,12 @@ function itemInfoLines(item){
     else if(atk && item.hasTag('weapon')) lines.push(T('tip.melee', { dmg: atk.damage }));
     if(ammo) lines.push(T('tip.arrow', { dmg: ammo.damage }));
     const fl = item.get('fishing');
-    if(fl) lines.push(T('tip.fishing', { lure: fishPct(fl.lure), secs: Math.round(1 / fl.lure), success: fishPct(fl.success) }), T('tip.fishingHow'));
-    if(item.getDefense && armorSlotOf(item)) lines.push(T('tip.armor', { slot: T('armor.slot.' + armorSlotOf(item)), def: item.getDefense() }));
+    if(fl) lines.push(T('tip.fishing', { lure: fishPct(fl.lure), secs: Math.round(1 / fl.lure), success: fishPct(fl.success) }), T(touchKey('tip.fishingHow')));
+    if(item.getDefense && armorSlotOf(item)) lines.push(T(touchKey('tip.armor'), { slot: T('armor.slot.' + armorSlotOf(item)), def: item.getDefense() }));
     if(item instanceof BlockItem){
         const bd = Blocks.get(item.block);
         lines.push(T(bd && passMovers(bd).includes('player') ? 'tip.placeOnlyYou' : bd && !bd.solid ? 'tip.placeWalkOver' : 'tip.placeBlock'));
-        if(bd && bd.safe) lines.push(T('tip.light', { n: bd.safe }), T('tip.lightF'));
+        if(bd && bd.safe) lines.push(T('tip.light', { n: bd.safe }), T(touchKey('tip.lightF'), { use: bindText(Binds.shown('use')) }));   // ({use}: the `use` bind, F by default)
         const zs = siegeSeconds(CREATURES.zombie, bd), os = siegeSeconds(CREATURES.orc, bd);
         if(zs != null && os != null) lines.push(T('tip.siege', { zombie: Math.round(zs), orc: Math.round(os) }));
     }
@@ -17115,6 +17286,9 @@ function drawQuickHint(){
 function drawTooltip(){
     if(GameUI.press && GameUI.press.dragging) return;
     const hit = PadSnap.onCell() ? null : uiHit(mouse.rawX, mouse.rawY);   // (the snap selection on a cell: not the hotbar drawn over it)
+    // played by touch: only for the slot / recipe the last finger press landed on (GameUI.touchTip, handleInput)
+    const tt = GameUI.touchTip;
+    if(MobileUI.hoverless() && !(tt && hit && (hit.kind === 'slot' ? !!tt.ref && sameRef(tt.ref, hit.ref) : hit.kind === 'recipe' && hit.itemId === tt.itemId))) return;
     let lines = null;
     if(hit && hit.kind === 'slot' && refItem(hit.ref)) lines = itemInfoLines(refItem(hit.ref));
     else if(hit && hit.kind === 'recipe') lines = itemInfoLines(Items.create(hit.itemId));
@@ -17263,15 +17437,19 @@ const Menu = {
         document.body.appendChild(el);
         return this.input = el;
     },
-    /** Show the seed box over the canvas at (x, y, w, h) in canvas pixels. */
+    /** Show the seed box over the canvas at (x, y, w, h) in canvas pixels (in the menu being drawn: MenuView's size and scroll). */
     placeInput(x, y, w, h){
         if(MobileUI.portrait()){ this.hideInput(); return; }   // (held upright, the "turn it sideways" notice covers the menu: MobileUI.drawRotate)
+        const v = MenuView.cur, k = v ? v.k : 1, p = MenuView.toScreen(x, y);
+        if(v && (p.y < v.y || p.y + h * k > v.y + v.h)){ this.hideInput(); return; }   // scrolled out of the menu's view (a page element isn't clipped with it)
+        x = p.x; y = p.y; w *= k; h *= k;
         const el = this.ensureInput(), cv = document.querySelector('canvas');
         const r = cv ? cv.getBoundingClientRect() : { left:0, top:0, width, height };
         const sx = r.width / width, sy = r.height / height;
         Object.assign(el.style, { display:'block', left:(r.left + x * sx) + 'px', top:(r.top + y * sy) + 'px', width:(w * sx) + 'px', height:(h * sy) + 'px',
-            fontSize:(16 * sy) + 'px', padding:`0 ${12 * sx}px`, borderRadius:(6 * sy) + 'px' });   // (canvas px -> CSS px: the same size at any page zoom, see World.lockZoom)
-        if(!this._focused){ this._focused = true; el.focus(); }
+            fontSize:(16 * sy * k) + 'px', padding:`0 ${12 * sx * k}px`, borderRadius:(6 * sy * k) + 'px' });   // (canvas px -> CSS px: the same size at any page zoom, see World.lockZoom)
+        // the box takes the keys at once; not on a phone or tablet, where that would bring up its keyboard over the menu (a tap does)
+        if(!this._focused){ this._focused = true; if(!MobileUI.active) el.focus(); }
     },
     hideInput(){ if(this.input) this.input.style.display = 'none'; this._focused = false; },
     /** Blank seed = a random one. The seed goes in the URL, so Restart keeps the same world. */
@@ -17279,18 +17457,17 @@ const Menu = {
 };
 
 function handleMenuInput(){
-    Keys.update();
+    Keys.update();   // (a finger's swipe on a view that scrolls: Swipe, in Keys.update)
     const hit = uiHit(mouse.rawX, mouse.rawY);
-    if(Menu.view === 'profile'){   // My Profile scrolls when a long friends list doesn't fit (MenuView, as in the pause menu)
-        if(_wheelInput.dx || _wheelInput.dy) MenuView.wheel(_wheelInput.dx, _wheelInput.dy, Keys.down('key@shift'));
-        _wheelInput.steps = 0; _wheelInput.dx = _wheelInput.dy = 0;
-        if(MenuView.drag){
-            if(Keys.down('mouse@left')) MenuView.dragTo(mouse.rawX, mouse.rawY);
-            else MenuView.drag = null;
-            return;
-        }
-        if(Keys.pressed('mouse@left') && hit && hit.kind === 'menuScroll'){ MenuView.grab(hit, mouse.rawX, mouse.rawY); return; }
+    // a view that doesn't fit the window scrolls (MenuView, as in the pause menu): the mouse wheel, or its scroll bars
+    if(_wheelInput.dx || _wheelInput.dy) MenuView.wheel(_wheelInput.dx, _wheelInput.dy, Keys.down('key@shift'));
+    _wheelInput.steps = 0; _wheelInput.dx = _wheelInput.dy = 0;
+    if(MenuView.drag){
+        if(Keys.down('mouse@left')) MenuView.dragTo(mouse.rawX, mouse.rawY);
+        else MenuView.drag = null;
+        return;
     }
+    if(Keys.pressed('mouse@left') && hit && hit.kind === 'menuScroll'){ MenuView.grab(hit, mouse.rawX, mouse.rawY); return; }
     if(Keys.pressed('mouse@left') && hit && hit.kind === 'button' && hit.enabled !== false) hit.onClick(false);
     if(Keys.pressed('default@close')){
         if(Menu.view === 'profile' && ProfileView.confirm) ProfileView.confirm = null;   // "remove / block this player?" closes first
@@ -17301,10 +17478,11 @@ function handleMenuInput(){
 function drawMenu(){
     noStroke(); fill(6, 8, 14, 175); rect(0, 0, width, height);
     region(0, 0, width, height, { kind:'pauseScreen' });   // nothing under the menu reacts to the mouse
+    // (every view goes through MenuView: on a phone it's drawn smaller to fit, and what still doesn't fit scrolls)
     if(Menu.view === 'load'){   // Load Saved Game: the online slots, this browser's save, or a file (the list pause menu > Game Data > Load Save shows)
         Menu.hideInput();
         const w = 440, h = slotsPanelHeight('load');
-        drawSlotsPanel(Math.round(width / 2 - w / 2), Math.max(8, Math.round(height / 2 - h / 2)), w, h, 'load', () => { Menu.view = 'main'; });
+        MenuView.draw('menu.load', w, h, (x, y) => drawSlotsPanel(x, y, w, h, 'load', () => { Menu.view = 'main'; }));
         return;
     }
     if(Menu.view === 'profile'){ Menu.hideInput(); drawProfileMenu(() => { Menu.view = 'main'; ProfileView.confirm = null; }); return; }   // My Profile: status and friends
@@ -17312,12 +17490,15 @@ function drawMenu(){
     const resume = !newView && AutoSave.localMeta();   // this browser's save to carry on from (AutoSave, 12c), or null
     const profile = !newView && TheayaOnline.signedIn;   // My Profile (ProfileView), above the Home Page row
     const w = 400, h = newView ? 390 : 440 + (resume ? 82 : 0) + (profile ? 40 : 0);
-    const x = Math.round(width / 2 - w / 2), y = Math.round(height / 2 - h / 2);
+    MenuView.draw(newView ? 'menu.new' : 'menu.main', w, h, (x, y) => drawMenuPanel(x, y, w, h, newView, resume, profile));
+}
+/** The start menu's panel (the main view, or New Game's), top-left at (x, y). */
+function drawMenuPanel(x, y, w, h, newView, resume, profile){
     panel(x, y, w, h);
     noStroke(); fill('#ffd75e'); textAlign(CENTER, TOP); textStyle(BOLD); textSize(30);
     text(T('menu.title'), x + w / 2, y + 22);
     textStyle(NORMAL);
-    fill('#8fe39a'); textSize(15); textAlign(CENTER, TOP); text(T('menu.release'), x + w / 2, y + 58);   // the update's name, below the title
+    if(!newView){ fill('#8fe39a'); textSize(15); textAlign(CENTER, TOP); text(T('menu.release'), x + w / 2, y + 58); }   // the update's name, below the title (New Game has its own line there)
     // the version, and where this copy runs (World.installation: 'local' from disk, 'global' on the website)
     fill(115); textSize(10); textAlign(RIGHT, BOTTOM);
     text(T('menu.versionWhere', { version: GAME_VERSION, where: T('slots.where.' + World.installation) }), x + w - 10, y + h - 6);
@@ -17346,7 +17527,7 @@ function drawMenu(){
         const st = SaveGame.shown();
         if(st){ noStroke(); fill(st.color); textSize(12); textAlign(CENTER, TOP); text(st.text, bx - 20, y + h - 88 - (profile ? 40 : 0), bw + 40); }
         if(profile) button(bx, y + h - 92, bw, 30, T('pause.profile'), true, () => { Menu.view = 'profile'; ProfileView.open(); }, true);
-        button(bx, y + h - 52, bw - 110, 30, T('menu.home'), true, () => { window.location.href = 'index.html'; }, true);
+        button(bx, y + h - 52, bw - 110, 30, T('menu.home'), true, () => goHome(), true);
         // the language can be picked here too, before a game starts (in a game: pause menu > Settings)
         const other = LANGUAGES[(LANGUAGES.findIndex(l => l.id === currentLanguage()) + 1) % LANGUAGES.length];
         button(bx + bw - 100, y + h - 52, 100, 30, other.label, true, () => Settings.setLanguage(other.id), true);
@@ -17371,8 +17552,10 @@ function drawMenu(){
  * {inventory} {interact} {use} {close} {skills} {pause} ... (see keyVars), {hotbar} = the hotbar keys ("1-7"),
  * and for pointing at a cell {moveDo} / {wheelDo} ("Left-click" / "Right-click", or "Press Q on" when the
  * action is on a key; {moveDoLow} / {wheelDoLow} start in lower case, for the middle of a sentence).
+ * Played by touch it shows a text's '<key>Mobile' version when there is one (touchKey): the steps that need the mouse,
+ * hovering, Shift or a key say what to tap, hold or drag instead.
  */
-function TK(key, vars){ return T(key, Object.assign(tutKeyVars(), vars)); }
+function TK(key, vars){ return T(touchKey(key), Object.assign(tutKeyVars(), vars)); }
 function tutKeyVars(){
     const v = keyVars();
     v.hotbar = hotbarKeysLabel();
@@ -17386,7 +17569,9 @@ function tutKeyVars(){
 /** The cell the mouse is over, or null. */
 const tutHover = () => areaZones.home.toCell(mouse.x, mouse.y);
 /* Screen-space highlight rectangles (the step's `focus`): { x, y, w, h } or null. */
-const tutStatRow = k => ({ x: 17, y: 20 + k * 22, w: 232, h: 20 });   // the bars in drawStats: health, hunger, thirst, xp
+/** A bar in drawStats (0 health, 1 hunger, 2 thirst, 3 the level and its bar), where it's drawn this frame; null while the
+ *  stats panel isn't drawn (on a mobile device it's hidden behind an open menu: MobileUI.side). */
+const tutStatRow = k => GameUI.statsRect && GameUI.statRows ? GameUI.statRows[k] : null;
 function tutHotbarRect(){ const L = hotbarLayout(); return { x: L.x - 9, y: L.y - 9, w: L.w + 18, h: SLOT + 18 }; }
 function tutBackpackRect(){ const L = inventoryLayout(); return { x: L.x, y: L.y, w: L.w, h: L.h }; }
 function tutCraftRect(){ const c = inventoryLayout().craft; return c ? { x: c.x, y: c.y, w: c.w, h: c.h } : null; }
@@ -17418,12 +17603,13 @@ function tutGiveSeeds(){
     const id = Crops.random(c => c.farm && c.tier <= 0 && Items.has(c.seed)) ?? Crops.ids().find(i => Crops.get(i).farm && Items.has(Crops.get(i).seed));
     if(id) giveItems(Crops.get(id).seed, 3);
 }
-/** The text for opening a station at cell c: walk next to it, then hover it, then press E. */
+/** The text for opening a station at cell c: walk next to it, then hover it, then press E. Played by touch nothing is
+ *  hovered: next to it, a tap on it opens it (MobileUI.interactAt), which pressKey's Mobile text says. */
 function tutOpenText(c, walkKey, hoverKey, pressKey, vars = {}){
     const pc = playerCell();
     if(!pc || hexDist(pc, c) > 1) return TK(walkKey, vars);
     const h = tutHover();
-    if(!h || h.x !== c.x || h.y !== c.y) return TK(hoverKey, vars);
+    if(!MobileUI.touch() && (!h || h.x !== c.x || h.y !== c.y)) return TK(hoverKey, vars);
     return TK(pressKey, vars);
 }
 /** The fern the gathering step points at: the current one while it's still there, else the nearest one (null = none left). */
@@ -17679,7 +17865,8 @@ const Tutorial = {
         },
         {
             title: 'tut.wheel.title',
-            text: () => TK('tut.wheel.text') + (!Pad.active && Binds.get('wheel') === 'mouse@right' && DoubleClick.wait > 0 ? TK('tut.wheel.doubleClick') : ''),
+            // (a mouse with no right button: double-click. Not played by touch, where the wheel is a held finger)
+            text: () => TK('tut.wheel.text') + (!Pad.active && !MobileUI.touch() && Binds.get('wheel') === 'mouse@right' && DoubleClick.wait > 0 ? TK('tut.wheel.doubleClick') : ''),
             enter(){ Tutorial.cell = tutFernCell(); },
             target: () => Tutorial.cell,
             done(){ const w = GameUI.wheel, c = Tutorial.cell; return !c || (w && w.x === c.x && w.y === c.y); },
@@ -18003,10 +18190,18 @@ function tutObstacles(statsBottom){
     }
     if(GameUI.station) o.push(tutStationRect());
     if(GameUI.skillsOpen){ const L = skillsLayout(); o.push({ x: L.x, y: L.y, w: L.w, h: L.h }); }
+    const B = MobileUI.buttonsRect(), U = MobileUI.useRect();   // a mobile device's round buttons and its Use button
+    if(B) o.push(B);
+    if(U) o.push({ x: U.x, y: U.y, w: U.w, h: U.h });
     return o;
 }
-/** Where the tutorial panel goes: the first free spot (left under the stats, top middle, bottom left, ...), or the least covered one. */
-function tutPanelSpot(w, h, statsBottom){
+/**
+ * Where the tutorial panel goes: the first free spot (left under the stats, top middle, bottom left, ...), or the least
+ * covered one. On a mobile device there are more spots to try (the corners and sides an open backpack or station leaves),
+ * and covering what the step points at (`focus`: the crafting list, the station...) costs far more than covering the
+ * rest, so with a menu open the panel goes over the part of it the step doesn't need.
+ */
+function tutPanelSpot(w, h, statsBottom, focus = []){
     const obs = tutObstacles(statsBottom), pad = 10;
     const S = GameUI.statsRect, C = GameUI.clockRect;
     const cands = [
@@ -18016,15 +18211,23 @@ function tutPanelSpot(w, h, statsBottom){
         { x: 12, y: Math.round(height - h - 12) },                      // bottom left
         { x: Math.round((C ? C.x : width) - w - 12), y: 12 },           // left of the clock
     ];
+    const mobile = MobileUI.active, focusCost = mobile ? 25 : 0;
+    if(mobile){
+        const B = MobileUI.buttonsRect(), right = (B ? B.x : width) - 10, mid = Math.round(height / 2 - h / 2), hb = hotbarLayout();
+        cands.push({ x: 12, y: 12 }, { x: right - w, y: 12 }, { x: 12, y: mid }, { x: right - w, y: mid },
+                   { x: 12, y: hb.y - 21 - h }, { x: right - w, y: hb.y - 21 - h }, { x: right - w, y: height - h - 12 });
+    }
+    const overlap = (c, r) => {
+        const ox = Math.min(c.x + w + pad, r.x + r.w) - Math.max(c.x - pad, r.x);
+        const oy = Math.min(c.y + h + pad, r.y + r.h) - Math.max(c.y - pad, r.y);
+        return ox > 0 && oy > 0 ? ox * oy : 0;
+    };
     let best = null;
     for(const c of cands){
         c.x = Math.max(0, Math.min(width - w, c.x)); c.y = Math.max(0, Math.min(height - h, c.y));
         let cover = 0;
-        for(const r of obs){
-            const ox = Math.min(c.x + w + pad, r.x + r.w) - Math.max(c.x - pad, r.x);
-            const oy = Math.min(c.y + h + pad, r.y + r.h) - Math.max(c.y - pad, r.y);
-            if(ox > 0 && oy > 0) cover += ox * oy;
-        }
+        for(const r of obs) cover += overlap(c, r);
+        if(focusCost) for(const r of focus) if(r) cover += focusCost * overlap(c, r);
         if(cover === 0) return c;
         if(!best || cover < best.cover) best = { x: c.x, y: c.y, cover };
     }
@@ -18049,28 +18252,39 @@ function tutLineCount(str, w){
     }
     return lines;
 }
-/** The tutorial panel: left side, under the player stats (`top` = y just below them); it moves aside when another part of the HUD needs the space. */
+/**
+ * The tutorial panel: left side, under the player stats (`top` = y just below them); it moves aside when another part of
+ * the HUD needs the space. On a mobile device it's drawn smaller (the stats panel's size, MobileUI.sideScale, through
+ * drawSmaller) and wider (fewer lines), and it keeps off what the step points at (tutPanelSpot's `focus`).
+ */
 function drawTutorial(top = 150){
     const Tu = Tutorial, s = Tu.current, n = Tu.steps.length, last = Tu.step === n - 1;   // (not `T`: that's the text function)
     // highlight what the step is about (pulsing green box, on top of the HUD)
-    const k = 0.5 + 0.5 * Math.sin(performance.now() / 200);
-    for(const r of (s.focus ? s.focus() : [])){
+    const k = 0.5 + 0.5 * Math.sin(performance.now() / 200), focus = s.focus ? s.focus() : [];
+    for(const r of focus){
         if(!r) continue;
         noStroke(); fill(143, 227, 154, 22 + 28 * k); rect(r.x - 3, r.y - 3, r.w + 6, r.h + 6, 8);
         noFill(); stroke(143, 227, 154, 150 + 105 * k); strokeWeight(2 + 1.5 * k); rect(r.x - 3, r.y - 3, r.w + 6, r.h + 6, 8);
     }
     // the panel grows with the instruction (some steps explain a lot)
-    const w = 360, body = s.text(), lead = 19;
+    const mobile = MobileUI.active, sc = mobile ? MobileUI.sideScale() : 1;
+    const w = mobile ? 420 : 360, body = s.text(), lead = 19;
     textStyle(NORMAL); textSize(14.5);
     const bodyH = Math.max(3, tutLineCount(body, w - 28)) * lead;
     const h = 58 + bodyH + (last ? 70 : 50);
-    const at = tutPanelSpot(w, h, top - 10);
+    const at = tutPanelSpot(Math.ceil(w * sc), Math.ceil(h * sc), top - 10, focus);
     // glide to the spot (it moves when the inventory etc. opens) instead of jumping
     const P = Tu.pos || (Tu.pos = { x: at.x, y: at.y });
     P.x += (at.x - P.x) * 0.25; P.y += (at.y - P.y) * 0.25;
     if(Math.abs(at.x - P.x) < 0.5) P.x = at.x;
     if(Math.abs(at.y - P.y) < 0.5) P.y = at.y;
     const x = Math.round(P.x), y = Math.round(P.y), k0 = GameUI.regions.length;
+    drawSmaller(sc, x, y, () => drawTutorialPanel(x, y, w, h, body, lead, bodyH, last));   // (sc 1: drawn as it is)
+    for(let j = k0; j < GameUI.regions.length; j++) GameUI.regions[j].tutorial = true;   // (PadNav: not reachable from under a pop-up)
+}
+/** The tutorial panel itself, top-left at (x, y), w x h (drawTutorial works out its size and place). */
+function drawTutorialPanel(x, y, w, h, body, lead, bodyH, last){
+    const Tu = Tutorial, s = Tu.current, n = Tu.steps.length;
     panel(x, y, w, h);
     noStroke(); textAlign(LEFT, TOP);
     fill('#8fe39a'); textSize(12); textStyle(BOLD); text(TK('tut.header', { n: Tu.step + 1, total: n }), x + 14, y + 11);
@@ -18087,7 +18301,6 @@ function drawTutorial(top = 150){
         button(x + 14, y + h - 36, 92, 20, TK('tut.skip'), true, () => relaunch(''), true).close = true;
         if(s.manual) button(x + w - 94, y + h - 38, 80, 24, TK('tut.next'), true, () => { Tu.flags.next = true; }, true);
     }
-    for(let j = k0; j < GameUI.regions.length; j++) GameUI.regions[j].tutorial = true;   // (PadNav: not reachable from under a pop-up)
 }
 
 

@@ -1274,9 +1274,11 @@ const TheayaAudio = {
             const id = n++;
             const files = cfg.synth ? this.synthFiles(id, cfg.synth) : atlas ? this.atlasFiles(path) : [path];
             if(!files.length) return;
-            const e = { id, path, cfg, atlas, files, span, order: 0 };
+            const e = { id, path, cfg, atlas, files, span, order: 0, live: 0 };   // live: its states (sources it's doing something for)
+            e.needs = this.momentsNeeded(span.start);   // the moments it can't start without (tick), or null
             e.owner = this.ownerOf(folder);
             e.subject = this.primarySubject(span.start, e.owner);
+            e.gate = this.gateOf(e);   // 'break' / 'walk': only a source doing that can start it (tick), or null
             Object.assign(e, this.rankOf(span.start, e.subject));
             e.group = this.groupOf(e);
             e.score = (Number(cfg.priority) || 0) * 1000 + e.rank;   // `priority` first, then how specific it is
@@ -1393,6 +1395,59 @@ const TheayaAudio = {
         }
         return out;
     },
+    /**
+     * The moments (emit names) a trigger can't hold without on a tick: a list, any one of which will do, or null when it
+     * can hold without any (walking, the weather, a timer, a '!' or a comparison). tick doesn't check an entry whose
+     * start needs moments that didn't happen. Only what's sure is counted: a chain whose verb (the step right after its
+     * source) is a moment of every kind of source it names (player.eat, #entity.damage, forge.done), or the world's
+     * moments (time.hour / dawn / dusk, weather.change / lightning, ui, action, item); '&' needs what any part needs,
+     * '|' what all of its parts need, '@' what its target needs.
+     */
+    momentsNeeded(tree, on = null){
+        if(!tree) return null;
+        const isMoment = (kinds, name) => kinds.every(k => ACTOR_STEPS[k] && ACTOR_STEPS[k][name] && ACTOR_STEPS[k][name].moment === name);
+        switch(tree.type){
+            case 'at': {   // the target, or else its context: hand[#sword]@attack is about the target's source (when that's a source, not a moment)
+                const n = this.momentsNeeded(tree.target, on);
+                if(n || on || tree.target.type !== 'chain') return n;
+                const subj = this.classify(tree.target.steps[0]), kinds = subj && this.kindsOf(subj);
+                if(!kinds) return null;
+                // (a moment in the target makes the focus that moment, not the source)
+                if(tree.target.steps.slice(1).some(s => kinds.some(k => ACTOR_STEPS[k] && ACTOR_STEPS[k][s.name] && ACTOR_STEPS[k][s.name].moment))) return null;
+                return this.momentsNeeded(tree.context, kinds);
+            }
+            case 'and': for(const t of tree.items){ const n = this.momentsNeeded(t, on); if(n) return n; } return null;
+            case 'or': {
+                const all = new Set();
+                for(const t of tree.items){ const n = this.momentsNeeded(t, on); if(!n) return null; for(const m of n) all.add(m); }
+                return all.size ? [...all] : null;
+            }
+            case 'chain': {
+                const first = tree.steps[0], subj = this.classify(first), next = tree.steps[1];
+                if(on){   // a bare chain about the source in focus (an '@' context): its first step
+                    return !subj && first && !first.tag && isMoment(on, first.name) ? [first.name] : null;
+                }
+                if(!subj){   // the world's own chains (GLOBAL_STEPS)
+                    if(!first || first.tag) return null;
+                    const s = next && next.name;
+                    switch(first.name){
+                        case 'time': return s === 'hour' ? ['hour'] : s === 'dawn' || s === 'dusk' ? [s] : null;
+                        case 'weather': return s === 'change' ? ['weather'] : s === 'lightning' ? ['lightning'] : null;
+                        case 'ui': return ['ui'];
+                        case 'action': return ['action'];
+                        case 'item': return ['itemAction'];
+                    }
+                    return null;
+                }
+                if(!next || next.tag) return null;
+                const kinds = this.kindsOf(subj);
+                return kinds && isMoment(kinds, next.name) ? [next.name] : null;
+            }
+        }
+        return null;
+    },
+    /** The kinds of source a chain's subject names (ACTOR_STEPS keys), or null. */
+    kindsOf(subj){ return { player:['player'], entity:['player', 'mob'], creature:['mob'], block:['block'] }[subj.kind] || null; },
     /** Where an entry's sound comes from (see the top of this file). */
     primarySubject(tree, owner){
         const subs = this.chainsOf(tree).map(c => this.classify(c.steps[0])).filter(Boolean);
@@ -1734,10 +1789,7 @@ const TheayaAudio = {
      * other bare floor -> 'grass', 'soil'.
      */
     walkSurface(a){
-        let moving = false;
-        if(a.kind === 'player') moving = areaZones.home.isMoving(player);   // (in a boat the cell is water: no footsteps)
-        else if(a.kind === 'mob') moving = !!a.ref.next && a.ref.def.mover !== 'bird';
-        if(!moving) return null;
+        if(!this.walking(a)) return null;
         const c = this.footCell(a), i = cellIndex(c.x, c.y), names = new Set();
         if(Theaya.foundations.has(i)){ names.add('foundation'); names.add('stone'); names.add(Theaya.foundations.get(i)); }
         else {
@@ -1752,6 +1804,32 @@ const TheayaAudio = {
             }
         }
         return { type:'surface', names };
+    },
+    /** Is a source walking (on its feet: in a boat the player isn't, and birds fly)? walkSurface's first question. */
+    walking(a){
+        if(a.kind === 'player') return areaZones.home.isMoving(player);   // (in a boat the cell is water: no footsteps)
+        if(a.kind === 'mob') return !!a.ref.next && a.ref.def.mover !== 'bird';
+        return false;
+    },
+    /** Is a source doing what an entry's start is about (e.gate: 'break' / 'walk')? tick only checks the entry for those. */
+    doing(a, gate){ return gate === 'break' ? !!this.breakTarget(a) : gate === 'walk' ? this.walking(a) : true; },
+    /**
+     * The verb an entry can only start with its own source doing ('break' / 'walk', or null): its start (or a part of an
+     * '&', or the target of an '@') is a chain about that same source, `<source>.break[...]` / `<source>.walk[...]`,
+     * and those steps fail for a source that isn't breaking / walking. #entity.break[#stone] is about every creature in
+     * the world; most of them aren't breaking anything.
+     */
+    gateOf(e){
+        const s = e.subject, t = e.span.start;
+        if(!t || !['player', 'entity', 'creature'].includes(s.kind)) return null;
+        const chains = t.type === 'chain' ? [t] : t.type === 'and' ? t.items.filter(x => x.type === 'chain')
+            : t.type === 'at' && t.target.type === 'chain' ? [t.target] : [];
+        for(const c of chains){
+            const subj = this.classify(c.steps[0]), verb = c.steps[1];
+            if(!subj || subj.kind !== s.kind || subj.type !== s.type || !verb || verb.tag) continue;
+            if(verb.name === 'break' || verb.name === 'walk') return verb.name;
+        }
+        return null;
     },
     /**
      * The cell a walker's feet are on: the one under its position right now. (A creature's own cell, m.x / m.y,
@@ -2080,7 +2158,7 @@ const TheayaAudio = {
     apply(w){
         const { e, actor, key } = w, cfg = e.cfg, loop = cfg.loop;
         let st = this.states.get(key);
-        if(!st){ st = { active: false, was: false, last: -1e9, voice: null, repeats: 0, nextAt: null, left: 0, quietAt: -1e9 }; this.states.set(key, st); }
+        if(!st){ st = { active: false, was: false, last: -1e9, voice: null, repeats: 0, nextAt: null, left: 0, quietAt: -1e9 }; this.states.set(key, st); e.live = (e.live || 0) + 1; }
         st.seen = this.tickNo; st.actor = actor; st.e = e;
         // its `volume` (for what makes it), moved by its tag's slider in Settings > Audio, faded by `proxy` with distance
         const vol = soundVolume(cfg, this.distance(actor), this.volumeKey(cfg, actor), this.tagShift(cfg));
@@ -2135,19 +2213,30 @@ const TheayaAudio = {
         const ears = this.ears();
         if(ears && typeof MALEngine.setListener === 'function') MALEngine.setListener(ears.x, ears.y);   // sounds are heard from the camera
         this.watch();
-        // 1. every entry, for every source: does it start / end now?
-        const wants = [];
+        // 1. every entry, for every source: does it start / end now? An entry whose start needs a moment (e.needs:
+        //    #entity.damage needs a 'damage') can't start on a tick without one, so it's only looked at for the sources
+        //    it's already doing something for (e.live); a source with nothing going and nothing to start is left out
+        //    (apply would do nothing for it). Most ticks have no moments, and a creature's damage / die sounds would
+        //    otherwise be checked for every creature in the world on every tick.
+        const wants = [], moments = new Set();
+        for(const ev of this.events) moments.add(ev.name);
         for(const e of this.entries){
+            const can = !e.needs || e.needs.some(n => moments.has(n));
+            if(!can && !e.live) continue;
             let sources;
             try { sources = this.sourcesFor(e); } catch(err){ continue; }
             for(const actor of sources){
+                if(e.gate && !e.live && !this.doing(actor, e.gate)) continue;   // (it can't start for a source that isn't breaking / walking)
                 const key = e.id + ':' + actor.key, st = this.states.get(key);
+                if(!can && !st) continue;
+                if(e.gate && !st && !this.doing(actor, e.gate)) continue;
                 const ctx = { entry: e, actor, focus: null, dt, busy: e.cfg.delay === -1 && this.playing(st) };
                 let start = false, end = false;
                 try {
-                    start = this.check(e.span.start, ctx);
+                    if(can) start = this.check(e.span.start, ctx);
                     if(st && st.active) end = this.check(e.span.end, ctx);
                 } catch(err){ if(!e.warned){ e.warned = true; console.warn(`THEAYA_SOUNDS ${e.path}:`, err); } }
+                if(!start && !st) continue;
                 wants.push({ e, actor, key, start, end });
             }
         }
@@ -2169,7 +2258,7 @@ const TheayaAudio = {
             if(st.seen === this.tickNo) continue;
             if(st.active) this.stopLoop(st);
             st.was = false; st.repeats = 0; st.stepping = false; st.left = 0;
-            if(!this.playing(st) && this.tickNo - st.seen > 50) this.states.delete(key);
+            if(!this.playing(st) && this.tickNo - st.seen > 50){ this.states.delete(key); if(st.e) st.e.live--; }
         }
         for(const [key, t] of this.timers) if(this.tickNo - (t.seen ?? t.tick) > 500) this.timers.delete(key);
         this.events.length = 0;
@@ -2278,6 +2367,7 @@ const ACTOR_STEPS = {
 for(const [name, m] of Object.entries(AUDIO_MOMENTS)){
     const thing = _momentThing[m.on];
     const fn = function(a, s){ return this.moment(a, name, s, thing); };
+    fn.moment = name;   // (a trigger whose verb this is needs the moment: TheayaAudio.momentsNeeded)
     for(const kind of m.who === 'entity' ? ['player', 'mob'] : [m.who]) if(!ACTOR_STEPS[kind][name]) ACTOR_STEPS[kind][name] = fn;
 }
 /* Steps on the other values a chain can reach. */

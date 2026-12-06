@@ -363,10 +363,13 @@ class World {
      */
     static get device() {
         if (World._device) return World._device;
-        if (typeof location !== 'undefined') {
-            const m = /[?&]device=(mobile|computer)\b/.exec(location.search || '');
-            if (m) return m[1];
+        // ?device= in the page address: read once (games ask for the device many times a frame, and reading location
+        // isn't free; the address's query only changes with a new page)
+        if (World._queryDevice === undefined) {
+            const m = typeof location !== 'undefined' ? /[?&]device=(mobile|computer)\b/.exec(location.search || '') : null;
+            World._queryDevice = m ? m[1] : null;
         }
+        if (World._queryDevice) return World._queryDevice;
         if (!World._detectedDevice) World._detectedDevice = World.detectDevice();
         return World._detectedDevice;
     }
@@ -834,6 +837,7 @@ class World {
          * scene scripts run on renders, so they keep going too, just slower).
          */
         const step = (currentTime, draw) => {
+            World._frameNo = (World._frameNo || 0) + 1;   // (a new frame: World.windowSize measures the page again)
             // the screen's scaling changed (another monitor, or a page zoom with no resize event): fit the canvas again
             if (draw && this.resizeToWindow && typeof window !== 'undefined' && window.devicePixelRatio !== this._lastDpr) {
                 this._lastDpr = window.devicePixelRatio;
@@ -1109,8 +1113,23 @@ class World {
         const e = World._emuScreen;
         return e ? { width: e.width, height: e.height } : World.windowSize(fit);
     }
-    /** The real window's size (what pageSize gives when no screen is emulated). */
+    /** The real window's size (what pageSize gives when no screen is emulated). Measured once a frame: games ask for it
+     *  many times a frame, and reading the page's size can make the browser lay the page out again. A resize (and
+     *  resizeToWindow) measures it afresh. */
     static windowSize(fit = !World.active || World.active.pageFit !== false) {
+        if (!World._winWatch && typeof window !== 'undefined') {   // a resize measures it afresh (capture: before the page's own listeners)
+            World._winWatch = true;
+            const fresh = () => { World._winSize = null; };
+            window.addEventListener('resize', fresh, true);
+            if (window.visualViewport) window.visualViewport.addEventListener('resize', fresh);
+        }
+        const c = World._winSize;
+        if (c && c.fit === fit && c.frame === World._frameNo && c.frame != null) return { width: c.width, height: c.height };
+        const s = World._measureWindow(fit);
+        World._winSize = { fit, frame: World._frameNo, width: s.width, height: s.height };
+        return s;
+    }
+    static _measureWindow(fit) {
         let w = window.innerWidth, h = window.innerHeight;
         if (fit && typeof document !== 'undefined' && document.documentElement) {
             const de = document.documentElement, vv = window.visualViewport;
@@ -1192,6 +1211,7 @@ class World {
         this._resizeWatched = true;
         this.resizeToWindow = () => {
             if (!this.canvas) return;
+            World._winSize = null;   // (measured afresh: see windowSize)
             const css = World.pageSize(this.pageFit !== false), dpr = window.devicePixelRatio || 1;
             // canvas px per CSS px: the page zoom made up for (lockZoom), and the UI scale (setUiScale: fewer, bigger canvas pixels)
             const k = (this.zoomLocked ? World.pageZoom : 1) / this.uiScale;
