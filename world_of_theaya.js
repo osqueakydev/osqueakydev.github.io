@@ -9379,8 +9379,8 @@ function gameTick(dt){
  *   To ship a change: bump GAME_VERSION and, when old saves need fixing up, add
  *   SAVE_PATCHES['<new version>'] = data => { ...edit data in place... }.
  */
-const GAME_VERSION = '1.1.6'; //user data patching  (1.1.6 "Food for the Journey"; patch numbers compare digit by digit, so 1.1.6 is newer than 1.1.53)
-const GAME_VERSION_NAME = 'Food for the Journey';   // 1.1.6 (1.1.5x: 'It comes to Life')
+const GAME_VERSION = '1.1.61'; //user data patching  (1.1.6x "Food for the Journey"; patch numbers compare digit by digit, so 1.1.61 is newer than 1.1.6 and 1.1.53)
+const GAME_VERSION_NAME = 'Food for the Journey';   // 1.1.6x (1.1.5x: 'It comes to Life')
 /** Save fix-ups by version: SAVE_PATCHES['1.1.0'] turns an older save into a 1.1.0 one (edits `data` in place). */
 const SAVE_PATCHES = {
     // 0.5.1: structures are saved as { list, gone } (gone = when each type ran out, so goblin camps can come back)
