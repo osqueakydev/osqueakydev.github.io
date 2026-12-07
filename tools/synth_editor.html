@@ -1,0 +1,1440 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Synth sound sheet and editor</title>
+<script>
+    // errors while the sound files load (a half-typed edit in world_of_theaya_sounds.js), shown at the top of the page
+    window._loadErrors = [];
+    addEventListener('error', (e) => _loadErrors.push(e.message + ' (' + String(e.filename || '').split('/').pop() + ':' + e.lineno + ')'));
+</script>
+<style>
+    body { font-family: sans-serif; background: #1d1f24; color: #e8e8e8; margin: 24px; }
+    h1 { font-weight: 600; margin: 0 0 4px; }
+    h2 { font-weight: 600; margin: 0 0 10px; font-size: 18px; }
+    h3 { font-weight: 600; margin: 18px 0 8px; font-size: 14px; color: #dde; }
+    h3:first-child { margin-top: 0; }
+    p { color: #aab; margin: 0 0 12px; }
+    code { color: #ffe38a; }
+    .box { margin: 0 0 20px; background: #2a2d34; border-radius: 8px; padding: 14px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; margin: 0 0 12px; }
+    .cell { background: #2a2d34; border-radius: 8px; padding: 8px; cursor: pointer; border: 2px solid transparent; position: relative; min-width: 0; }
+    .cell:hover { border-color: #556; }
+    .cell.sel { border-color: #ffd75e; }
+    .cell canvas { display: block; width: 100%; height: 40px; background: #15171c; border-radius: 4px; }
+    .cell .name { font-size: 15px; font-weight: 600; margin: 5px 0 1px; overflow-wrap: anywhere; }
+    .cell .info { font-size: 12px; color: #b8bcc8; overflow-wrap: anywhere; }
+    .cell .trig { font-family: Consolas, monospace; color: #9fc3ff; }
+    .cell .play { position: absolute; top: 12px; right: 12px; padding: 2px 8px; opacity: 0.9; }
+    .badge { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 8px; background: #6b4f16; color: #ffe1a1; margin-left: 6px; vertical-align: 2px; }
+    .badge.new { background: #2d5a3a; color: #c8f5d2; }
+    .state { font-size: 13px; font-weight: normal; color: #e6c08a; }
+    button { font-size: 13px; padding: 5px 10px; margin: 2px 4px 2px 0; border-radius: 4px; border: 0; background: #3d7347; color: #fff; cursor: pointer; }
+    button.alt { background: #444a55; }
+    button:disabled { opacity: 0.4; cursor: default; }
+    button.on { background: #b8862b; }
+    input[type=text], input[type=number], select { background: #15171c; color: #e8e8e8; border: 1px solid #444; border-radius: 4px; padding: 3px 6px; font-size: 13px; }
+    input[type=text] { width: 100%; box-sizing: border-box; }
+    input[type=number] { width: 76px; }
+    input.bad { border-color: #ff8a7a; }
+    input:disabled, select:disabled { opacity: 0.5; }
+    textarea { width: 100%; height: 300px; font: 13px Consolas, monospace; background: #15171c; color: #e8e8e8; border: 1px solid #444; border-radius: 4px; padding: 6px; box-sizing: border-box; tab-size: 4; }
+    .newrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 14px; }
+    .transport { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-bottom: 8px; font-size: 13px; color: #cdd; }
+    .transport button { margin: 0; }
+    .transport input[type=range] { width: 90px; vertical-align: middle; }
+    #view { display: block; width: 100%; border-radius: 6px; background: #1a1c21; touch-action: none; }
+    .modes { font-size: 13px; color: #cdd; margin: 8px 0 14px; display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; }
+    .editor { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 22px; }
+    @media (max-width: 1100px) { .editor { grid-template-columns: minmax(0, 1fr); } }
+    .layer { background: #23262d; border-radius: 6px; padding: 8px 10px; margin: 0 0 8px; border-left: 4px solid var(--c); }
+    .layer.sel { box-shadow: 0 0 0 1px var(--c); }
+    .layer.muted { opacity: 0.55; }
+    .lhead { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+    .lhead b { white-space: nowrap; }
+    .lhead input { flex: 1; min-width: 80px; }
+    .lhead button { padding: 3px 7px; margin: 0; }
+    .row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 6px 0; font-size: 13px; color: #cdd; }
+    .row .lbl { width: 58px; color: #9aa3b5; }
+    .row input[type=range] { width: 150px; }
+    .mini { white-space: nowrap; color: #9aa3b5; }
+    .mini input[type=number] { width: 64px; }
+    .seg { display: inline-flex; }
+    .seg button { margin: 0; border-radius: 0; background: #3a3f49; padding: 4px 9px; }
+    .seg button:first-child { border-radius: 4px 0 0 4px; }
+    .seg button:last-child { border-radius: 0 4px 4px 0; }
+    .seg button.on { background: #3d7347; }
+    .form { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 7px 10px; align-items: center; font-size: 13px; color: #cdd; }
+    .form > span { color: #9aa3b5; }
+    .form .line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+    .form input[type=range] { width: 150px; }
+    .help { font-size: 12px; color: #9aa3b5; line-height: 1.5; }
+    .err { color: #ff8a7a; font-size: 12px; min-height: 16px; }
+    .msg { font-size: 12px; margin-top: 3px; }
+    .msg.ok { color: #8fd19e; }
+    .msg.bad { color: #ff8a7a; }
+    .problems { margin: 4px 0 10px; padding-left: 18px; font-size: 12px; line-height: 1.5; }
+    .problems li { color: #ff8a7a; }
+    .problems li.info { color: #e6c08a; }
+    .problems li.ok { color: #8fd19e; list-style: none; margin-left: -18px; }
+    .flash { color: #8fd19e; font-size: 12px; }
+    details.ref { margin-top: 12px; }
+    details.ref summary { cursor: pointer; color: #cdd; }
+    details.ref table { border-collapse: collapse; margin: 6px 0 10px; }
+    details.ref td { vertical-align: top; padding: 2px 10px 2px 0; }
+    details.ref td:first-child { white-space: nowrap; }
+    [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1>Synth sounds</h1>
+<p>Every audio object with a <code>synth</code> in <code>world_of_theaya_sounds.js</code>. Click one to open it in the editor below, or start a new one.
+    Your changes stay in this browser until you paste them into the file.</p>
+<div class="err" id="loadErr"></div>
+
+<div class="grid" id="grid"></div>
+<div class="box newrow">
+    <b>New sound</b> from <select id="tpl"></select> <button id="newBtn">Create</button>
+    <button class="alt" id="dupBtn">Copy the open one into a new sound</button>
+</div>
+
+<div class="box" id="editorBox">
+    <h2>Editor: <span id="edName"></span> <span class="state" id="edState"></span></h2>
+    <div class="transport">
+        <button id="play" title="Play the version shown (Space)">▶ Play</button>
+        <button class="alt" id="playRnd" title="Play a version picked at random, the way the game does">▶ Random version</button>
+        <button class="alt" id="playAll" title="Play every version, one after another">▶ Every version</button>
+        <button class="alt" id="stop">■ Stop</button>
+        <label title="Keep playing random versions, the audio object's delay apart"><input type="checkbox" id="repeat"> Repeat</label>
+        <label>Shown: <select id="variant"></select></label>
+        <label title="How loud this page plays">Monitor <input type="range" id="monitor" min="0" max="1" step="0.01"></label>
+        <label title="Play it as loud as the game would, from its volume (squared, like soundGain)"><input type="checkbox" id="atVol"> at its in-game volume</label>
+        <button class="alt" id="wav" title="Download the version shown as a .wav file">Download .wav</button>
+    </div>
+    <canvas id="view" height="400"></canvas>
+    <div class="modes">
+        <span>Dots on the layers change:</span>
+        <label><input type="radio" name="mode" value="env"> timing and volume</label>
+        <label><input type="radio" name="mode" value="pitch"> pitch</label>
+        <label><input type="radio" name="mode" value="filter"> filter</label>
+        <span class="help">Hold Shift for fine steps on a pitch or filter dot. Click the wave to play it. Space plays, Ctrl+Z / Ctrl+Y undo and redo.</span>
+    </div>
+
+    <div class="editor">
+        <div>
+            <h3>Layers <span class="help">(they all play together)</span></h3>
+            <div id="layers"></div>
+            <div class="row">Add a layer:
+                <button class="alt" data-add="sine">+ sine</button><button class="alt" data-add="triangle">+ triangle</button><button class="alt" data-add="square">+ square</button><button class="alt" data-add="saw">+ saw</button><button class="alt" data-add="noise">+ noise</button>
+            </div>
+
+            <h3>Versions</h3>
+            <div class="form">
+                <span>Vary</span>
+                <div class="line"><input type="range" id="sVary" min="0" max="0.5" step="0.01"><input type="number" id="sVaryN" min="0" max="1" step="0.01" placeholder="0"><span class="help" id="varyHint"></span></div>
+                <span>Variants</span>
+                <div class="line"><input type="number" id="sVariants" min="1" max="16" step="1" style="width:100px"><span class="help">how many versions; each play picks one</span></div>
+                <span>Seed</span>
+                <div class="line"><input type="number" id="sSeed" step="1" placeholder="0"><button class="alt" id="reseed">New seed</button><span class="help">other noise and pitch picks</span></div>
+                <span>Length (s)</span>
+                <div class="line"><input type="number" id="sLength" min="0" step="0.01" style="width:100px"><span class="help">blank: until the last layer ends</span></div>
+            </div>
+        </div>
+
+        <div>
+            <h3>The audio object</h3>
+            <div class="form">
+                <span>Name</span><input type="text" id="fName" spellcheck="false">
+                <span>Folder</span><input type="text" id="fFolder" spellcheck="false" placeholder="entity/player">
+                <span>Trigger</span>
+                <div>
+                    <div id="trigOne"><input type="text" id="fTrigger" spellcheck="false" placeholder="player.damage"></div>
+                    <div id="trigSpan" class="line"><span class="mini">start</span><input type="text" id="fStart" spellcheck="false" style="flex:1;width:auto">
+                        <span class="mini">end</span><input type="text" id="fEnd" spellcheck="false" style="flex:1;width:auto" placeholder="!self.trigger.start"></div>
+                    <label class="mini"><input type="checkbox" id="fSpan"> start / end (a looping sound)</label>
+                    <div class="msg" id="trigMsg"></div>
+                </div>
+                <span>Tag</span><input type="text" id="fTag" list="tags" spellcheck="false" placeholder="creature">
+                <span>Volume</span>
+                <div class="line"><input type="range" id="fVol" min="0" max="1" step="0.01"><input type="number" id="fVolN" min="0" max="1" step="0.01" placeholder="1"><span class="help" id="volNote"></span></div>
+                <span>Delay (s)</span>
+                <div class="line"><input type="text" id="fDelay" spellcheck="false" style="width:90px" placeholder="none"><span class="help">-1: once the last play ended; <code>1, 3</code>: 1 to 3 s</span></div>
+                <span>Loop</span>
+                <select id="fLoop">
+                    <option value="">(not set)</option>
+                    <option value="false">false: once per trigger</option>
+                    <option value="true">true: repeats until its end trigger</option>
+                    <option value="other" disabled>something else (in the text below)</option>
+                </select>
+                <span>Proximity</span>
+                <div class="line"><label class="mini"><input type="checkbox" id="fProxy"> heard up to</label><input type="number" id="fRange" min="0" step="1"><span class="mini">cells away</span></div>
+                <span>Rate</span>
+                <div class="line"><input type="number" id="fRate" min="0.1" step="0.05" placeholder="1"><span class="help">playback speed</span></div>
+            </div>
+            <div class="help" id="extraKeys"></div>
+            <datalist id="tags"></datalist>
+
+            <h3>As it goes in <code>THEAYA_SOUNDS</code> <span class="help">(you can also type or paste here)</span></h3>
+            <textarea id="code" spellcheck="false"></textarea>
+            <div class="err" id="err"></div>
+            <div>
+                <button id="copy">Copy</button>
+                <button class="alt" id="undo">Undo</button><button class="alt" id="redo">Redo</button>
+                <button class="alt" id="revert"></button>
+                <span class="flash" id="flash"></span>
+            </div>
+            <div class="row">
+                <label class="mini"><input type="checkbox" id="indent"> indent it for the file</label>
+                <label class="mini"><input type="checkbox" id="oneLine"> one line per layer</label>
+            </div>
+            <ul class="problems" id="problems"></ul>
+            <div class="help" id="pasteHelp"></div>
+
+            <details class="help ref">
+                <summary>What the fields do</summary>
+                <table>
+                    <tr><td colspan="2"><b>The audio object</b> (all of it: <code>WOT_brainstorm/wot_audio_commands.txt</code>)</td></tr>
+                    <tr><td><code>trigger</code></td><td>when it plays, in the trigger language (<code>player.damage</code>, <code>orc.spawn</code>, <code>time.random[10,60]</code>), or <code>{ start, end }</code> for a looping sound</td></tr>
+                    <tr><td><code>loop</code></td><td>false: once per trigger; true: repeats from start until end</td></tr>
+                    <tr><td><code>delay</code></td><td>seconds before it can play again (or between loops); -1 waits for the last play to end</td></tr>
+                    <tr><td><code>volume</code></td><td>its loudest, 0..1 (0.5 sounds about half as loud as 1)</td></tr>
+                    <tr><td><code>proxy</code></td><td><code>{ range }</code>: quieter with distance, not heard past <code>range</code> cells, and from its direction</td></tr>
+                    <tr><td><code>rate</code></td><td>playback speed (2 = twice as fast)</td></tr>
+                    <tr><td><code>tag</code></td><td>its volume slider in Settings &gt; Audio (<code>creature</code>, <code>player</code>, <code>combat</code>, <code>ui</code>...)</td></tr>
+                    <tr><td colspan="2"><b>synth</b> (<code>help('synth')</code> in the browser console)</td></tr>
+                    <tr><td><code>vary</code></td><td>0..1: each version up to this much higher or lower in pitch (0.08 = 8%)</td></tr>
+                    <tr><td><code>variants</code></td><td>how many versions (1..16; 4 with <code>vary</code>, else 1); version 0 is exactly as written</td></tr>
+                    <tr><td><code>length</code></td><td>seconds (cuts the layers off, or adds silence)</td></tr>
+                    <tr><td><code>seed</code></td><td>changes the random noise and pitch picks</td></tr>
+                    <tr><td colspan="2"><b>A layer</b></td></tr>
+                    <tr><td><code>wave</code></td><td>sine = pure, triangle = soft, square = buzzy, saw = bright, noise = hiss / hits / thumps</td></tr>
+                    <tr><td><code>freq</code></td><td>pitch in Hz (440 = the A above middle C), or <code>[from, to]</code> to slide</td></tr>
+                    <tr><td><code>glide</code></td><td>how freq slides: exp (even to the ear, the default) or linear</td></tr>
+                    <tr><td><code>duty</code></td><td>square only: the share of each wave that's up (0.5; 0.1 = thin and nasal)</td></tr>
+                    <tr><td><code>delay</code></td><td>seconds after the sound starts before this layer starts</td></tr>
+                    <tr><td><code>attack</code> / <code>hold</code> / <code>decay</code></td><td>seconds to fade in (0.005), stay at full volume (0), and fade out to silence (0.2)</td></tr>
+                    <tr><td><code>volume</code></td><td>0..1; layers that add up past full turn the whole sound down</td></tr>
+                    <tr><td><code>filter</code></td><td>lowpass muffles (keeps what's below freq), highpass thins (keeps above), bandpass keeps around freq; freq can slide; q = sharpness (0.707)</td></tr>
+                </table>
+            </details>
+        </div>
+    </div>
+</div>
+
+<script src="../libs/MAL_Graphics_Engine.js"></script>
+<script src="../world_of_theaya_sounds.js"></script>
+<script>
+(() => {
+    'use strict';
+    const $ = (id) => document.getElementById(id);
+    if (typeof MALEngine === 'undefined' || !MALEngine.synth) {
+        $('loadErr').textContent = "libs/MAL_Graphics_Engine.js didn't load, so nothing can be made or played.";
+        return;
+    }
+    const SY = MALEngine.synth;
+    let HAVE_SOUNDS = false;
+    try { HAVE_SOUNDS = typeof THEAYA_SOUNDS === 'object' && typeof eachSoundConfig === 'function'; } catch (e) { /* the file stopped half way */ }
+    const has = (name) => typeof window[name] === 'function';     // the sounds file's helpers (plain function declarations)
+    const HAVE = { read: has('readSoundTrigger'), check: has('checkSoundTriggers'), gain: has('soundGain'), top: has('soundTopVolume'), tags: has('soundTagTops') };
+
+    const LS_KEY = 'male.synthEditor';
+    const COLORS = ['#ffb454', '#59c2ff', '#aad94c', '#f07178', '#d2a6ff', '#95e6cb', '#e6c08a', '#ff8f40'];
+    const color = (i) => COLORS[i % COLORS.length];
+    // the order keys are written in (a key the order doesn't name keeps its place, after these)
+    const CFG_ORDER = ['loop', 'trigger', 'delay', 'proxy', 'rate', 'volume', 'tag', 'exclusive', 'priority', 'method', 'synth'];
+    const SPEC_ORDER = ['vary', 'variants', 'length', 'seed', 'layers'];
+    const LAYER_ORDER = ['wave', 'freq', 'glide', 'duty', 'delay', 'attack', 'hold', 'decay', 'volume', 'filter'];
+    const FILTER_ORDER = ['type', 'freq', 'q'];
+    const FORM_KEYS = ['loop', 'trigger', 'delay', 'proxy', 'rate', 'volume', 'tag', 'synth'];
+    const AUDIO_KEYS = ['loop', 'trigger', 'delay', 'proxy', 'rate', 'volume', 'tag', 'exclusive', 'priority', 'method', 'synth', 'layers'];
+    const FILTER_FREQ = { lowpass: 2000, highpass: 1000, bandpass: 800 };
+    const TAGS = ['footsteps', 'combat', 'creature', 'player', 'block', 'item', 'weather', 'ambient', 'event', 'ui'];
+
+    // ---------------- templates for a new sound ----------------
+    const TEMPLATES = [
+        { label: 'A plain tone', name: 'tone', synth: { layers: [{ wave: 'sine', freq: 440, attack: 0.005, decay: 0.3, volume: 0.8 }] } },
+        { label: 'Hit (a thump)', name: 'hit', synth: { vary: 0.1, layers: [
+            { _note: 'the body: a low tone dropping', wave: 'triangle', freq: [220, 70], attack: 0.002, decay: 0.15, volume: 0.6 },
+            { _note: 'the impact: a short burst of noise', wave: 'noise', attack: 0.001, decay: 0.06, volume: 0.35, filter: { type: 'lowpass', freq: [3000, 600] } }] } },
+        { label: 'Zap', name: 'zap', synth: { vary: 0.08, layers: [
+            { wave: 'square', freq: [1400, 180], duty: 0.3, attack: 0.002, decay: 0.25, volume: 0.5, filter: { type: 'lowpass', freq: [5000, 800] } }] } },
+        { label: 'Pickup (two blips)', name: 'pickup', synth: { layers: [
+            { _note: 'the first blip', wave: 'square', freq: 988, attack: 0.002, hold: 0.05, decay: 0.03, volume: 0.4 },
+            { _note: 'the second blip, higher', wave: 'square', freq: 1319, delay: 0.07, attack: 0.002, hold: 0.1, decay: 0.2, volume: 0.4 }] } },
+        { label: 'Jump', name: 'jump', synth: { layers: [
+            { wave: 'square', freq: [260, 620], glide: 'linear', duty: 0.25, attack: 0.003, hold: 0.04, decay: 0.14, volume: 0.45 }] } },
+        { label: 'Explosion', name: 'explosion', synth: { vary: 0.1, layers: [
+            { _note: 'the blast: noise closing down', wave: 'noise', attack: 0.003, hold: 0.05, decay: 0.9, volume: 0.55, filter: { type: 'lowpass', freq: [2400, 90] } },
+            { _note: 'the boom underneath', wave: 'sine', freq: [110, 35], attack: 0.004, decay: 0.7, volume: 0.45 }] } },
+        { label: 'Click (menus)', name: 'click', synth: { layers: [
+            { wave: 'sine', freq: [2200, 1600], attack: 0.001, decay: 0.03, volume: 0.5 },
+            { wave: 'noise', attack: 0.001, decay: 0.015, volume: 0.25, filter: { type: 'highpass', freq: 3000 } }] } },
+        { label: 'Footstep', name: 'step', synth: { vary: 0.15, variants: 6, layers: [
+            { _note: 'a soft scuff', wave: 'noise', attack: 0.004, decay: 0.08, volume: 0.6, filter: { type: 'bandpass', freq: [700, 300], q: 1.2 } },
+            { _note: 'the heel', wave: 'sine', freq: [140, 60], attack: 0.002, decay: 0.05, volume: 0.4 }] } },
+        { label: 'Whoosh', name: 'whoosh', synth: { vary: 0.12, layers: [
+            { wave: 'noise', attack: 0.12, decay: 0.25, volume: 0.6, filter: { type: 'bandpass', freq: [400, 2200], q: 2 } }] } },
+        { label: 'Chime', name: 'chime', synth: { layers: [
+            { wave: 'sine', freq: 880, attack: 0.002, decay: 1.2, volume: 0.6 },
+            { _note: 'a bright overtone that fades sooner', wave: 'sine', freq: 2340, attack: 0.002, decay: 0.5, volume: 0.25 }] } },
+        { label: 'Growl', name: 'growl', synth: { vary: 0.1, layers: [
+            { wave: 'saw', freq: [95, 70], attack: 0.06, hold: 0.25, decay: 0.3, volume: 0.4, filter: { type: 'lowpass', freq: [700, 350], q: 1.5 } },
+            { _note: 'the rasp', wave: 'noise', attack: 0.05, hold: 0.2, decay: 0.3, volume: 0.2, filter: { type: 'bandpass', freq: 500, q: 1.5 } }] } },
+    ];
+
+    // ---------------- values, and how they're written ----------------
+    const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+    function clone(v) {              // a deep copy that keeps functions (a proxy's curve)
+        if (Array.isArray(v)) return v.map(clone);
+        if (isObj(v)) { const o = {}; for (const k of Object.keys(v)) o[k] = clone(v[k]); return o; }
+        return v;
+    }
+    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+    const round = (v, per) => Math.round(v * per) / per;
+    const fmtNum = (n) => { const r = +(+n).toFixed(4); return Object.is(r, -0) ? '0' : String(r); };
+    const quote = (s) => "'" + String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r?\n/g, '\\n') + "'";
+    const fmtKey = (k) => /^[A-Za-z_$][\w$]*$/.test(k) ? k : quote(k);
+    const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+    const num = (raw) => raw === '' || raw == null ? null : Number(raw);       // '' -> null, 'x' -> NaN
+    function inline(v) {             // a value on one line, the way THEAYA_SOUNDS writes it
+        if (v === null) return 'null';
+        if (typeof v === 'number') return isFinite(v) ? fmtNum(v) : String(v);
+        if (typeof v === 'string') return quote(v);
+        if (typeof v === 'boolean') return String(v);
+        if (typeof v === 'function') return String(v);
+        if (Array.isArray(v)) return '[' + v.map(inline).join(', ') + ']';
+        if (isObj(v)) {
+            const ks = Object.keys(v).filter((k) => v[k] !== undefined && k[0] !== '_');
+            return ks.length ? '{ ' + ks.map((k) => fmtKey(k) + ':' + inline(v[k])).join(', ') + ' }' : '{}';
+        }
+        return 'undefined';
+    }
+    function orderedKeys(obj, order) {
+        const ks = Object.keys(obj).filter((k) => obj[k] !== undefined && k[0] !== '_');
+        return order.filter((k) => ks.includes(k)).concat(ks.filter((k) => !order.includes(k)));
+    }
+    /** Sets obj[key] (undefined deletes it); a new key goes where `order` puts it among the keys already there. */
+    function setKey(obj, key, val, order) {
+        if (val === undefined) { delete obj[key]; return; }
+        if (key in obj) { obj[key] = val; return; }
+        const ks = Object.keys(obj), mine = order.indexOf(key);
+        let at = ks.length;
+        if (mine >= 0) for (let i = 0; i < ks.length; i++) if (order.indexOf(ks[i]) > mine) { at = i; break; }
+        const rest = ks.slice(at).map((k) => [k, obj[k]]);
+        for (const [k] of rest) delete obj[k];
+        obj[key] = val;
+        for (const [k, v] of rest) obj[k] = v;
+    }
+    /** A layer's keys as written: in a fixed order, leaving out the ones that do nothing for its wave. */
+    const layerKeys = (L) => orderedKeys(L, LAYER_ORDER).filter((k) =>
+        !(L.wave === 'noise' && (k === 'freq' || k === 'glide')) && !(k === 'duty' && L.wave !== 'square'));
+    const filterText = (F) => '{ ' + orderedKeys(F, FILTER_ORDER).map((k) => fmtKey(k) + ':' + inline(F[k])).join(', ') + ' }';
+    const fieldText = (L, k) => fmtKey(k) + ':' + (k === 'filter' && isObj(L.filter) ? filterText(L.filter) : inline(L[k]));
+
+    /** How deep the entry sits in THEAYA_SOUNDS (4 spaces each): its folders, plus the atlas list for an atlas entry. */
+    const depthOf = (st) => (st.folder ? st.folder.split('/').filter(Boolean).length : 0) + 1 + (st.atlas ? 1 : 0);
+    /** The entry as it goes in THEAYA_SOUNDS: 'name': { ...the audio object..., synth:{ ..., layers:[ ... ] } }, */
+    function entryText(st, indent) {
+        const T = '    ', cfg = st.cfg, out = [];
+        out.push(st.atlas ? '{' : fmtKey(st.name || 'new.synth') + ': {');
+        for (const k of Object.keys(cfg)) if (k !== 'synth' && cfg[k] !== undefined) out.push(T + fmtKey(k) + ':' + inline(cfg[k]) + ',');
+        const s = cfg.synth;
+        if (isObj(s)) {
+            out.push(T + 'synth:{');
+            for (const k of Object.keys(s)) if (k !== 'layers' && s[k] !== undefined && k[0] !== '_') out.push(T + T + fmtKey(k) + ':' + inline(s[k]) + ',');
+            out.push(T + T + 'layers:[');
+            const P = T + T + T;
+            for (const L of (Array.isArray(s.layers) ? s.layers : [])) {
+                if (!isObj(L)) { out.push(P + inline(L) + ','); continue; }
+                if (L._note) out.push(P + '// ' + L._note);
+                const ks = layerKeys(L);
+                if (prefs.oneLine) { out.push(P + '{ ' + ks.map((k) => fieldText(L, k)).join(', ') + ' },'); continue; }
+                out.push(P + '{');
+                for (const k of ks) {
+                    if (k === 'filter' && isObj(L.filter)) {
+                        out.push(P + T + 'filter:{');
+                        for (const fk of orderedKeys(L.filter, FILTER_ORDER)) out.push(P + T + T + fmtKey(fk) + ':' + inline(L.filter[fk]) + ',');
+                        out.push(P + T + '},');
+                    } else out.push(P + T + fieldText(L, k) + ',');
+                }
+                out.push(P + '},');
+            }
+            out.push(T + T + '],');
+            out.push(T + '},');
+        }
+        out.push('},');
+        const pad = indent ? ' '.repeat(depthOf(st) * 4) : '';
+        return out.map((l) => pad + l).join('\n');
+    }
+
+    /** The comments written above each layer of `layers:[ ... ]` (a layer's note), in layer order. */
+    function layerNotes(text) {
+        const m = /\blayers['"]?\s*:\s*\[/.exec(text);
+        if (!m) return [];
+        const notes = [];
+        let i = m.index + m[0].length, depth = 0, idx = -1, pending = [], sameLine = false;
+        while (i < text.length) {
+            const c = text[i], n = text[i + 1];
+            if (c === '/' && n === '/') {
+                let j = text.indexOf('\n', i); if (j < 0) j = text.length;
+                const s = text.slice(i + 2, j).trim();
+                if (depth === 0 && s) { if (sameLine && idx >= 0 && !notes[idx]) notes[idx] = s; else pending.push(s); }
+                i = j; continue;
+            }
+            if (c === '/' && n === '*') {
+                let j = text.indexOf('*/', i + 2); if (j < 0) j = text.length;
+                const s = text.slice(i + 2, j).replace(/^\s*\*+/gm, '').replace(/\s+/g, ' ').trim();
+                if (depth === 0 && s) pending.push(s);
+                i = j + 2; continue;
+            }
+            if (c === '"' || c === "'" || c === '`') {
+                let j = i + 1;
+                while (j < text.length && text[j] !== c) j += text[j] === '\\' ? 2 : 1;
+                i = j + 1; continue;
+            }
+            if (c === '\n') sameLine = false;
+            if (c === '{' || c === '[' || c === '(') {
+                if (depth === 0 && c === '{') { idx++; notes[idx] = pending.join(' '); pending = []; }
+                depth++;
+            } else if (c === '}' || c === ']' || c === ')') {
+                if (depth === 0) break;
+                if (--depth === 0) sameLine = true;
+            }
+            i++;
+        }
+        return notes;
+    }
+
+    /** Reads an entry (or just an audio object, or just a synth spec) from text -> { name, cfg, specOnly }. */
+    function parseEntry(text) {
+        const src = text.trim().replace(/,\s*$/, '');
+        if (!src) throw new Error('the box is empty');
+        let obj;
+        try { obj = new Function('"use strict"; return {' + src + '\n}')(); }        // 'name': { ... }
+        catch (e1) {
+            try { obj = new Function('"use strict"; return (' + src + '\n)')(); }    // a bare { ... }
+            catch (e2) { throw e1; }
+        }
+        if (!isObj(obj)) throw new Error('it should be an audio object: { ..., synth:{ layers:[...] } }');
+        let name = null, cfg = obj;
+        const ks = Object.keys(obj);
+        if (ks.length === 1 && isObj(obj[ks[0]]) && !AUDIO_KEYS.includes(ks[0])) { name = ks[0]; cfg = obj[ks[0]]; }
+        const specOnly = !isObj(cfg.synth) && Array.isArray(cfg.layers);
+        if (!specOnly && !isObj(cfg.synth)) throw new Error('it has no synth:{ layers:[...] }');
+        const spec = specOnly ? cfg : cfg.synth;
+        if (!Array.isArray(spec.layers)) throw new Error('its synth has no layers:[...] list');
+        if (!spec.layers.length) throw new Error('its layers:[...] list is empty (a synth needs at least one layer)');
+        spec.layers.forEach((L, i) => { if (!isObj(L)) throw new Error('layer ' + (i + 1) + " isn't an object { wave, freq, ... }"); });
+        const notes = layerNotes(text);
+        spec.layers.forEach((L, i) => { if (notes[i]) L._note = notes[i]; });
+        return { name, cfg, specOnly };
+    }
+
+    // ---------------- the synth's numbers (as the library works them out) ----------------
+    const pairOf = (v, d) => Array.isArray(v) ? [Number(v[0]), Number(v[1] ?? v[0])] : [Number(v ?? d), Number(v ?? d)];
+    const slide = (a, b, x, exp) => exp && a > 0 && b > 0 ? a * Math.pow(b / a, x) : a + (b - a) * x;
+    function timesOf(L) {
+        const n = (v, d) => { v = v == null ? d : Number(v); return isFinite(v) && v > 0 ? v : 0; };
+        const delay = n(L.delay, 0), attack = n(L.attack, 0.005), hold = n(L.hold, 0), decay = Math.max(0.001, n(L.decay, 0.2));
+        return { delay, attack, hold, decay, end: delay + attack + hold + decay };
+    }
+    const layersEnd = (s) => Math.max(0.01, ...s.layers.filter(isObj).map((L) => timesOf(L).end));
+    const heard = (L, ls) => ls.some((x) => x._solo) ? !!L._solo : !L._mute;
+    const audible = (s) => Object.assign({}, s, { layers: s.layers.filter((L) => isObj(L) && heard(L, s.layers)) });
+    const NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+    const noteName = (f) => {
+        if (!(f > 0)) return '';
+        const n = Math.round(12 * Math.log2(f / 440)) + 69;
+        return NOTES[((n % 12) + 12) % 12] + (Math.floor(n / 12) - 1);
+    };
+
+    // ---------------- sounds: the file's, and the ones made here ----------------
+    let store = { v: 1, drafts: {}, next: 1, prefs: {} };
+    try { const s = JSON.parse(localStorage.getItem(LS_KEY) || 'null'); if (s && s.v === 1) store = Object.assign(store, s); } catch (e) { /* no storage */ }
+    const prefs = Object.assign({ indent: true, oneLine: false, monitor: 0.8, atVol: true, mode: 'env', last: null }, store.prefs);
+    const entries = [];        // { id, fileSt (null for a new one), st: { name, folder, atlas, cfg }, undo, redo, ... }
+    let cur = null;
+    const makeEntry = (id, fileSt, st) => ({ id, fileSt, st, undo: [], redo: [], last: 0, sel: 0, variant: 0, card: null, cardTimer: 0 });
+    const layersOf = (st) => st.cfg.synth.layers;
+    const isEdited = (e) => !e.fileSt || entryText(e.st, false) !== entryText(e.fileSt, false);
+
+    const loadErrors = (window._loadErrors || []).slice();
+    if (HAVE_SOUNDS) {
+        const atlasN = {};
+        try {
+            eachSoundConfig((cfg, path, atlas) => {
+                const n = atlas ? (atlasN[path] = (atlasN[path] ?? -1) + 1) : 0;
+                if (!('synth' in cfg)) return;
+                const slash = path.lastIndexOf('/');
+                const id = atlas ? path + '/atlas[' + n + ']' : path;
+                const st = atlas ? { name: '', folder: path, atlas: true, cfg: clone(cfg) }
+                                 : { name: path.slice(slash + 1), folder: slash < 0 ? '' : path.slice(0, slash), atlas: false, cfg: clone(cfg) };
+                const s = st.cfg.synth;
+                if (!isObj(s) || !Array.isArray(s.layers) || !s.layers.length || !s.layers.every(isObj)) {
+                    loadErrors.push(id + ": its synth isn't { layers:[ {...}, ... ] }, so it isn't listed");
+                    return;
+                }
+                entries.push(makeEntry(id, st, clone(st)));
+            });
+        } catch (e) { loadErrors.push('Reading THEAYA_SOUNDS: ' + e.message); }
+    } else loadErrors.unshift("world_of_theaya_sounds.js didn't load, so only the sounds made on this page are listed.");
+
+    for (const [id, d] of Object.entries(store.drafts || {})) {     // changes kept from earlier visits
+        let r;
+        try { r = parseEntry(d.text); } catch (e) { loadErrors.push(`Your changes to ${id} couldn't be read back (${e.message}).`); continue; }
+        if (r.specOnly) continue;
+        const st = { name: r.name ?? d.name ?? '', folder: d.folder || '', atlas: !!d.atlas, cfg: r.cfg };
+        const e = entries.find((x) => x.id === id);
+        if (e) e.st = st;
+        else entries.push(makeEntry(id, null, st));      // a new sound (or one the file doesn't have now)
+    }
+
+    let saveTimer = 0;
+    const saveSoon = () => { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 300); };
+    function saveNow() {
+        clearTimeout(saveTimer);
+        const drafts = {};
+        for (const e of entries) if (isEdited(e)) drafts[e.id] = { name: e.st.name, folder: e.st.folder, atlas: !!e.st.atlas, text: entryText(e.st, false) };
+        store.drafts = drafts; store.prefs = prefs;
+        try { localStorage.setItem(LS_KEY, JSON.stringify(store)); } catch (e) { /* storage off or full: changes last until the page closes */ }
+    }
+    addEventListener('pagehide', saveNow);
+
+    // ---------------- the list ----------------
+    function addCard(e) {
+        const d = document.createElement('div');
+        d.className = 'cell';
+        d.innerHTML = '<canvas width="440" height="80"></canvas><button class="play" title="Play a random version">▶</button>'
+            + '<div class="name"><span class="nm"></span><span class="badge"></span></div>'
+            + '<div class="info folder"></div><div class="info trig"></div><div class="info tagline"></div>';
+        d.addEventListener('click', (ev) => { if (ev.target.closest('.play')) playSpec(e, randomVariant(e), null); else open(e, true); });
+        e.card = d;
+        $('grid').appendChild(d);
+        updateCard(e);
+    }
+    function updateCard(e) {
+        const d = e.card; if (!d) return;
+        const st = e.st, c = st.cfg, s = c.synth;
+        d.classList.toggle('sel', e === cur);
+        d.querySelector('.nm').textContent = st.atlas ? 'atlas entry' : (st.name || '(no name)');
+        const b = d.querySelector('.badge');
+        b.hidden = !isEdited(e);
+        b.textContent = e.fileSt ? 'changed' : 'new';
+        b.className = 'badge' + (e.fileSt ? '' : ' new');
+        d.querySelector('.folder').textContent = st.folder ? st.folder.split('/').join(' / ') : '(no folder yet)';
+        d.querySelector('.trig').textContent = c.trigger == null ? 'no trigger' : typeof c.trigger === 'string' ? c.trigger : inline(c.trigger);
+        const n = s.layers.length, v = SY.variants(s);
+        d.querySelector('.tagline').textContent = [c.tag ? 'tag ' + c.tag : 'no tag',
+            'volume ' + (isObj(c.volume) ? 'by type' : fmtNum(c.volume ?? 1)), n + (n === 1 ? ' layer' : ' layers'), v + (v === 1 ? ' version' : ' versions')].join(' · ');
+        const cv = d.querySelector('canvas'), cx = cv.getContext('2d');
+        cx.clearRect(0, 0, cv.width, cv.height);
+        if (SY.problems(s).length) { cx.fillStyle = '#ff8a7a'; cx.font = '22px sans-serif'; cx.fillText("has problems: can't play", 12, 50); return; }
+        const r = SY.render(s, 0), smp = r.samples, mid = cv.height / 2, cols = cv.width;
+        const T = Math.max(0.05, smp.length / r.rate) * 1.05;
+        cx.fillStyle = '#9fc3ff';
+        for (let x = 0; x < cols; x++) {
+            const a = Math.floor(x / cols * T * r.rate), z = Math.min(smp.length, Math.floor((x + 1) / cols * T * r.rate));
+            if (a >= smp.length) break;
+            let lo = 0, hi = 0;
+            for (let i = a; i < Math.max(z, a + 1); i++) { const q = smp[i]; if (q < lo) lo = q; if (q > hi) hi = q; }
+            cx.fillRect(x, mid - hi * (mid - 3), 1, Math.max(1, (hi - lo) * (mid - 3)));
+        }
+    }
+    const cardSoon = (e) => { clearTimeout(e.cardTimer); e.cardTimer = setTimeout(() => updateCard(e), 250); };
+
+    function uniqueName(folder, base) {
+        const taken = (n) => entries.some((e) => !e.st.atlas && e.st.folder === folder && e.st.name === n);
+        let name = base + '.synth';
+        for (let i = 2; taken(name); i++) name = base + '_' + i + '.synth';
+        return name;
+    }
+    function addNew(st) {
+        const e = makeEntry('new:' + store.next++, null, st);
+        entries.push(e);
+        addCard(e);
+        open(e, true);
+        saveSoon();
+    }
+    function deleteEntry(e) {
+        const i = entries.indexOf(e);
+        if (i < 0) return;
+        if (player.entry === e) stopAudio();
+        entries.splice(i, 1);
+        if (e.card) e.card.remove();
+        if (cur === e) { const next = entries[Math.min(i, entries.length - 1)]; if (next) open(next); else newFromTemplate(1); }
+        saveNow();
+    }
+    function newFromTemplate(ti) {
+        const t = TEMPLATES[ti] || TEMPLATES[0];
+        addNew({ name: uniqueName('', t.name), folder: '', atlas: false, cfg: { loop: false, volume: 0.5, synth: clone(t.synth) } });
+    }
+
+    // ---------------- the editor: opening a sound, undo ----------------
+    function open(e, scroll) {
+        cur = e;
+        prefs.last = e.id;
+        for (const x of entries) if (x.card) x.card.classList.toggle('sel', x === e);
+        fixSel();
+        buildLayers();
+        writeCode(true);
+        syncForm();
+        scheduleRender();
+        saveSoon();
+        if (scroll) $('editorBox').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    const fixSel = () => { cur.sel = clamp(cur.sel | 0, 0, layersOf(cur.st).length - 1); };
+    /** Call before changing cur.st: changes close together are one undo step (force: always a new step). */
+    function beginChange(force) {
+        const now = performance.now();
+        if (force || now - cur.last > 800) {
+            cur.undo.push(clone(cur.st));
+            if (cur.undo.length > 300) cur.undo.shift();
+            cur.redo.length = 0;
+        }
+        cur.last = now;
+    }
+    function undo() { if (!cur.undo.length) return; cur.redo.push(clone(cur.st)); cur.st = cur.undo.pop(); cur.last = 0; fixSel(); changed({ structure: true }); }
+    function redo() { if (!cur.redo.length) return; cur.undo.push(clone(cur.st)); cur.st = cur.redo.pop(); cur.last = 0; fixSel(); changed({ structure: true }); }
+
+    /** After any change to cur.st: the text, the form, the picture, the list and the saved copy follow. */
+    function changed(o = {}) {
+        if (o.structure) buildLayers();
+        if (!o.fromCode) writeCode();
+        syncForm();
+        scheduleRender();
+        cardSoon(cur);
+        saveSoon();
+    }
+
+    // ---------------- the text box ----------------
+    let codeBad = false;
+    function writeCode(force) {
+        const ta = $('code');
+        if (!force && document.activeElement === ta) return;
+        ta.value = entryText(cur.st, prefs.indent);
+        codeBad = false;
+        $('err').textContent = '';
+    }
+    function readCode() {
+        let r;
+        try { r = parseEntry($('code').value); }
+        catch (e) { codeBad = true; $('err').textContent = "Can't read it: " + e.message; return; }
+        codeBad = false;
+        $('err').textContent = '';
+        beginChange();
+        const old = layersOf(cur.st);
+        let cfg = r.cfg;
+        if (r.specOnly) { cfg = clone(cur.st.cfg); delete cfg.synth; cfg.synth = r.cfg; }
+        cfg.synth.layers.forEach((L, i) => { if (old[i] && old[i]._mute) L._mute = true; if (old[i] && old[i]._solo) L._solo = true; });
+        const structure = cfg.synth.layers.length !== old.length;
+        cur.st.cfg = cfg;
+        if (r.name != null && !cur.st.atlas) cur.st.name = r.name;
+        fixSel();
+        changed({ fromCode: true, structure });
+    }
+    $('code').addEventListener('input', readCode);
+    $('code').addEventListener('blur', () => { if (!codeBad) writeCode(true); });
+
+    // ---------------- the form ----------------
+    const setVal = (id, v) => { const e = typeof id === 'string' ? $(id) : id; v = String(v); if (e !== document.activeElement && e.value !== v) e.value = v; };
+    const setChk = (id, on) => { $(id).checked = !!on; };
+    const cfgOf = () => cur.st.cfg;
+    const specOf = () => cur.st.cfg.synth;
+
+    function syncForm() { syncTitle(); syncSound(); syncSpec(); syncLayers(); syncVariants(); }
+
+    function syncTitle() {
+        const st = cur.st;
+        $('edName').textContent = (st.atlas ? 'an atlas entry' : (st.name || '(no name)')) + (st.folder ? '  in ' + st.folder.split('/').join(' / ') : '');
+        $('edState').textContent = !cur.fileSt ? '• new: not in the file yet (kept in this browser)'
+            : isEdited(cur) ? '• changed (kept in this browser until you paste it into the file)' : '';
+        $('revert').textContent = cur.fileSt ? "Back to the file's version" : 'Delete this new sound';
+        $('revert').disabled = !!cur.fileSt && !isEdited(cur);
+        $('undo').disabled = !cur.undo.length;
+        $('redo').disabled = !cur.redo.length;
+        const depth = depthOf(st);
+        $('indent').parentElement.title = 'Starts every line with ' + depth * 4 + ' spaces, its depth in THEAYA_SOUNDS';
+        const where = (st.folder ? st.folder.split('/') : []).map((f) => '<code>' + esc(f) + '</code>').join(' → ');
+        const fileName = cur.fileSt && !cur.fileSt.atlas ? cur.fileSt.name : null;
+        $('pasteHelp').innerHTML = cur.fileSt
+            ? (st.atlas
+                ? `To keep it, paste it over this entry of the <code>atlas</code> list in ${where} (<code>THEAYA_SOUNDS</code>, <code>world_of_theaya_sounds.js</code>).`
+                : `To keep it, paste it over the <code>${esc(quote(fileName))}</code> entry in ${where} (<code>THEAYA_SOUNDS</code>, <code>world_of_theaya_sounds.js</code>):
+                   select its whole lines, from <code>${esc(quote(fileName))}: {</code> down to its closing <code>},</code>, then paste.`)
+                + ' The file\'s other comments in that entry aren\'t kept (only the notes above the layers), so copy them back if you want them.'
+            : `To add it to the game, paste it into <code>THEAYA_SOUNDS</code> (<code>world_of_theaya_sounds.js</code>)` +
+              (st.folder ? ` inside the folder ${where}, with its files (they come before its sub-folders).` : '. Fill in Folder first, so it lands in the right place with the right indent.') +
+              ' The game makes it at load, no audio file needed.';
+    }
+
+    function syncSound() {
+        const st = cur.st, c = st.cfg;
+        setVal('fName', st.atlas ? '' : st.name);
+        $('fName').disabled = st.atlas;
+        $('fName').placeholder = st.atlas ? 'an atlas entry has no name' : 'hurt.synth';
+        setVal('fFolder', st.folder);
+        const t = c.trigger, span = isObj(t);
+        setChk('fSpan', span);
+        $('trigOne').hidden = span;
+        $('trigSpan').hidden = !span;
+        if (span) { setVal('fStart', t.start == null ? '' : String(t.start)); setVal('fEnd', t.end == null ? '' : String(t.end)); }
+        else setVal('fTrigger', t == null ? '' : String(t));
+        let msg = '', bad = false;
+        if (t == null) msg = 'No trigger: the game never plays it.';
+        else if (HAVE.read) { try { readSoundTrigger(t); msg = '✓ reads fine'; } catch (e) { msg = e.message; bad = true; } }
+        $('trigMsg').textContent = msg;
+        $('trigMsg').className = 'msg ' + (bad ? 'bad' : t == null ? '' : 'ok');
+        for (const id of ['fTrigger', 'fStart']) $(id).classList.toggle('bad', bad);
+        setVal('fTag', c.tag == null ? '' : String(c.tag));
+        const vo = isObj(c.volume);
+        $('fVol').disabled = $('fVolN').disabled = vo;
+        setVal('fVol', vo ? 1 : fmtNum(Number(c.volume ?? 1) || 0));
+        setVal('fVolN', vo || c.volume == null ? '' : fmtNum(c.volume));
+        $('volNote').textContent = vo ? 'by type: ' + inline(c.volume) + ' (change it in the text below)' : c.volume == null ? 'not set: 1' : '';
+        setVal('fDelay', c.delay == null ? '' : Array.isArray(c.delay) ? c.delay.join(', ') : String(c.delay));
+        setVal('fLoop', c.loop == null ? '' : c.loop === true ? 'true' : c.loop === false ? 'false' : 'other');
+        setChk('fProxy', isObj(c.proxy));
+        $('fRange').disabled = !isObj(c.proxy);
+        setVal('fRange', isObj(c.proxy) && c.proxy.range != null ? String(c.proxy.range) : '');
+        setVal('fRate', c.rate == null ? '' : String(c.rate));
+        const extra = Object.keys(c).filter((k) => !FORM_KEYS.includes(k));
+        const deep = isObj(c.proxy) && Object.keys(c.proxy).some((k) => k !== 'range');
+        $('extraKeys').innerHTML = extra.length || deep
+            ? 'Also in it, kept as it is: ' + extra.concat(deep ? ['proxy.' + Object.keys(c.proxy).filter((k) => k !== 'range').join(' / ')] : []).map((k) => '<code>' + esc(k) + '</code>').join(', ') + ' (change these in the text below).'
+            : '';
+    }
+
+    function syncSpec() {
+        const s = specOf();
+        setVal('sVary', fmtNum(Number(s.vary) || 0));
+        setVal('sVaryN', s.vary == null ? '' : fmtNum(s.vary));
+        $('varyHint').textContent = Number(s.vary) > 0 ? 'each version up to ' + round(s.vary * 100, 10) + '% higher or lower' : 'every version at the same pitch';
+        setVal('sVariants', s.variants == null ? '' : fmtNum(s.variants));
+        $('sVariants').placeholder = 'auto: ' + SY.variants(Object.assign({}, s, { variants: undefined }));
+        setVal('sSeed', s.seed == null ? '' : fmtNum(s.seed));
+        setVal('sLength', s.length == null ? '' : fmtNum(s.length));
+        $('sLength').placeholder = 'auto: ' + fmtNum(round(layersEnd(s), 1000));
+    }
+
+    function syncVariants() {
+        const n = SY.variants(specOf()), sel = $('variant');
+        if (cur.variant >= n) cur.variant = 0;
+        if (sel.options.length !== n) {
+            sel.innerHTML = '';
+            for (let i = 0; i < n; i++) sel.add(new Option(i ? 'version ' + i : 'version 0 (as written)', i));
+        }
+        sel.value = String(cur.variant);
+        $('playRnd').disabled = $('playAll').disabled = n < 2;
+    }
+
+    // the audio object's fields
+    function bind(id, fn, ev = 'input') {
+        $(id).addEventListener(ev, () => { const e = $(id); beginChange(); fn(e.type === 'checkbox' ? e.checked : e.value); changed(); });
+    }
+    const setCfg = (k, v) => setKey(cfgOf(), k, v, CFG_ORDER);
+    bind('fName', (v) => { if (!cur.st.atlas) cur.st.name = v.trim(); });
+    bind('fFolder', (v) => { cur.st.folder = v.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, ''); });
+    bind('fTrigger', (v) => setCfg('trigger', v.trim() || undefined));
+    bind('fSpan', (on) => {
+        const t = cfgOf().trigger;
+        if (on) setCfg('trigger', { start: typeof t === 'string' ? t : '' });
+        else setCfg('trigger', isObj(t) && t.start ? String(t.start) : undefined);
+    }, 'change');
+    bind('fStart', (v) => { const t = isObj(cfgOf().trigger) ? cfgOf().trigger : {}; t.start = v.trim(); setCfg('trigger', t); });
+    bind('fEnd', (v) => { const t = isObj(cfgOf().trigger) ? cfgOf().trigger : { start: '' }; if (v.trim()) t.end = v.trim(); else delete t.end; setCfg('trigger', t); });
+    bind('fTag', (v) => setCfg('tag', v.trim() || undefined));
+    bind('fVol', (v) => setCfg('volume', round(+v, 100)));
+    bind('fVolN', (v) => { const n = num(v); if (n == null) setCfg('volume', undefined); else if (isFinite(n)) setCfg('volume', n); });
+    bind('fDelay', (v) => {
+        const s = v.replace(/[[\]]/g, '').trim();
+        if (!s) return setCfg('delay', undefined);
+        const parts = s.split(/[\s,]+/).filter(Boolean).map(Number);
+        if (parts.every((x) => isFinite(x))) setCfg('delay', parts.length > 1 ? parts.slice(0, 2) : parts[0]);
+    });
+    bind('fLoop', (v) => { if (v !== 'other') setCfg('loop', v === '' ? undefined : v === 'true'); }, 'change');
+    bind('fProxy', (on) => {
+        const p = cfgOf().proxy;
+        if (on) setCfg('proxy', cur.oldProxy || { range: Number($('fRange').value) || 8 });
+        else { if (isObj(p)) cur.oldProxy = p; setCfg('proxy', undefined); }
+    }, 'change');
+    bind('fRange', (v) => { const n = num(v); if (n == null || !isFinite(n)) return; const p = isObj(cfgOf().proxy) ? cfgOf().proxy : {}; p.range = n; setCfg('proxy', p); });
+    bind('fRate', (v) => { const n = num(v); setCfg('rate', n == null || !isFinite(n) ? undefined : n); });
+
+    // the synth's own fields
+    const setSpec = (k, v) => setKey(specOf(), k, v, SPEC_ORDER);
+    bind('sVary', (v) => setSpec('vary', +v > 0 ? round(+v, 1000) : undefined));
+    bind('sVaryN', (v) => { const n = num(v); if (n == null || n === 0) setSpec('vary', undefined); else if (isFinite(n)) setSpec('vary', n); });
+    bind('sVariants', (v) => { const n = num(v); if (n == null) setSpec('variants', undefined); else if (isFinite(n)) setSpec('variants', clamp(Math.round(n), 1, 16)); });
+    bind('sSeed', (v) => { const n = num(v); if (n == null) setSpec('seed', undefined); else if (isFinite(n)) setSpec('seed', Math.round(n)); });
+    bind('sLength', (v) => { const n = num(v); if (n == null || n <= 0) setSpec('length', undefined); else if (isFinite(n)) setSpec('length', n); });
+    $('reseed').onclick = () => { beginChange(true); setSpec('seed', 1 + Math.floor(Math.random() * 9999)); changed(); };
+
+    // ---------------- the layers' panels ----------------
+    const WAVES = SY.WAVES;
+    function buildLayers() {
+        const box = $('layers');
+        box.innerHTML = '';
+        layersOf(cur.st).forEach((L, i) => {
+            const d = document.createElement('div');
+            d.className = 'layer';
+            d.dataset.i = i;
+            d.innerHTML = `
+                <div class="lhead">
+                    <b>Layer ${i + 1}</b>
+                    <input type="text" data-k="_note" spellcheck="false" placeholder="a note (written as a // comment above it)">
+                    <button class="alt" data-act="mute" title="Mute: don't hear it (only on this page)">M</button>
+                    <button class="alt" data-act="solo" title="Solo: hear only the solo layers (only on this page)">S</button>
+                    <button class="alt" data-act="up" title="Move up">↑</button>
+                    <button class="alt" data-act="down" title="Move down">↓</button>
+                    <button class="alt" data-act="dup" title="Copy this layer">⧉</button>
+                    <button class="alt" data-act="del" title="Delete this layer">✕</button>
+                </div>
+                <div class="row"><span class="lbl">Wave</span><span class="seg" data-seg="wave">${WAVES.map((w) => `<button data-v="${w}">${w}</button>`).join('')}</span></div>
+                <div class="row pitch"><span class="lbl">Pitch</span>
+                    <input type="number" data-k="freq0" min="1" step="1" placeholder="440" title="Hz at the start"> →
+                    <input type="number" data-k="freq1" min="1" step="1" placeholder="same" title="Hz at the end (blank: no slide)"> Hz
+                    <span class="help notes"></span>
+                    <label class="mini">glide <select data-k="glide" title="How the pitch slides"><option value="exp">exp</option><option value="linear">linear</option></select></label>
+                    <label class="mini duty">duty <input type="number" data-k="duty" min="0.01" max="0.99" step="0.05" placeholder="0.5"></label>
+                </div>
+                <div class="row"><span class="lbl">Volume</span>
+                    <input type="range" data-k="volume" min="0" max="1" step="0.01"><input type="number" data-k="volumeN" min="0" max="1" step="0.01" placeholder="1">
+                </div>
+                <div class="row"><span class="lbl">Time (s)</span>
+                    <label class="mini">delay <input type="number" data-k="delay" min="0" step="0.01" placeholder="0" title="Wait this long before the layer starts"></label>
+                    <label class="mini">attack <input type="number" data-k="attack" min="0" step="0.001" placeholder="0.005" title="Fade in"></label>
+                    <label class="mini">hold <input type="number" data-k="hold" min="0" step="0.01" placeholder="0" title="Stay at full volume"></label>
+                    <label class="mini">decay <input type="number" data-k="decay" min="0" step="0.01" placeholder="0.2" title="Fade out to silence"></label>
+                </div>
+                <div class="row"><span class="lbl">Filter</span>
+                    <span class="seg" data-seg="filter"><button data-v="">none</button><button data-v="lowpass" title="Muffles: keeps what's below">lowpass</button><button data-v="highpass" title="Thins: keeps what's above">highpass</button><button data-v="bandpass" title="Keeps what's around it">bandpass</button></span>
+                    <span class="ff"><input type="number" data-k="ff0" min="1" step="10" title="Hz at the start"> → <input type="number" data-k="ff1" min="1" step="10" placeholder="same" title="Hz at the end"> Hz
+                    <label class="mini">q <input type="number" data-k="q" min="0.05" step="0.1" placeholder="0.707" title="Sharpness"></label></span>
+                </div>`;
+            box.appendChild(d);
+        });
+        syncLayers();
+    }
+    function layerVal(L, k) {
+        const F = isObj(L.filter) ? L.filter : null;
+        switch (k) {
+            case '_note': return L._note || '';
+            case 'freq0': return L.freq == null ? '' : fmtNum(pairOf(L.freq, 440)[0]);
+            case 'freq1': return Array.isArray(L.freq) ? fmtNum(pairOf(L.freq, 440)[1]) : '';
+            case 'glide': return L.glide === 'linear' ? 'linear' : 'exp';
+            case 'duty': return L.duty == null ? '' : fmtNum(L.duty);
+            case 'volume': return fmtNum(Number(L.volume ?? 1) || 0);
+            case 'volumeN': return L.volume == null ? '' : fmtNum(L.volume);
+            case 'delay': case 'attack': case 'hold': case 'decay': return L[k] == null ? '' : fmtNum(L[k]);
+            case 'ff0': return F ? fmtNum(pairOf(F.freq, 1000)[0]) : '';
+            case 'ff1': return F && Array.isArray(F.freq) ? fmtNum(pairOf(F.freq, 1000)[1]) : '';
+            case 'q': return F && F.q != null ? fmtNum(F.q) : '';
+        }
+        return '';
+    }
+    function syncLayers() {
+        const ls = layersOf(cur.st), panels = $('layers').children;
+        if (panels.length !== ls.length) { buildLayers(); return; }
+        ls.forEach((L, i) => {
+            const d = panels[i], wave = L.wave || 'sine', ft = isObj(L.filter) ? (L.filter.type || 'lowpass') : '';
+            d.style.setProperty('--c', color(i));
+            d.classList.toggle('sel', i === cur.sel);
+            d.classList.toggle('muted', !heard(L, ls));
+            for (const inp of d.querySelectorAll('[data-k]')) setVal(inp, layerVal(L, inp.dataset.k));
+            for (const b of d.querySelectorAll('[data-seg="wave"] button')) b.classList.toggle('on', b.dataset.v === wave);
+            for (const b of d.querySelectorAll('[data-seg="filter"] button')) b.classList.toggle('on', b.dataset.v === ft);
+            d.querySelector('.pitch').hidden = wave === 'noise';
+            d.querySelector('.duty').hidden = wave !== 'square';
+            d.querySelector('.ff').hidden = !ft;
+            const [a, b] = pairOf(L.freq, 440);
+            d.querySelector('.notes').textContent = '(' + noteName(a) + (Array.isArray(L.freq) && a !== b ? ' → ' + noteName(b) : '') + ')';
+            d.querySelector('[data-act="mute"]').classList.toggle('on', !!L._mute);
+            d.querySelector('[data-act="solo"]').classList.toggle('on', !!L._solo);
+            d.querySelector('[data-act="up"]').disabled = i === 0;
+            d.querySelector('[data-act="down"]').disabled = i === ls.length - 1;
+            d.querySelector('[data-act="del"]').disabled = ls.length < 2;
+        });
+    }
+    function setLayerField(L, k, raw) {
+        const n = num(raw), ok = n != null && isFinite(n);
+        const F = isObj(L.filter) ? L.filter : null;
+        switch (k) {
+            case '_note': if (raw.trim()) L._note = raw.trim(); else delete L._note; break;
+            case 'freq0': {
+                if (!ok) { if (n == null && !Array.isArray(L.freq)) delete L.freq; break; }
+                const to = Array.isArray(L.freq) ? pairOf(L.freq, 440)[1] : null;
+                L.freq = to == null || to === n ? n : [n, to];
+                break;
+            }
+            case 'freq1': {
+                const from = pairOf(L.freq, 440)[0];
+                if (ok && n !== from) L.freq = [from, n];
+                else if (L.freq != null) L.freq = from;
+                break;
+            }
+            case 'glide': if (raw === 'linear') L.glide = 'linear'; else delete L.glide; break;
+            case 'duty': if (ok) L.duty = n; else if (n == null) delete L.duty; break;
+            case 'volume': case 'volumeN': if (ok) L.volume = n; else if (n == null) delete L.volume; break;
+            case 'delay': case 'hold': if (ok && n !== 0) L[k] = n; else if (n == null || n === 0) delete L[k]; break;
+            case 'attack': case 'decay': if (ok) L[k] = n; else if (n == null) delete L[k]; break;
+            case 'ff0': if (F && ok) { const to = Array.isArray(F.freq) ? pairOf(F.freq, 1000)[1] : null; F.freq = to == null || to === n ? n : [n, to]; } break;
+            case 'ff1': if (F) { const from = pairOf(F.freq, 1000)[0]; F.freq = ok && n !== from ? [from, n] : from; } break;
+            case 'q': if (F) { if (ok) F.q = n; else if (n == null) delete F.q; } break;
+        }
+    }
+    function setFilterType(L, type) {
+        if (!type) { delete L.filter; return; }
+        if (isObj(L.filter)) L.filter.type = type;
+        else L.filter = { type, freq: FILTER_FREQ[type] };
+    }
+    const lbox = $('layers');
+    lbox.addEventListener('input', (e) => {
+        const t = e.target, k = t.dataset.k;
+        if (!k) return;
+        const i = +t.closest('.layer').dataset.i, L = layersOf(cur.st)[i];
+        if (!L) return;
+        beginChange();
+        cur.sel = i;
+        setLayerField(L, k, t.value);
+        changed();
+    });
+    lbox.addEventListener('click', (e) => {
+        const d = e.target.closest('.layer');
+        if (!d) return;
+        const i = +d.dataset.i, ls = layersOf(cur.st), L = ls[i];
+        if (!L) return;
+        if (cur.sel !== i) { cur.sel = i; syncLayers(); draw(); }
+        const b = e.target.closest('button');
+        if (!b) return;
+        const seg = b.closest('[data-seg]');
+        if (seg) {
+            beginChange(true);
+            if (seg.dataset.seg === 'wave') L.wave = b.dataset.v;
+            else setFilterType(L, b.dataset.v);
+            changed();
+            return;
+        }
+        switch (b.dataset.act) {
+            case 'mute': if (L._mute) delete L._mute; else L._mute = true; changed(); break;
+            case 'solo': if (L._solo) delete L._solo; else L._solo = true; changed(); break;
+            case 'up': if (i > 0) { beginChange(true); [ls[i - 1], ls[i]] = [ls[i], ls[i - 1]]; cur.sel = i - 1; changed({ structure: true }); } break;
+            case 'down': if (i < ls.length - 1) { beginChange(true); [ls[i + 1], ls[i]] = [ls[i], ls[i + 1]]; cur.sel = i + 1; changed({ structure: true }); } break;
+            case 'dup': beginChange(true); ls.splice(i + 1, 0, clone(L)); cur.sel = i + 1; changed({ structure: true }); break;
+            case 'del': if (ls.length > 1) { beginChange(true); ls.splice(i, 1); fixSel(); changed({ structure: true }); } break;
+        }
+    });
+    for (const b of document.querySelectorAll('[data-add]')) b.onclick = () => {
+        const w = b.dataset.add, ls = layersOf(cur.st);
+        beginChange(true);
+        ls.push(w === 'noise' ? { wave: 'noise', attack: 0.002, decay: 0.15, volume: 0.5 } : { wave: w, freq: 440, attack: 0.005, decay: 0.25, volume: 0.6 });
+        cur.sel = ls.length - 1;
+        changed({ structure: true });
+    };
+
+    // ---------------- the picture: wave, spectrogram and one lane per layer ----------------
+    const view = $('view'), vctx = view.getContext('2d');
+    const RULER = 18, WAVE_H = 84, SPEC_H = 120, GAP = 8;
+    let LANE_H = 64;                        // taller while the dots change pitch or a filter (layout)
+    const Y_WAVE = RULER, Y_SPEC = Y_WAVE + WAVE_H + GAP, Y_LANES = Y_SPEC + SPEC_H + GAP;
+    const F_LO = 30, F_HI = 16000;          // the pitch / filter scale in a lane
+    const S_LO = 40, S_HI = 16000;          // the spectrogram's
+    let lay = { W: 800, H: 400, x0: 10, x1: 790, T: 1, dpr: 1 };
+    let rendered = null, renderId = 0, waveCols = null, specCanvas = null, specKey = '', specTimer = 0, renderQueued = false;
+    let handles = [], drag = null, hover = null, ptr = null;
+
+    const tx = (t) => lay.x0 + (t / lay.T) * (lay.x1 - lay.x0);
+    const fy = (f, top, bot) => bot - Math.log(clamp(f, F_LO, F_HI) / F_LO) / Math.log(F_HI / F_LO) * (bot - top);
+    const freqAt = (y, top, bot) => F_LO * Math.pow(F_HI / F_LO, clamp((bot - y) / (bot - top), 0, 1));
+    const hexA = (h, a) => 'rgba(' + parseInt(h.slice(1, 3), 16) + ',' + parseInt(h.slice(3, 5), 16) + ',' + parseInt(h.slice(5, 7), 16) + ',' + a + ')';
+    function rr(c, x, y, w, h, r) {
+        c.beginPath(); c.moveTo(x + r, y);
+        c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r);
+        c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath();
+    }
+    function niceT(t) { const p = Math.pow(10, Math.floor(Math.log10(t))); return Math.ceil(t / p * 4) / 4 * p; }
+    const shownLength = () => { const s = specOf(); return Math.max(0.02, Number(s.length) > 0 ? Number(s.length) : 0, layersEnd(s)); };
+
+    function layout() {
+        LANE_H = prefs.mode === 'env' ? 64 : 120;
+        const n = layersOf(cur.st).length, W = Math.max(320, view.clientWidth || 800), H = Y_LANES + n * LANE_H + 4;
+        const dpr = window.devicePixelRatio || 1, bw = Math.round(W * dpr), bh = Math.round(H * dpr);
+        if (view.width !== bw || view.height !== bh) { view.width = bw; view.height = bh; }
+        view.style.height = H + 'px';
+        lay = { W, H, x0: 10, x1: W - 10, T: drag ? drag.T : niceT(shownLength() * 1.2), dpr };
+    }
+    function scheduleRender() { if (!renderQueued) { renderQueued = true; requestAnimationFrame(doRender); } }
+    function doRender() {
+        renderQueued = false;
+        if (!cur) return;
+        const full = specOf();
+        syncVariants();
+        rendered = null;
+        if (!SY.problems(full).length) {
+            const spec = audible(full);
+            if (spec.layers.length) {
+                const r = SY.render(spec, cur.variant);
+                let peak = 0;
+                for (let i = 0; i < r.samples.length; i++) { const a = Math.abs(r.samples[i]); if (a > peak) peak = a; }
+                rendered = { samples: r.samples, rate: r.rate, scaled: Math.abs(peak - 0.98) < 1e-4, id: ++renderId };
+            }
+        }
+        layout();
+        computeWave();
+        draw();
+        clearTimeout(specTimer);
+        specTimer = setTimeout(computeSpectrogram, 140);
+        syncChecks();
+    }
+    function computeWave() {
+        const cols = Math.max(1, Math.floor(lay.x1 - lay.x0));
+        const mins = new Float32Array(cols), maxs = new Float32Array(cols), on = new Uint8Array(cols);
+        if (rendered) {
+            const s = rendered.samples, rate = rendered.rate;
+            for (let x = 0; x < cols; x++) {
+                const a = Math.floor(x / cols * lay.T * rate), b = Math.min(s.length, Math.floor((x + 1) / cols * lay.T * rate));
+                if (a >= s.length) break;
+                let lo = 0, hi = 0;
+                for (let i = a; i < Math.max(b, a + 1); i++) { const v = s[i]; if (v < lo) lo = v; if (v > hi) hi = v; }
+                mins[x] = lo; maxs[x] = hi; on[x] = 1;
+            }
+        }
+        waveCols = { cols, mins, maxs, on };
+    }
+
+    // spectrogram: a short FFT every column, on a log frequency scale
+    function fft(re, im) {
+        const n = re.length;
+        for (let i = 1, j = 0; i < n; i++) {
+            let bit = n >> 1;
+            for (; j & bit; bit >>= 1) j ^= bit;
+            j ^= bit;
+            if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+        }
+        for (let len = 2; len <= n; len <<= 1) {
+            const ang = -2 * Math.PI / len, wr = Math.cos(ang), wi = Math.sin(ang), h = len >> 1;
+            for (let i = 0; i < n; i += len) {
+                let cr = 1, ci = 0;
+                for (let j = 0; j < h; j++) {
+                    const a = i + j, b = a + h, tr = re[b] * cr - im[b] * ci, ti = re[b] * ci + im[b] * cr;
+                    re[b] = re[a] - tr; im[b] = im[a] - ti; re[a] += tr; im[a] += ti;
+                    const ncr = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = ncr;
+                }
+            }
+        }
+    }
+    const CMAP = [[13, 8, 24], [45, 18, 84], [95, 24, 110], [148, 40, 110], [200, 64, 90], [238, 104, 64], [251, 160, 52], [252, 220, 120], [252, 253, 191]];
+    const FFT_N = 1024, HANN = new Float32Array(FFT_N).map((_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (FFT_N - 1)));
+    function computeSpectrogram() {
+        if (!cur) return;
+        if (!rendered) { specCanvas = null; specKey = ''; draw(); return; }
+        const cols = clamp(Math.round(lay.x1 - lay.x0), 40, 600), rows = SPEC_H;
+        const key = rendered.id + '|' + cols + '|' + lay.T;
+        if (key === specKey) return;
+        const s = rendered.samples, rate = rendered.rate, N = FFT_N, half = N / 2;
+        const re = new Float32Array(N), im = new Float32Array(N), mag = new Float32Array(half), bins = new Float32Array(rows);
+        for (let r = 0; r < rows; r++) bins[r] = S_LO * Math.pow(S_HI / S_LO, 1 - (r + 0.5) / rows) / rate * N;
+        const cv = document.createElement('canvas');
+        cv.width = cols; cv.height = rows;
+        const cx = cv.getContext('2d'), img = cx.createImageData(cols, rows), D = img.data;
+        for (let x = 0; x < cols; x++) {
+            const center = Math.round((x + 0.5) / cols * lay.T * rate);
+            if (center - half >= s.length) {        // past the end of the sound
+                for (let r = 0; r < rows; r++) { const o = (r * cols + x) * 4; D[o] = 21; D[o + 1] = 23; D[o + 2] = 28; D[o + 3] = 255; }
+                continue;
+            }
+            for (let i = 0; i < N; i++) { const j = center - half + i; re[i] = j >= 0 && j < s.length ? s[j] * HANN[i] : 0; im[i] = 0; }
+            fft(re, im);
+            for (let k = 0; k < half; k++) mag[k] = Math.sqrt(re[k] * re[k] + im[k] * im[k]);
+            for (let r = 0; r < rows; r++) {
+                const b = bins[r], k = Math.min(half - 2, Math.floor(b)), f = b - k;
+                const m = (mag[k] * (1 - f) + mag[k + 1] * f) / (N / 4);       // 1 = a full-scale sine
+                const v = clamp((20 * Math.log10(m + 1e-9) + 72) / 72, 0, 1);
+                const q = v * (CMAP.length - 1), ci = Math.min(CMAP.length - 2, Math.floor(q)), cf = q - ci, A = CMAP[ci], B = CMAP[ci + 1];
+                const o = (r * cols + x) * 4;
+                D[o] = A[0] + (B[0] - A[0]) * cf; D[o + 1] = A[1] + (B[1] - A[1]) * cf; D[o + 2] = A[2] + (B[2] - A[2]) * cf; D[o + 3] = 255;
+            }
+        }
+        cx.putImageData(img, 0, 0);
+        specCanvas = cv;
+        specKey = key;
+        draw();
+    }
+
+    function tickStep(T, max) {
+        for (const s of [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10]) if (T / s <= max) return s;
+        return 20;
+    }
+    const fmtTime = (t) => lay.T < 1 ? Math.round(t * 1000) + ' ms' : fmtNum(t) + ' s';
+
+    function draw() {
+        if (!cur) return;
+        const c = vctx, pw = lay.x1 - lay.x0, playing = player.el && player.entry === cur && !player.el.paused;
+        c.setTransform(lay.dpr, 0, 0, lay.dpr, 0, 0);
+        c.clearRect(0, 0, lay.W, lay.H);
+        c.font = '11px sans-serif';
+        c.textBaseline = 'alphabetic';
+        // the wave
+        c.fillStyle = '#15171c'; rr(c, lay.x0, Y_WAVE, pw, WAVE_H, 4); c.fill();
+        const mid = Y_WAVE + WAVE_H / 2, amp = WAVE_H / 2 - 4;
+        c.fillStyle = 'rgba(255,255,255,0.12)'; c.fillRect(lay.x0, Math.round(mid), pw, 1);
+        if (waveCols) {
+            c.fillStyle = '#9fc3ff';
+            const w = pw / waveCols.cols;
+            for (let x = 0; x < waveCols.cols; x++) if (waveCols.on[x]) {
+                const y0 = mid - waveCols.maxs[x] * amp, y1 = mid - waveCols.mins[x] * amp;
+                c.fillRect(lay.x0 + x * w, y0, Math.max(1, w), Math.max(1, y1 - y0));
+            }
+        }
+        c.fillStyle = '#8890a0';
+        const v = cur.variant;
+        c.fillText(rendered ? (playing ? 'playing ' : '') + 'version ' + v + (v ? '' : ' (as written)') + (layersOf(cur.st).some((L) => L._mute || L._solo) ? ', muted layers left out' : '')
+                            : SY.problems(specOf()).length ? "it has problems (listed under the text), so it can't be made" : 'every layer is muted', lay.x0 + 6, Y_WAVE + 13);
+        // the spectrogram
+        if (specCanvas) { c.imageSmoothingEnabled = true; c.drawImage(specCanvas, lay.x0, Y_SPEC, pw, SPEC_H); }
+        else { c.fillStyle = '#15171c'; c.fillRect(lay.x0, Y_SPEC, pw, SPEC_H); }
+        c.fillStyle = 'rgba(255,255,255,0.55)';
+        for (const [f, label] of [[100, '100 Hz'], [1000, '1 kHz'], [10000, '10 kHz']]) {
+            const y = Y_SPEC + (1 - Math.log(f / S_LO) / Math.log(S_HI / S_LO)) * SPEC_H;
+            c.fillRect(lay.x1 - 6, Math.round(y), 6, 1);
+            c.fillText(label, lay.x1 - 8 - c.measureText(label).width, y + 4);
+        }
+        // the lanes
+        handles = [];
+        const ls = layersOf(cur.st);
+        ls.forEach((L, i) => drawLane(c, L, i, Y_LANES + i * LANE_H, ls));
+        // time ruler and grid
+        const step = tickStep(lay.T, pw / 70);
+        c.fillStyle = '#8890a0';
+        for (let k = 0; k * step <= lay.T + 1e-9; k++) {
+            const t = k * step, x = Math.round(tx(t)) + 0.5;
+            c.fillText(fmtTime(t), x + 3, 12);
+            c.fillStyle = 'rgba(255,255,255,0.06)'; c.fillRect(x - 0.5, 15, 1, lay.H - 15);
+            c.fillStyle = '#8890a0';
+        }
+        // where `length` cuts it off
+        const s = specOf();
+        if (Number(s.length) > 0) {
+            const x = Math.round(tx(Number(s.length))) + 0.5;
+            c.strokeStyle = '#ff8a7a'; c.setLineDash([4, 3]); c.beginPath(); c.moveTo(x, Y_WAVE); c.lineTo(x, lay.H); c.stroke(); c.setLineDash([]);
+            c.fillStyle = '#ff8a7a'; c.fillText('length', x + 3, Y_LANES - 2);
+        }
+        // the playhead
+        if (playing) {
+            const x = Math.round(tx(player.el.currentTime)) + 0.5;
+            c.strokeStyle = '#ffd75e'; c.lineWidth = 1.5; c.beginPath(); c.moveTo(x, Y_WAVE); c.lineTo(x, lay.H); c.stroke(); c.lineWidth = 1;
+        }
+        // what the dot under the mouse is
+        const h = drag ? drag.h : hover;
+        if (h && ptr) {
+            const text = infoText(h);
+            if (text) {
+                c.font = '12px sans-serif';
+                const w = c.measureText(text).width + 12, x = clamp(ptr.x + 12, 0, lay.W - w), y = clamp(ptr.y - 28, 0, lay.H - 20);
+                c.fillStyle = 'rgba(10,11,14,0.92)'; rr(c, x, y, w, 20, 4); c.fill();
+                c.fillStyle = '#fff'; c.fillText(text, x + 6, y + 14);
+            }
+        }
+    }
+
+    function drawLane(c, L, i, y, ls) {
+        const sel = i === cur.sel, col = color(i), on = heard(L, ls), mode = prefs.mode, pw = lay.x1 - lay.x0;
+        const top = y + 17, bot = y + LANE_H - 9, h = bot - top;
+        c.fillStyle = sel ? '#2b2f38' : '#22252c'; rr(c, lay.x0, y, pw, LANE_H - 4, 5); c.fill();
+        if (sel) { c.strokeStyle = hexA(col, 0.8); c.lineWidth = 1; rr(c, lay.x0 + 0.5, y + 0.5, pw - 1, LANE_H - 5, 5); c.stroke(); }
+        c.save();
+        c.beginPath(); c.rect(lay.x0, y, pw, LANE_H - 4); c.clip();
+        c.globalAlpha = on ? 1 : 0.35;
+        const tm = timesOf(L), vol = clamp(Number(L.volume ?? 1) || 0, 0, 1), t2 = tm.delay + tm.attack + tm.hold, peakY = bot - vol * h;
+        // the volume over time
+        c.beginPath(); c.moveTo(tx(tm.delay), bot); c.lineTo(tx(tm.delay + tm.attack), peakY); c.lineTo(tx(t2), peakY);
+        for (let k = 1; k <= 40; k++) { const d = k / 40; c.lineTo(tx(t2 + d * tm.decay), bot - vol * Math.exp(-4 * d) * (1 - d) * h); }
+        c.closePath();
+        c.fillStyle = hexA(col, 0.28); c.fill();
+        c.strokeStyle = col; c.lineWidth = 1.5; c.stroke(); c.lineWidth = 1;
+        const span = tm.end - tm.delay, line = (a, b, exp, style, dash) => {
+            c.strokeStyle = style; c.setLineDash(dash); c.beginPath();
+            for (let k = 0; k <= 40; k++) { const x = k / 40, px = tx(tm.delay + x * span), py = fy(slide(a, b, x, exp), top, bot); if (k) c.lineTo(px, py); else c.moveTo(px, py); }
+            c.stroke(); c.setLineDash([]);
+        };
+        // the pitch, and the filter's frequency, on a log scale (bottom 30 Hz, top 16 kHz)
+        if (mode !== 'env') {
+            c.font = '10px sans-serif';
+            for (const [f, label] of [[100, '100 Hz'], [1000, '1 kHz'], [10000, '10 kHz']]) {
+                const gy = Math.round(fy(f, top, bot));
+                c.fillStyle = 'rgba(255,255,255,0.08)'; c.fillRect(lay.x0, gy, pw, 1);
+                c.fillStyle = 'rgba(255,255,255,0.35)'; c.fillText(label, lay.x1 - 6 - c.measureText(label).width, gy - 2);
+            }
+        }
+        const [fa, fb] = pairOf(L.freq, 440), F = isObj(L.filter) ? L.filter : null, [ga, gb] = F ? pairOf(F.freq, 1000) : [0, 0];
+        if (L.wave !== 'noise') line(fa, fb, L.glide !== 'linear', mode === 'pitch' ? '#fff' : 'rgba(255,255,255,0.55)', mode === 'pitch' ? [] : [4, 3]);
+        if (F) line(ga, gb, true, mode === 'filter' ? '#fff' : hexA(col, 0.7), mode === 'filter' ? [] : [2, 3]);
+        c.restore();
+        // its name
+        let label = (i + 1) + '  ' + (L.wave || 'sine') + (F ? ' · ' + (F.type || 'lowpass') : '') + (L._mute ? ' · muted' : '') + (L._solo ? ' · solo' : '') + (L._note ? '  ' + L._note : '');
+        c.font = '11px sans-serif';
+        while (label.length > 4 && c.measureText(label).width > pw - 12) label = label.slice(0, -2);
+        c.fillStyle = on ? '#dfe3ec' : '#7d8494';
+        c.fillText(label, lay.x0 + 6, y + 12);
+        // the dots
+        const add = (kind, x, yy) => handles.push({ kind, i, x, y: yy, top, bot });
+        if (mode === 'env') { add('delay', tx(tm.delay), bot); add('attack', tx(tm.delay + tm.attack), peakY); add('hold', tx(t2), peakY); add('decay', tx(tm.end), bot); }
+        else if (mode === 'pitch' && L.wave !== 'noise') { add('f0', tx(tm.delay), fy(fa, top, bot)); add('f1', tx(tm.end), fy(fb, top, bot)); }
+        else if (mode === 'filter' && F) { add('ff0', tx(tm.delay), fy(ga, top, bot)); add('ff1', tx(tm.end), fy(gb, top, bot)); }
+        for (const hd of handles) if (hd.i === i) {
+            const big = sel || (hover && hover.i === i && hover.kind === hd.kind);
+            c.beginPath(); c.arc(hd.x, hd.y, big ? 5 : 4, 0, Math.PI * 2);
+            c.fillStyle = hd.kind === 'hold' ? '#fff' : col; c.fill();
+            c.strokeStyle = '#111'; c.lineWidth = 1.5; c.stroke(); c.lineWidth = 1;
+        }
+    }
+
+    function infoText(h) {
+        const L = layersOf(cur.st)[h.i];
+        if (!L) return '';
+        const tm = timesOf(L), vol = fmtNum(L.volume ?? 1);
+        switch (h.kind) {
+            case 'delay': return 'starts at ' + fmtNum(tm.delay) + ' s';
+            case 'attack': return 'attack ' + fmtNum(tm.attack) + ' s · volume ' + vol;
+            case 'hold': return 'hold ' + fmtNum(tm.hold) + ' s · volume ' + vol;
+            case 'decay': return 'decay ' + fmtNum(tm.decay) + ' s · ends at ' + fmtNum(round(tm.end, 1000)) + ' s';
+            case 'f0': case 'f1': { const f = pairOf(L.freq, 440)[h.kind === 'f0' ? 0 : 1]; return fmtNum(f) + ' Hz (' + noteName(f) + ')'; }
+            case 'ff0': case 'ff1': { if (!isObj(L.filter)) return ''; const f = pairOf(L.filter.freq, 1000)[h.kind === 'ff0' ? 0 : 1]; return (L.filter.type || 'lowpass') + ' ' + fmtNum(f) + ' Hz'; }
+        }
+        return '';
+    }
+
+    // dragging the dots
+    const pos = (e) => { const r = view.getBoundingClientRect(); return { x: (e.clientX - r.left) * lay.W / r.width, y: (e.clientY - r.top) * lay.H / r.height }; };
+    const laneAt = (y) => { const i = Math.floor((y - Y_LANES) / LANE_H); return y >= Y_LANES && i < layersOf(cur.st).length ? i : -1; };
+    function pick(p) {
+        const near = handles.filter((h) => Math.hypot(h.x - p.x, h.y - p.y) <= 9);
+        if (!near.length) return null;
+        // attack and hold on the same spot (no hold yet): the right half of the dot is hold, the left attack
+        const a = near.find((h) => h.kind === 'attack'), hd = a && near.find((h) => h.kind === 'hold' && h.i === a.i);
+        if (a && hd && Math.abs(a.x - hd.x) < 4) return p.x > hd.x ? hd : a;
+        const d = (h) => Math.hypot(h.x - p.x, h.y - p.y);
+        near.sort((u, w) => d(u) - d(w) || (w.i === cur.sel) - (u.i === cur.sel));
+        return near[0];
+    }
+    function applyDrag(p, shift) {
+        const h = drag.h, L = layersOf(cur.st)[h.i];
+        if (!L) return;
+        drag.acc += (drag.ly - p.y) * (shift ? 0.2 : 1);       // how far up it went (Shift: a fifth as far)
+        drag.ly = p.y;
+        if (Math.abs(p.x - drag.x) > 3) drag.mx = true;       // a little dead zone each way, so a sideways drag
+        if (Math.abs(p.y - drag.y) > 3) drag.my = true;       // doesn't nudge the volume (and the other way round)
+        const tm = timesOf(L), t = clamp((p.x - lay.x0) / (lay.x1 - lay.x0) * drag.T, 0, drag.T), r3 = (v) => round(v, 1000);
+        const volAt = () => round(clamp((h.bot - p.y) / (h.bot - h.top), 0, 1), 100);
+        switch (h.kind) {
+            case 'delay': if (drag.mx) { const v = r3(t); if (v > 0) L.delay = v; else delete L.delay; } break;
+            case 'attack': if (drag.mx) L.attack = Math.max(0.001, r3(t - tm.delay)); if (drag.my) L.volume = volAt(); break;
+            case 'hold': if (drag.mx) { const v = Math.max(0, r3(t - tm.delay - tm.attack)); if (v > 0) L.hold = v; else delete L.hold; } if (drag.my) L.volume = volAt(); break;
+            case 'decay': if (drag.mx) L.decay = Math.max(0.005, r3(t - tm.delay - tm.attack - tm.hold)); break;
+            case 'f0': case 'f1': case 'ff0': case 'ff1': {
+                // from where the dot was, by how far the mouse moved (Shift: a fifth as fast, for fine steps)
+                const F = h.kind[1] === 'f' ? (isObj(L.filter) ? L.filter : null) : L, key = 'freq', first = h.kind.endsWith('0');
+                if (!drag.my || !F) break;
+                if (drag.f0 == null) drag.f0 = pairOf(F[key], F === L ? 440 : 1000)[first ? 0 : 1];
+                const k = drag.acc / (h.bot - h.top);
+                const f = Math.round(clamp(drag.f0 * Math.pow(F_HI / F_LO, k), 20, 20000)), [a, b] = pairOf(F[key], F === L ? 440 : 1000);
+                const pair = first ? [f, b] : [a, f];
+                F[key] = pair[0] === pair[1] ? pair[0] : pair;
+                break;
+            }
+        }
+        changed();
+    }
+    view.addEventListener('pointerdown', (e) => {
+        if (!cur || e.button !== 0) return;
+        const p = pos(e);
+        ptr = p;
+        const h = pick(p);
+        if (h) {
+            view.setPointerCapture(e.pointerId);
+            beginChange(true);
+            drag = { h, T: lay.T, x: p.x, y: p.y, mx: false, my: false, ly: p.y, acc: 0 };
+            cur.sel = h.i;
+            view.style.cursor = 'grabbing';
+            syncLayers(); draw();
+            return;
+        }
+        const li = laneAt(p.y);
+        if (li >= 0) { cur.sel = li; syncLayers(); draw(); }
+        else if (p.y >= Y_WAVE && p.y < Y_LANES) playSpec(cur, cur.variant, chain(cur));
+    });
+    view.addEventListener('pointermove', (e) => {
+        if (!cur) return;
+        const p = pos(e);
+        ptr = p;
+        if (drag) { applyDrag(p, e.shiftKey); return; }
+        const h = pick(p), was = hover;
+        hover = h;
+        view.style.cursor = h ? 'grab' : laneAt(p.y) >= 0 || (p.y >= Y_WAVE && p.y < Y_LANES) ? 'pointer' : 'default';
+        if (h || was) draw();
+    });
+    const endDrag = () => {
+        if (!drag) return;
+        if (!drag.mx && !drag.my) cur.undo.pop();      // only clicked: nothing to undo
+        drag = null;
+        view.style.cursor = 'grab';
+        changed();
+    };
+    view.addEventListener('pointerup', endDrag);
+    view.addEventListener('pointercancel', endDrag);
+    view.addEventListener('pointerleave', () => { if (!drag && hover) { hover = null; draw(); } });
+
+    // ---------------- problems ----------------
+    function syncChecks() {
+        const st = cur.st, cfg = st.cfg, list = [], seen = new Set();
+        const add = (m, cls = '') => { if (!seen.has(m)) { seen.add(m); list.push([m, cls]); } };
+        for (const m of SY.problems(cfg.synth)) add(m);
+        if (HAVE.check) {           // the game's own checks of an audio object (they also print to the console: quiet them)
+            const warn = console.warn;
+            console.warn = () => {};
+            try { for (const p of checkSoundTriggers({ [st.atlas || !st.name ? 'new.synth' : st.name]: cfg })) add(p.error.message); }
+            catch (e) { add("the game's checks stopped: " + e.message); }
+            finally { console.warn = warn; }
+        }
+        if (!st.atlas && !st.name) add('It has no name: give it one, like hurt.synth.');
+        if (!('trigger' in cfg)) add('No trigger yet, so the game never plays it.', 'info');
+        if (!layersOf(st).some((L) => heard(L, layersOf(st)))) add('Every layer is muted (M), so nothing plays here.', 'info');
+        if (rendered && rendered.scaled) add('The layers add up past full volume, so the whole sound is turned down to fit. Lower the layer volumes to decide how loud it is yourself.', 'info');
+        const ul = $('problems');
+        ul.innerHTML = '';
+        if (!list.some(([, c]) => !c)) { const li = document.createElement('li'); li.className = 'ok'; li.textContent = '✓ No problems: the game reads it like this.'; ul.appendChild(li); }
+        for (const [m, c] of list) { const li = document.createElement('li'); li.textContent = m; if (c) li.className = c; ul.appendChild(li); }
+    }
+
+    // ---------------- playing ----------------
+    const player = { el: null, url: null, entry: null, timer: 0 };
+    const randomVariant = (e) => Math.floor(Math.random() * SY.variants(e.st.cfg.synth));
+    function monitorGain(cfg) {
+        let g = +$('monitor').value;
+        if ($('atVol').checked) {
+            const v = HAVE.top ? soundTopVolume(cfg) : clamp(Number(cfg.volume ?? 1) || 0, 0, 1);
+            g *= HAVE.gain ? soundGain(v) : v * v;
+        }
+        return clamp(g, 0, 1);
+    }
+    function stopAudio() {
+        clearTimeout(player.timer);
+        player.timer = 0;
+        if (player.el) { player.el.onended = null; player.el.pause(); }
+        if (player.url) SY.free(player.url);
+        player.el = player.url = player.entry = null;
+    }
+    /** Plays version v of a sound (what you hear in the editor: muted layers left out), then calls then(). */
+    function playSpec(e, v, then) {
+        stopAudio();
+        const full = e.st.cfg.synth, spec = audible(full);
+        if (SY.problems(full).length || !spec.layers.length) { draw(); return; }
+        const url = SY.url(spec, v), el = new Audio(url);
+        el.volume = monitorGain(e.st.cfg);
+        const rate = Number(e.st.cfg.rate);
+        if (rate > 0) el.playbackRate = clamp(rate, 0.0625, 16);
+        Object.assign(player, { el, url, entry: e });
+        el.onended = () => { if (player.el === el) stopAudio(); if (then) then(); draw(); };
+        el.play().catch(() => {});
+        if (e === cur && v !== cur.variant) { cur.variant = v; scheduleRender(); }
+        animate();
+    }
+    /** With Repeat on: a random version, the audio object's delay after the last one ended. */
+    const chain = (e) => () => {
+        if (!$('repeat').checked) return;
+        const d = Number(e.st.cfg.delay), gap = d > 0 ? d : 0.3;
+        player.timer = setTimeout(() => playSpec(e, randomVariant(e), chain(e)), gap * 1000);
+    };
+    function playAll(e) {
+        const n = SY.variants(e.st.cfg.synth);
+        let i = 0;
+        const next = () => { if (i < n) playSpec(e, i++, () => { player.timer = setTimeout(next, 180); }); else chain(e)(); };
+        next();
+    }
+    let animating = false;
+    function animate() {
+        if (animating) return;
+        animating = true;
+        const step = () => {
+            draw();
+            if (player.el && !player.el.paused) requestAnimationFrame(step);
+            else { animating = false; draw(); }
+        };
+        requestAnimationFrame(step);
+    }
+    $('play').onclick = () => playSpec(cur, cur.variant, chain(cur));
+    $('playRnd').onclick = () => playSpec(cur, randomVariant(cur), chain(cur));
+    $('playAll').onclick = () => playAll(cur);
+    $('stop').onclick = () => { stopAudio(); draw(); };
+    $('variant').onchange = () => { cur.variant = +$('variant').value; scheduleRender(); };
+    $('monitor').oninput = () => { prefs.monitor = +$('monitor').value; if (player.el) player.el.volume = monitorGain(player.entry.st.cfg); saveSoon(); };
+    $('atVol').onchange = () => { prefs.atVol = $('atVol').checked; if (player.el) player.el.volume = monitorGain(player.entry.st.cfg); saveSoon(); };
+    $('wav').onclick = () => {
+        if (SY.problems(specOf()).length) return;
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([SY.wav(specOf(), cur.variant)], { type: 'audio/wav' }));
+        a.download = (cur.st.name || 'sound').replace(/\.synth$/i, '') + (cur.variant ? '_v' + cur.variant : '') + '.wav';
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    };
+
+    // ---------------- the other buttons ----------------
+    let flashTimer = 0;
+    const flash = (m) => { $('flash').textContent = m; clearTimeout(flashTimer); flashTimer = setTimeout(() => { $('flash').textContent = ''; }, 1800); };
+    $('copy').onclick = () => {
+        const t = $('code');
+        if (!codeBad) writeCode(true);
+        t.select();
+        const done = () => flash(codeBad ? "Copied, but it can't be read yet (see the red line)" : 'Copied');
+        (navigator.clipboard ? navigator.clipboard.writeText(t.value) : Promise.reject()).then(done, () => { document.execCommand('copy'); done(); });
+    };
+    $('undo').onclick = undo;
+    $('redo').onclick = redo;
+    $('revert').onclick = () => {
+        if (cur.fileSt) { beginChange(true); cur.st = clone(cur.fileSt); fixSel(); changed({ structure: true }); }
+        else if (confirm('Delete the new sound "' + (cur.st.name || 'with no name') + '"? It is only in this browser.')) deleteEntry(cur);
+    };
+    $('indent').onchange = () => { prefs.indent = $('indent').checked; writeCode(true); saveSoon(); };
+    $('oneLine').onchange = () => { prefs.oneLine = $('oneLine').checked; writeCode(true); saveSoon(); };
+    for (const r of document.querySelectorAll('input[name=mode]')) r.onchange = () => { prefs.mode = r.value; hover = null; scheduleRender(); saveSoon(); };
+    $('newBtn').onclick = () => newFromTemplate(+$('tpl').value);
+    $('dupBtn').onclick = () => {
+        const st = clone(cur.st);
+        st.atlas = false;
+        st.name = uniqueName(st.folder, (cur.st.name || 'sound').replace(/\.synth$/i, '') + '_copy');
+        for (const L of layersOf(st)) { delete L._mute; delete L._solo; }
+        addNew(st);
+    };
+    document.addEventListener('keydown', (e) => {
+        // a text field, the text box or a list keeps its keys; a button, a box to tick or a slider only keeps Space
+        const field = e.target.closest ? e.target.closest('input, textarea, select, button') : null;
+        const typing = field && field.tagName !== 'BUTTON' && !['range', 'checkbox', 'radio'].includes(field.type);
+        if (typing || !cur) return;
+        if (e.code === 'Space' && !e.ctrlKey && !e.metaKey) {
+            if (field && field.type !== 'range') return;
+            e.preventDefault();
+            playSpec(cur, cur.variant, chain(cur));
+        }
+        else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); }
+        else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); }
+    });
+    addEventListener('resize', () => { if (!cur) return; layout(); computeWave(); draw(); clearTimeout(specTimer); specTimer = setTimeout(computeSpectrogram, 140); });
+
+    // ---------------- start ----------------
+    $('monitor').value = prefs.monitor;
+    $('atVol').checked = prefs.atVol;
+    $('indent').checked = prefs.indent;
+    $('oneLine').checked = prefs.oneLine;
+    for (const r of document.querySelectorAll('input[name=mode]')) r.checked = r.value === prefs.mode;
+    TEMPLATES.forEach((t, i) => $('tpl').add(new Option(t.label, i)));
+    $('tpl').value = '1';
+    const tagNames = new Set(TAGS);
+    if (HAVE.tags) try { for (const t of soundTagTops().keys()) tagNames.add(t); } catch (e) { /* no tags then */ }
+    for (const t of tagNames) $('tags').appendChild(new Option(t));
+    $('loadErr').innerHTML = loadErrors.map(esc).join('<br>');
+    for (const e of entries) addCard(e);
+    const first = entries.find((e) => e.id === prefs.last) || entries[0];
+    if (first) open(first); else newFromTemplate(1);
+})();
+</script>
+</body>
+</html>
