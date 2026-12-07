@@ -14379,6 +14379,26 @@ const MenuView = {
     },
 };
 /**
+ * Lays a page element (a text field: New Game's seed box, the feedback form's message and email) over the canvas at
+ * (x, y, w, h) in the menu being drawn (canvas px at 100%: MenuView's scale and scroll apply), cut to the part the menu's
+ * view shows (CSS clip-path). Hidden when it's scrolled out of sight, or while a phone is held upright (the "turn it
+ * sideways" notice covers the menu: MobileUI.drawRotate). font / padX / padY are in canvas px at 100%. Returns whether it shows.
+ */
+function placeOverMenu(el, x, y, w, h, { font = 16, padX = 12, padY = 0 } = {}){
+    const v = MenuView.cur, k = v ? v.k : 1, p = MenuView.toScreen(x, y), sw = w * k, sh = h * k;
+    const view = v || { x: 0, y: 0, w: width, h: height };
+    const top = Math.max(0, view.y - p.y), bottom = Math.max(0, p.y + sh - view.y - view.h);
+    const left = Math.max(0, view.x - p.x), right = Math.max(0, p.x + sw - view.x - view.w);
+    if(MobileUI.portrait() || top + bottom >= sh || left + right >= sw){ el.style.display = 'none'; return false; }
+    const cv = document.querySelector('canvas');
+    const r = cv ? cv.getBoundingClientRect() : { left:0, top:0, width, height };
+    const sx = r.width / width, sy = r.height / height;   // (canvas px -> CSS px: the same size at any page zoom, see World.lockZoom)
+    Object.assign(el.style, { display:'block', left:(r.left + p.x * sx) + 'px', top:(r.top + p.y * sy) + 'px', width:(sw * sx) + 'px', height:(sh * sy) + 'px',
+        fontSize:(font * sy * k) + 'px', padding:`${padY * sy * k}px ${padX * sx * k}px`, borderRadius:(6 * sy * k) + 'px',
+        clipPath: top || bottom || left || right ? `inset(${top * sy}px ${right * sx}px ${bottom * sy}px ${left * sx}px)` : '' });
+    return true;
+}
+/**
  * A finger's swipe scrolls what it's on, on a mobile device: a menu too big for the screen (MenuView: the start menu, the
  * pause menu, Settings...) and the recipe lists (hand crafting, the stations). Keys.update calls filter() every tick. A
  * finger that lands on one of those is held back: the game doesn't see the press yet. Lifted without moving, it was a tap,
@@ -17412,7 +17432,7 @@ function relaunch(hash){
 
 const Menu = {
     active: LAUNCH.mode === 'menu',
-    view: LAUNCH.view || 'main',    // 'main' | 'new' | 'load' (the slot list: drawSlotsPanel)
+    view: LAUNCH.view || 'main',    // 'main' | 'new' | 'load' (the slot list: drawSlotsPanel) | 'profile' | 'feedback' (FeedbackView)
     launching: false,
     input: null,                    // the seed <input>, laid over the canvas
     _focused: false,
@@ -17437,17 +17457,11 @@ const Menu = {
         document.body.appendChild(el);
         return this.input = el;
     },
-    /** Show the seed box over the canvas at (x, y, w, h) in canvas pixels (in the menu being drawn: MenuView's size and scroll). */
+    /** Show the seed box over the canvas at (x, y, w, h) in canvas pixels (in the menu being drawn: MenuView's size and
+     *  scroll, cut to its view; hidden while held upright or scrolled out of sight: placeOverMenu). */
     placeInput(x, y, w, h){
-        if(MobileUI.portrait()){ this.hideInput(); return; }   // (held upright, the "turn it sideways" notice covers the menu: MobileUI.drawRotate)
-        const v = MenuView.cur, k = v ? v.k : 1, p = MenuView.toScreen(x, y);
-        if(v && (p.y < v.y || p.y + h * k > v.y + v.h)){ this.hideInput(); return; }   // scrolled out of the menu's view (a page element isn't clipped with it)
-        x = p.x; y = p.y; w *= k; h *= k;
-        const el = this.ensureInput(), cv = document.querySelector('canvas');
-        const r = cv ? cv.getBoundingClientRect() : { left:0, top:0, width, height };
-        const sx = r.width / width, sy = r.height / height;
-        Object.assign(el.style, { display:'block', left:(r.left + x * sx) + 'px', top:(r.top + y * sy) + 'px', width:(w * sx) + 'px', height:(h * sy) + 'px',
-            fontSize:(16 * sy * k) + 'px', padding:`0 ${12 * sx * k}px`, borderRadius:(6 * sy * k) + 'px' });   // (canvas px -> CSS px: the same size at any page zoom, see World.lockZoom)
+        const el = this.ensureInput();
+        if(!placeOverMenu(el, x, y, w, h)){ this._focused = false; return; }
         // the box takes the keys at once; not on a phone or tablet, where that would bring up its keyboard over the menu (a tap does)
         if(!this._focused){ this._focused = true; if(!MobileUI.active) el.focus(); }
     },
@@ -17471,7 +17485,7 @@ function handleMenuInput(){
     if(Keys.pressed('mouse@left') && hit && hit.kind === 'button' && hit.enabled !== false) hit.onClick(false);
     if(Keys.pressed('default@close')){
         if(Menu.view === 'profile' && ProfileView.confirm) ProfileView.confirm = null;   // "remove / block this player?" closes first
-        else if(Menu.view === 'new' || Menu.view === 'load' || Menu.view === 'profile') Menu.view = 'main';
+        else if(Menu.view === 'new' || Menu.view === 'load' || Menu.view === 'profile' || Menu.view === 'feedback') Menu.view = 'main';
     }
 }
 
@@ -17479,6 +17493,8 @@ function drawMenu(){
     noStroke(); fill(6, 8, 14, 175); rect(0, 0, width, height);
     region(0, 0, width, height, { kind:'pauseScreen' });   // nothing under the menu reacts to the mouse
     // (every view goes through MenuView: on a phone it's drawn smaller to fit, and what still doesn't fit scrolls)
+    if(Menu.view !== 'feedback') FeedbackView.hide();   // (its message and email boxes are page elements over the canvas)
+    if(Menu.view === 'feedback'){ Menu.hideInput(); drawFeedbackMenu(() => { Menu.view = 'main'; }); return; }   // Feedback / Report a Bug
     if(Menu.view === 'load'){   // Load Saved Game: the online slots, this browser's save, or a file (the list pause menu > Game Data > Load Save shows)
         Menu.hideInput();
         const w = 440, h = slotsPanelHeight('load');
@@ -17488,8 +17504,8 @@ function drawMenu(){
     if(Menu.view === 'profile'){ Menu.hideInput(); drawProfileMenu(() => { Menu.view = 'main'; ProfileView.confirm = null; }); return; }   // My Profile: status and friends
     const newView = Menu.view === 'new';
     const resume = !newView && AutoSave.localMeta();   // this browser's save to carry on from (AutoSave, 12c), or null
-    const profile = !newView && TheayaOnline.signedIn;   // My Profile (ProfileView), above the Home Page row
-    const w = 400, h = newView ? 390 : 440 + (resume ? 82 : 0) + (profile ? 40 : 0);
+    const profile = !newView && TheayaOnline.signedIn;   // My Profile (ProfileView), next to Feedback above the Home Page row
+    const w = 400, h = newView ? 390 : 480 + (resume ? 82 : 0);
     MenuView.draw(newView ? 'menu.new' : 'menu.main', w, h, (x, y) => drawMenuPanel(x, y, w, h, newView, resume, profile));
 }
 /** The start menu's panel (the main view, or New Game's), top-left at (x, y). */
@@ -17525,8 +17541,11 @@ function drawMenuPanel(x, y, w, h, newView, resume, profile){
         // the online slots, this browser's save, or a .malengine file (or drop one on the page): the slot list, see SaveSlots in section 8
         entry(T('menu.load'), T('menu.loadDesc'), () => { Menu.view = 'load'; SaveSlots.refresh(); }, SaveGame.available() && !SaveGame.busy);
         const st = SaveGame.shown();
-        if(st){ noStroke(); fill(st.color); textSize(12); textAlign(CENTER, TOP); text(st.text, bx - 20, y + h - 88 - (profile ? 40 : 0), bw + 40); }
-        if(profile) button(bx, y + h - 92, bw, 30, T('pause.profile'), true, () => { Menu.view = 'profile'; ProfileView.open(); }, true);
+        if(st){ noStroke(); fill(st.color); textSize(12); textAlign(CENTER, TOP); text(st.text, bx - 20, y + h - 128, bw + 40); }
+        // the row above Home Page: Feedback / Report a Bug (FeedbackView), and My Profile beside it when signed in
+        const fw = profile ? (bw - 10) / 2 : bw;
+        if(profile) button(bx, y + h - 92, fw, 30, T('pause.profile'), true, () => { Menu.view = 'profile'; ProfileView.open(); }, true);
+        button(bx + bw - fw, y + h - 92, fw, 30, T('menu.feedback'), true, () => { Menu.view = 'feedback'; FeedbackView.open(); }, true);
         button(bx, y + h - 52, bw - 110, 30, T('menu.home'), true, () => goHome(), true);
         // the language can be picked here too, before a game starts (in a game: pause menu > Settings)
         const other = LANGUAGES[(LANGUAGES.findIndex(l => l.id === currentLanguage()) + 1) % LANGUAGES.length];
@@ -18618,6 +18637,200 @@ function drawProfileConfirm(){
     const half = (w - 42) / 2;
     button(x + 16, y + h - 48, half, 34, T('ui.cancel'), true, () => { ProfileView.confirm = null; }, true);
     colorButton(x + 26 + half, y + h - 48, half, 34, cf.label, !ProfileView.busy, () => cf.run(), '#a2433e');
+}
+
+
+/* ----- Send feedback (the start menu) ----- */
+/**
+ * Start menu > Feedback / Report a Bug (Menu.view 'feedback'): a bug report, a problem or an idea, about the game or the
+ * engine and website. Guests can send one too. It goes through the engine's MALOnline (online.feedback.send): the
+ * project's send-feedback Edge Function stores it and emails it to the MAL Engine team (supabase/functions/send-feedback).
+ * The account (if signed in), the game version, language, input device and UI scale go with it, next to what the engine
+ * adds (MALOnline.feedbackContext: the page, browser, screen, device).
+ * The message and the reply address are page elements laid over the canvas (a <textarea> and an <input>, placed by
+ * placeOverMenu like New Game's seed box); the rest is drawn. A click on one (or the controller's Select) puts the keys in
+ * it; Escape there leaves it, Ctrl + Enter (Enter in the email box) sends. Typing never reaches the game's keys.
+ * When the server can't take it (offline, or the function isn't deployed yet) Send by Email App opens the player's email
+ * app with the report filled in (MALOnline.feedbackMailto, to onlineConfig.js's feedbackEmail); with accounts off in this
+ * copy, Send does that itself.
+ */
+const FeedbackView = {
+    W: 460,
+    h: 580,               // the panel's height as last drawn (its content decides it)
+    KINDS: ['bug', 'problem', 'idea', 'other'],
+    ABOUT: ['world_of_theaya', 'engine'],
+    kind: 'bug',
+    about: 'world_of_theaya',
+    busy: false,          // a report is on its way
+    sent: false,          // the last report went through: the thanks and Send Another show
+    mailOk: false,        // the server couldn't take it: Send by Email App shows
+    msg: null,            // { text, color }: the line above the buttons
+    els: null,            // { text, email }: the page elements (made the first time it opens)
+    shown: false,         // they've been placed since the view was last left
+    _focus: false,        // the message box takes the keys once it's placed (not on a phone: its keyboard would cover the menu)
+
+    get mailTo(){ return (typeof MALE_ONLINE_CONFIG !== 'undefined' && MALE_ONLINE_CONFIG.feedbackEmail) || ''; },
+    /** The player's email app can send it: there's an address, and the engine can write the link. */
+    get canMail(){ return !!this.mailTo && typeof MALOnline !== 'undefined'; },
+    open(){
+        this.ensure();
+        this.sent = false; this.busy = false; this.mailOk = false;
+        const c = TheayaOnline.client, u = c && c.user;
+        this.msg = !c && this.canMail ? { text: T('feedback.off'), color: '#bcd6ff' } : null;
+        if(!this.els.email.value && u && u.email) this.els.email.value = u.email;   // (signed in: the account's address, which can be cleared)
+        this._focus = true;
+    },
+    ensure(){
+        if(this.els) return this.els;
+        const make = (tag) => {
+            const el = document.createElement(tag);
+            if(tag === 'input'){ el.type = 'email'; el.autocomplete = 'email'; el.spellcheck = false; el.maxLength = 254; }
+            else el.maxLength = typeof MALOnline !== 'undefined' ? MALOnline.LIMITS.feedback : 5000;
+            Object.assign(el.style, {
+                position:'fixed', display:'none', zIndex:'10', boxSizing:'border-box', margin:'0', lineHeight:'1.35', resize:'none',
+                color:'#fff', background:'#10141c', border:'1px solid rgba(255,255,255,0.35)', borderRadius:'6px', outline:'none',
+            });
+            // typing must not reach the game's key handling (E, Tab, P, number keys...)
+            for(const type of ['keydown', 'keyup', 'keypress']) el.addEventListener(type, e => e.stopPropagation());
+            el.addEventListener('keydown', e => {
+                if(e.isComposing || e.keyCode === 229) return;   // an IME is composing: its Enter / Escape belong to it
+                if(e.key === 'Escape'){ e.preventDefault(); el.blur(); }
+                else if(e.key === 'Enter' && (tag === 'input' || e.ctrlKey || e.metaKey)){ e.preventDefault(); FeedbackView.send(); }
+            });
+            Cursor.style(el, 'text');
+            el.addEventListener('focus', () => { el.style.borderColor = '#8fe39a'; });
+            el.addEventListener('blur',  () => { el.style.borderColor = 'rgba(255,255,255,0.35)'; });
+            document.body.appendChild(el);
+            return el;
+        };
+        return this.els = { text: make('textarea'), email: make('input') };
+    },
+    /** Leaves the view: the page elements go away (and give the keys back). */
+    hide(){
+        if(!this.shown) return;
+        this.shown = false;
+        for(const el of Object.values(this.els)){ el.style.display = 'none'; if(document.activeElement === el) el.blur(); }
+    },
+    /** One page element over the panel at (x, y, w, h): a box drawn under it, and a region a click or the controller's
+     *  Select puts the keys in (PadNav reaches it like a button). opts: placeOverMenu's font / padding. */
+    field(name, x, y, w, h, placeholder, label, opts){
+        const el = this.els[name];
+        noStroke(); fill('#10141c'); rect(x, y, w, h, 6);   // (what shows under it for a frame while it moves)
+        if(el.placeholder !== placeholder) el.placeholder = placeholder;
+        if(el._label !== label){ el._label = label; el.setAttribute('aria-label', label); }
+        const font = hudFont();
+        if(el._font !== font){ el._font = font; el.style.fontFamily = font; }
+        el.readOnly = this.busy;
+        this.shown = true;
+        if(placeOverMenu(el, x, y, w, h, opts) && this._focus && name === 'text'){ this._focus = false; if(!MobileUI.active) el.focus(); }
+        region(x, y, w, h, { kind:'button', enabled: true, text: true, onClick: () => el.focus() });
+    },
+    say(text, color = '#bcd6ff'){ this.msg = { text, color }; },
+    report(){
+        return { kind: this.kind, about: this.about, message: this.els.text.value, email: this.els.email.value,
+            context: { game: SAVE_FILE.game, version: GAME_VERSION, language: currentLanguage(), input: InputDevice.mode,
+                       uiScale: World.active ? World.active.uiScale : 1 } };
+    },
+    /** What's wrong with the form before anything is sent (the text to show), or null. */
+    check(){
+        const min = MALOnline.LIMITS.feedbackMin, mail = this.els.email.value.trim();
+        if(this.els.text.value.trim().length < min) return T('feedback.tooShort', { n: min });
+        if(mail && !MALOnline.validate.email(mail)) return T('feedback.badEmail');
+        return null;
+    },
+    async send(){
+        if(this.busy || this.sent || typeof MALOnline === 'undefined') return;
+        const bad = this.check();
+        if(bad){ this.say(bad, '#ff8a7a'); return; }
+        const c = TheayaOnline.client;
+        if(!c){ if(this.canMail) this.mail(); return; }   // accounts are off in this copy: the email app sends it
+        this.busy = true; this.mailOk = false; this.say(T('feedback.sending'));
+        try {
+            const r = await c.feedback.send(this.report());
+            if(!r.emailed) console.warn('Feedback: stored as report #' + r.id + ", but the server couldn't email it (see its email_error).");
+            this.sent = true; this.msg = null; this.els.text.value = '';
+        } catch(e){
+            const code = e && e.code, known = ['network', 'not_set_up', 'rate_limited', 'invalid_input', 'too_big'];
+            if(known.includes(code)) console.warn('Feedback:', e.message); else console.error('Feedback:', e);
+            this.mailOk = this.canMail && !['rate_limited', 'invalid_input', 'too_big'].includes(code);
+            this.say(T('feedback.err.' + (code === 'too_big' ? 'invalid_input' : known.includes(code) ? code : 'other')), '#ff8a7a');
+        } finally { this.busy = false; }
+    },
+    /** Opens the player's email app with the report filled in. */
+    mail(){
+        try {
+            const a = document.createElement('a');
+            a.href = MALOnline.feedbackMailto(this.report(), this.mailTo);
+            a.click();
+            this.say(T('feedback.mailOpened'), '#8fe39a');
+        } catch(e){ console.error('Feedback:', e); this.say(T('feedback.err.other'), '#ff8a7a'); }
+    },
+    /** Send Another: the form again (the kind, what it's about and the email stay). */
+    again(){ this.sent = false; this.msg = null; this._focus = true; },
+};
+/** Draws Feedback / Report a Bug through MenuView (on a phone it's drawn smaller, and scrolls when it still doesn't fit). */
+function drawFeedbackMenu(back){
+    const F = FeedbackView;
+    F.ensure();
+    MenuView.draw('feedback', F.W, F.h, (x, y) => { F.h = drawFeedbackPanel(x, y, F.W, F.h, back); });
+}
+/** The panel, top-left at (x, y). Returns the height its content took (the next frame's h). */
+function drawFeedbackPanel(x, y, w, h, back){
+    const F = FeedbackView, ix = x + 24, iw = w - 48;
+    panel(x, y, w, h);
+    noStroke(); fill(255); textAlign(CENTER, TOP); textStyle(BOLD); textSize(22);
+    text(T('feedback.title'), x + w / 2, y + 16);
+    textStyle(NORMAL); fill(170); textSize(12);
+    text(T('feedback.intro'), ix, y + 48, iw, 34);
+    let cy = y + 90;
+    const half = (iw - 10) / 2;
+    if(F.sent){   // it went through: thanks, then Back / Send Another
+        F.hide();
+        noStroke(); fill('#8fe39a'); textStyle(BOLD); textSize(17); textAlign(CENTER, TOP);
+        text(T('feedback.thanks'), ix, cy + 6, iw, 26);
+        textStyle(NORMAL); fill(190); textSize(12);
+        text(T('feedback.thanksMore'), ix, cy + 40, iw, 34);
+        cy += 92;
+        button(ix, cy, half, 36, T('ui.back'), true, back, true);
+        button(ix + half + 10, cy, half, 36, T('feedback.another'), true, () => F.again(), true);
+        return cy + 36 + 20 - y;
+    }
+    const can = !F.busy;
+    const label = (t, ty) => { noStroke(); fill(220); textSize(13); textAlign(LEFT, TOP); text(t, ix, ty); };
+    // what it is, and what it's about
+    label(T('feedback.kindTitle'), cy); cy += 22;
+    const kw = (iw - 30) / 4;
+    F.KINDS.forEach((k, i) => choiceButton(ix + i * (kw + 10), cy, kw, 30, T('feedback.kind.' + k), F.kind === k, can, () => { F.kind = k; }));
+    cy += 44;
+    label(T('feedback.aboutTitle'), cy); cy += 22;
+    F.ABOUT.forEach((a, i) => choiceButton(ix + i * (half + 10), cy, half, 30, T('feedback.about.' + a), F.about === a, can, () => { F.about = a; }));
+    cy += 44;
+    // the message (its hint follows the kind) and how long it is, then the reply address
+    label(T('feedback.message'), cy);
+    const n = F.els.text.value.length, max = MALOnline.LIMITS.feedback;
+    fill(n >= max ? '#ffb070' : 130); textSize(11); textAlign(RIGHT, TOP); text(T('feedback.count', { n, max }), ix + iw, cy + 2);
+    cy += 22;
+    F.field('text', ix, cy, iw, 130, T('feedback.hint.' + F.kind), T('feedback.message'), { font: 14, padX: 10, padY: 8 });
+    cy += 142;
+    label(T('feedback.email'), cy); cy += 22;
+    F.field('email', ix, cy, iw, 34, T('feedback.emailPlaceholder'), T('feedback.email'), { font: 14, padX: 10 });
+    cy += 44;
+    noStroke(); fill(135); textSize(11); textAlign(LEFT, TOP); text(T('feedback.note'), ix, cy, iw, 30);
+    cy += 34;
+    if(F.msg){ noStroke(); fill(F.msg.color); textSize(12); textAlign(CENTER, TOP); text(F.msg.text, ix, cy, iw, 34); }
+    cy += 38;
+    // Back, (Send by Email App,) Send
+    const sendable = can && (!!TheayaOnline.client || F.canMail), sendLabel = F.busy ? T('feedback.sending') : T('feedback.send');
+    if(F.mailOk){
+        const third = (iw - 20) / 3;
+        button(ix, cy, third, 36, T('ui.back'), true, back, true);
+        colorButton(ix + third + 10, cy, third, 36, T('feedback.mailApp'), can, () => F.mail(), '#4a5160');
+        button(ix + 2 * (third + 10), cy, third, 36, sendLabel, sendable, () => F.send(), true);
+    } else {
+        button(ix, cy, half, 36, T('ui.back'), true, back, true);
+        button(ix + half + 10, cy, half, 36, sendLabel, sendable, () => F.send(), true);
+    }
+    return cy + 36 + 20 - y;
 }
 
 

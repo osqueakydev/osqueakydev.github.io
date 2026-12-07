@@ -94,6 +94,11 @@
  *    await online.presence.of([id1, id2]);             // -> { [id]: { state, lastSeen, gameId, installation } } (what you may see)
  *    profiles.avatar is a preset name: draw it with MALAvatars (male/avatars.js); there are no uploads.
  *
+ *    // Feedback and bug reports (guests too): the send-feedback Edge Function stores them and emails the
+ *    // project's owner (male/onlineFeedback.sql and supabase/functions/send-feedback/index.ts say how to set it up)
+ *    await online.feedback.send({ kind: 'bug', about: 'world_of_theaya', message, email });   // -> { id, emailed }
+ *    MALOnline.feedbackMailto(report, 'owner@example.com')   // the same report as a mailto: link (no server needed)
+ *
  *  Every async call throws onlineError on failure, with err.code:
  *    'no_library'          supabase-js isn't loaded         'not_configured'  no url / key
  *    'not_signed_in'       needs a signed-in account, or the server turned the sign-in down (expired)
@@ -139,7 +144,7 @@
 const MALOnline = (function () {
     'use strict';
 
-    const VERSION = '1.2.0';
+    const VERSION = '1.3.0';
 
     // The same rules as the CHECK constraints in onlineServices.sql.
     const RULES = {
@@ -149,9 +154,11 @@ const MALOnline = (function () {
         statKey:    /^[a-z0-9_.]{1,64}$/,
         permission: /^[a-z0-9_.]{2,64}$/,
         avatar:     /^[a-z0-9_]{1,32}$/,       // a preset name (male/avatars.js)
+        email:      /^[^\s@]+@[^\s@]+\.[^\s@]+$/,   // a feedback report's reply address (onlineFeedback.sql)
     };
     const ROLES = ['user', 'moderator', 'admin'];
-    const LIMITS = { displayName: 48, bio: 500, saveName: 64, saveVersion: 32, reason: 500 };
+    const LIMITS = { displayName: 48, bio: 500, saveName: 64, saveVersion: 32, reason: 500,
+        feedback: 5000, feedbackMin: 10, feedbackContext: 4000, email: 254 };
 
     // Copied into every World's defaults.online (see _makeDefaults in Global.js).
     const DEFAULTS = {
@@ -221,6 +228,7 @@ const MALOnline = (function () {
         statKey:    s => typeof s === 'string' && RULES.statKey.test(s),
         permission: s => typeof s === 'string' && RULES.permission.test(s),
         avatar:     s => typeof s === 'string' && RULES.avatar.test(s),
+        email:      s => typeof s === 'string' && s.length <= LIMITS.email && RULES.email.test(s),
         role:       s => ROLES.includes(s),
         displayName: s => typeof s === 'string' && s.trim().length >= 1 && s.trim().length <= LIMITS.displayName,
     };
@@ -1390,6 +1398,113 @@ const MALOnline = (function () {
         remove(channel) { return c.supabase.removeChannel(channel); },
         removeAll() { return c.supabase.removeAllChannels(); },
     }));
+
+    // ---- feedback: bug reports, problems and ideas, emailed to the project's owner ------
+    // The project's send-feedback Edge Function (supabase/functions/send-feedback/index.ts) checks a report again,
+    // stores it in the feedback table (male/onlineFeedback.sql) and emails it. Guests can send one too: a signed-in
+    // player's token goes with the request, so the report says which account sent it.
+
+    const FEEDBACK_KINDS = ['bug', 'problem', 'idea', 'other'];
+    const FEEDBACK_FUNCTION = 'send-feedback';
+    const FEEDBACK_LABELS = { bug: 'Bug', problem: 'Problem', idea: 'Idea', other: 'Feedback' };
+    const MAILTO_MESSAGE = 1500;   // characters of the message a mailto: link carries (mail apps cut long links)
+
+    /** What the page knows that helps find a problem: where it runs, the browser, screen and language. A page run from
+     *  disk sends only its file name (its full path would show the player's folders). */
+    function feedbackContext() {
+        const out = { installation: installationHere() };
+        try {
+            if (typeof location !== 'undefined') out.page = /^https?:$/.test(location.protocol)
+                ? location.origin + location.pathname : decodeURIComponent(location.pathname.split('/').pop() || '');
+            if (typeof navigator !== 'undefined') { out.browser = navigator.userAgent; out.language = navigator.language; }
+            if (typeof screen !== 'undefined') out.screen = screen.width + 'x' + screen.height + ' @' + ((typeof devicePixelRatio === 'number' && devicePixelRatio) || 1);
+            if (typeof innerWidth === 'number') out.window = innerWidth + 'x' + innerHeight;
+            if (typeof World !== 'undefined' && World.device) out.device = World.device;
+        } catch (e) { /* what's there is enough */ }
+        return out;
+    }
+
+    /**
+     * Checks a report and returns what is sent: { kind, about, message, email, context }.
+     *   kind     'bug' | 'problem' | 'idea' | 'other'
+     *   about    what it's about: a game id ('world_of_theaya') or 'engine' (default: `game`, else 'engine')
+     *   message  LIMITS.feedbackMin..LIMITS.feedback characters
+     *   email    optional: where an answer can go (becomes the email's Reply-To)
+     *   context  optional object, added to feedbackContext() (the game's version, language...)
+     * Throws 'invalid_input' or 'too_big'.
+     */
+    function feedbackReport({ kind = 'other', about, message, email, context } = {}, game) {
+        if (!FEEDBACK_KINDS.includes(kind)) fail('invalid_input', 'Unknown kind of feedback: ' + kind);
+        about = about || game || 'engine';
+        need('gameId', about, 'What the feedback is about');
+        const text = String(message == null ? '' : message).trim();
+        if (text.length < LIMITS.feedbackMin) fail('invalid_input', 'The message is too short (at least ' + LIMITS.feedbackMin + ' characters)');
+        if (text.length > LIMITS.feedback) fail('too_big', 'The message is longer than ' + LIMITS.feedback + ' characters');
+        const mail = String(email == null ? '' : email).trim();
+        if (mail && !validate.email(mail)) fail('invalid_input', 'That email address is not valid');
+        if (context !== undefined && context !== null && (typeof context !== 'object' || Array.isArray(context)))
+            fail('invalid_input', 'Feedback context must be an object');
+        const ctx = Object.assign(feedbackContext(), context || {});
+        let json = '';
+        try { json = JSON.stringify(ctx); } catch (e) { fail('invalid_input', 'Feedback context can\'t be sent as JSON'); }
+        if (json.length > LIMITS.feedbackContext) fail('too_big', 'The feedback context is too big');
+        return { kind, about, message: text, email: mail || null, context: ctx };
+    }
+
+    /** A mailto: link to `to` carrying a report, for when the server can't take it (accounts off, offline, the function
+     *  not deployed yet): the player's own email app sends it. A long message is cut to MAILTO_MESSAGE characters. */
+    function feedbackMailto(input, to) {
+        if (typeof to !== 'string' || !validate.email(to)) fail('invalid_input', 'No address to send feedback to');
+        const r = feedbackReport(input);
+        const firstLine = r.message.split(/\r?\n/)[0];
+        const subject = '[' + FEEDBACK_LABELS[r.kind] + '] ' + r.about + ': ' + (firstLine.length > 60 ? firstLine.slice(0, 59) + '…' : firstLine);
+        const message = r.message.length > MAILTO_MESSAGE ? r.message.slice(0, MAILTO_MESSAGE) + '\n[...cut short]' : r.message;
+        const lines = [message, '', '----'];
+        for (const k in r.context) lines.push(k + ': ' + (typeof r.context[k] === 'string' ? r.context[k] : JSON.stringify(r.context[k])));
+        return 'mailto:' + encodeURI(to) + '?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(lines.join('\n'));
+    }
+
+    /** The onlineError code for a refusal of the send-feedback function: its HTTP status and its { error, message } body. */
+    function feedbackErrorCode(status, body) {
+        const said = body && typeof body.error === 'string' ? body.error : '';
+        if (['invalid_input', 'too_big', 'rate_limited', 'not_set_up', 'server'].includes(said)) return said;
+        if (status === 404) return 'not_set_up';         // the function isn't deployed
+        if (status === 401) return 'not_set_up';         // deployed with JWT verification on: the publishable key isn't a JWT
+        if (status === 429) return 'rate_limited';
+        if (status === 413) return 'too_big';
+        if (status === 400 || status === 422) return 'invalid_input';
+        if (status === 403) return 'no_permission';
+        return 'server';
+    }
+
+    MALOnline.defineModule('feedback', (c) => ({
+        KINDS: FEEDBACK_KINDS,
+        /** Sends a report (see feedbackReport) to the send-feedback function. Returns { id, emailed }: emailed is false
+         *  when the server stored it but couldn't email it (its row then has email_error). */
+        async send(input = {}) {
+            const report = feedbackReport(input, c.game);
+            report.context.installation = c.installation;
+            await c.ready();   // the saved sign-in (if any) is restored, so its token goes with the request
+            let res;
+            try { res = await c.supabase.functions.invoke(FEEDBACK_FUNCTION, { body: report, timeout: 30000 }); }
+            catch (e) { throw wrapError(e, 'Send feedback'); }
+            const err = res && res.error;
+            if (err) {
+                const resp = err.context && typeof err.context.status === 'number' ? err.context : res.response;
+                if (err.name === 'FunctionsFetchError' || !resp)   // offline, or no answer in time
+                    throw new onlineError('Send feedback: ' + ((err.context && err.context.message) || err.message), 'network', err);
+                let body = null;
+                try { body = await resp.clone().json(); } catch (e) { /* not JSON */ }
+                const code = feedbackErrorCode(resp.status, body);
+                if (resp.status === 401) c._log('Feedback: deploy the send-feedback function with JWT verification off (--no-verify-jwt)');
+                throw new onlineError('Send feedback: ' + ((body && (body.message || body.msg)) || 'HTTP ' + resp.status), code, err);
+            }
+            const data = (res && res.data) || {};
+            return { id: data.id ?? null, emailed: !!data.emailed };
+        },
+    }));
+
+    Object.assign(MALOnline, { FEEDBACK_KINDS, feedbackContext, feedbackReport, feedbackMailto, feedbackErrorCode });
 
     return MALOnline;
 })();

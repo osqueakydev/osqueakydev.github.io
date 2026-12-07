@@ -3021,6 +3021,43 @@ const UnitTests = (function () {
                 c({ code: 'PGRST303', status: 401, message: 'JWT expired' }) === 'not_signed_in' &&
                 c({ code: 'refresh_token_already_used', status: 400, message: 'Invalid Refresh Token: Already Used' }) === 'not_signed_in');
         });
+        suite("MALOnline: feedback", () => {
+            const msg = 'The chest closes when I scroll.';
+            test("email addresses", () => O.validate.email('a.b@mail.example.com') && !O.validate.email('no-at.example.com') &&
+                !O.validate.email('two@@x.com') && !O.validate.email('sp ace@x.com') && !O.validate.email('a@' + 'x'.repeat(250) + '.com'));
+            test("a report is checked and trimmed", () => {
+                const r = O.feedbackReport({ kind: 'bug', about: 'world_of_theaya', message: '  ' + msg + '\n', email: ' me@x.org ', context: { version: '1.1.61' } });
+                return r.kind === 'bug' && r.about === 'world_of_theaya' && r.message === msg && r.email === 'me@x.org' &&
+                    r.context.version === '1.1.61' && typeof r.context.installation === 'string';
+            });
+            test("about defaults to the game, else 'engine'; no email is null", () =>
+                O.feedbackReport({ message: msg }, 'shooter_demo').about === 'shooter_demo' &&
+                O.feedbackReport({ message: msg }).about === 'engine' && O.feedbackReport({ message: msg }).email === null);
+            test("bad reports are refused", () =>
+                codeOf(() => O.feedbackReport({ kind: 'rant', message: msg })) === 'invalid_input' &&
+                codeOf(() => O.feedbackReport({ message: 'too short' })) === 'invalid_input' &&
+                codeOf(() => O.feedbackReport({ message: 'x'.repeat(O.LIMITS.feedback + 1) })) === 'too_big' &&
+                codeOf(() => O.feedbackReport({ message: msg, email: 'nope' })) === 'invalid_input' &&
+                codeOf(() => O.feedbackReport({ message: msg, about: 'World Of Theaya' })) === 'invalid_input' &&
+                codeOf(() => O.feedbackReport({ message: msg, context: ['x'] })) === 'invalid_input' &&
+                codeOf(() => O.feedbackReport({ message: msg, context: { big: 'x'.repeat(O.LIMITS.feedbackContext) } })) === 'too_big');
+            test("a mailto: link carries the report", () => {
+                const url = O.feedbackMailto({ kind: 'idea', about: 'engine', message: 'More hats, please!\nAnd boots.' }, 'owner@example.com');
+                const q = new URLSearchParams(url.split('?')[1]);
+                return url.startsWith('mailto:owner@example.com?') && q.get('subject') === '[Idea] engine: More hats, please!' &&
+                    q.get('body').startsWith('More hats, please!\nAnd boots.\n\n----\n') && /installation: (local|global)/.test(q.get('body'));
+            });
+            test("a long message is cut in the link; no address is refused", () => {
+                const body = new URLSearchParams(O.feedbackMailto({ message: 'y'.repeat(4000) }, 'o@x.com').split('?')[1]).get('body');
+                return body.includes('[...cut short]') && body.indexOf('y'.repeat(1501)) < 0 && codeOf(() => O.feedbackMailto({ message: msg }, '')) === 'invalid_input';
+            });
+            test("the function's refusals -> codes", () => {
+                const c = O.feedbackErrorCode;
+                return c(404, null) === 'not_set_up' && c(401, { msg: 'Invalid JWT' }) === 'not_set_up' && c(429, null) === 'rate_limited' &&
+                    c(400, { error: 'invalid_input' }) === 'invalid_input' && c(413, null) === 'too_big' && c(503, { error: 'not_set_up' }) === 'not_set_up' &&
+                    c(500, null) === 'server' && c(403, null) === 'no_permission';
+            });
+        });
         suite("MALOnline: where the session is kept", () => {
             const b64url = s => btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
             const token = iss => 'h.' + b64url(JSON.stringify({ iss, sub: 'u1' })) + '.s';
@@ -3061,7 +3098,7 @@ const UnitTests = (function () {
             test("a bad game id is refused", () => codeOf(() => new O({ url: 'u', key: 'k', game: 'Bad Id', supabase: fakeLib })) === 'invalid_input');
             const client = new O({ url: 'https://unit.test', key: 'k', game: 'unit_test', supabase: fakeLib, storageKey: 'unit.test.auth' });
             try {
-                test("every built-in module is there", () => ['auth', 'profiles', 'settings', 'permissions', 'admin', 'games', 'saves', 'stats', 'friends', 'presence', 'realtime']
+                test("every built-in module is there", () => ['auth', 'profiles', 'settings', 'permissions', 'admin', 'games', 'saves', 'stats', 'friends', 'presence', 'realtime', 'feedback']
                     .every(m => client[m] && O.modules().includes(m)));
                 test("signed out: can() is false and the role is null", () => !client.signedIn && !client.can('saves.write') && client.permissions.role === null);
                 test("can() reads the cached permissions; admins can do anything", () => {
