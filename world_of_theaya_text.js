@@ -1375,7 +1375,7 @@ const THEAYA_TEXT = {
 
     // ----- start menu -----
     'menu.title':           { english:'World of Theaya', japanese:'World of Theaya', dutch:'World of Theaya' },
-    'menu.release':         { english:'It comes to Life', japanese:'命が宿る', dutch:'Het komt tot leven' },
+    'menu.release':         { english:'Food for the Journey', japanese:'旅の糧', dutch:'Voedsel voor de reis' },
     'menu.versionWhere':    { english:'Version {version} · {where}', japanese:'バージョン {version}・{where}', dutch:'Versie {version} · {where}' },
     'menu.begin':           { english:'How would you like to begin?', japanese:'どのように始めますか？', dutch:'Hoe wil je beginnen?' },
     'menu.tutorial':        { english:'Play the Tutorial', japanese:'チュートリアルをプレイ', dutch:'Speel de tutorial' },
