@@ -154,7 +154,8 @@ const THEAYA_NAMES = {
     // blocks, items and stations
     boat:{ japanese:'ボート', dutch:'Boot' }, 
     bow:{ japanese:'弓', dutch:'Boog' }, 
-    crossbow:{ japanese:'クロスボウ', dutch:'Kruisboog' }, 
+    crossbow:{ japanese:'クロスボウ', dutch:'Kruisboog' },
+    club:{ japanese:'こん棒', dutch:'Knots' },
     bucket:{ japanese:'バケツ', dutch:'Emmer' },
     canteen:{ japanese:'水筒', dutch:'Veldfles' }, 
     calcite:{ japanese:'方解石', dutch:'Calciet' }, 

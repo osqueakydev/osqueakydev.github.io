@@ -87,6 +87,20 @@ const THEAYA_SOUNDS = {
                 // }
             ],
         },
+        '#club_hit': {
+            loop:false,
+            trigger:'#entity.hand[club]@attack',
+            volume:0.35,
+            tag:'combat',
+        },
+        /*
+        '#club_heavy': {
+            loop:false,
+            trigger:'#entity.hand[club]@attack.special[stun]',
+            volume:0.4,
+            tag:'combat',
+        },
+        */
         '#axe': {
             loop:false,
             trigger:'#entity.hand[#axe]@attack',
@@ -439,57 +453,13 @@ const THEAYA_SOUNDS = {
                 proxy:{ range: 10 },
                 tag:'creature',
             },
-            'die.synth': {
+            'die.mp3': {
                 loop:false,
-                /*
-                    player damaged
-                    damage source not: hunger, thirst, or poison
-                */
-                trigger:'orc.damage',
-                delay:0.25,
-                volume:0.4,
+                trigger:'orc.die',
+                volume:0.5,
+                proxy:{ range: 9 },
                 tag:'creature',
-                // made by the game, no file (see "Synthesized sounds" in wot_audio_commands.txt). Try changes from the
-                // browser console: TheayaAudio.preview('entity/player/hurt.synth')
-                synth:{
-                    vary:0.20,      // each hit is up to 8% higher or lower in pitch
-                    variants:5,     // 4 versions, picked at random
-                    layers:[
-                        // the "ugh": a tone dropping in pitch
-                        { 
-                            wave:'triangle', 
-                            freq:[380, 120], 
-                            attack:0.004, 
-                            hold:0.02, 
-                            decay:0.2, 
-                            volume:0.7 
-                        },
-                        // grit on top of it, muffled
-                        { 
-                            wave:'square', 
-                            freq:[190, 65], 
-                            attack:0.004, 
-                            decay:0.16, 
-                            volume:0.18,
-                            filter:{ 
-                                type:'lowpass', 
-                                freq:[1600, 400] 
-                            } 
-                        },
-                        // the impact: a short thump of noise
-                        { 
-                            wave:'noise', 
-                            attack:0.001, 
-                            decay:0.07, 
-                            volume:0.45,
-                            filter:{ 
-                                type:'lowpass', 
-                                freq:[2500, 500] 
-                            } 
-                        },
-                    ],
-                },
-            }
+            },
         },
         player: {
             'death.mp3': null,

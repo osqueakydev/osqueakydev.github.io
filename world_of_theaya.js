@@ -3028,7 +3028,8 @@ const __customDefine = {
     //    A weapon is held to fight; ammo is what a bow shoots. Weapons don't stack.
     // =====================================================================================================
         weapon:'sword',     //'sword' (melee: you hit what's next to you) | 'bow' (shoots arrows from a distance)
-        //sword:
+                            //  | 'club' (melee like a sword, but not tagged 'sword': the orc's club)
+        //sword / club:
         damage:7,           //damage per hit
         speed:4,            //swing speed
         reach:1,            //reach (the game hits one cell away)
@@ -3834,9 +3835,10 @@ ELEMENT_TYPES.tool = o => {
  */
 ELEMENT_TYPES.weapon = o => {
     const kind = o.weapon ?? 'sword';
-    if(!['sword', 'bow'].includes(kind)) throw new Error(`defineElement('${o.id}'): unknown weapon '${kind}' (use sword, bow).`);
+    if(!['sword', 'bow', 'club'].includes(kind)) throw new Error(`defineElement('${o.id}'): unknown weapon '${kind}' (use sword, bow, club).`);
     Items.define(o.id, i => tagged(
           kind === 'bow' ? new Bow(i, 1, 25, 'arrow', 0, 800, 'arrow', o.durability, 20).package(new Launcher(o.range, o.cooldown, o.power))
+        : kind === 'club' ? new Weapon(i, o.damage, o.speed, o.reach, o.knockback, o.durability)   // a plain melee weapon: no 'sword' tag
         : o.material != null ? new sWeapon(i, o.material, o.damage, o.speed, o.reach, o.knockback, o.durability)
         : new Sword(i, o.damage, o.speed, o.reach, o.knockback, o.durability), o),
         Object.assign({ icon: kind }, lookOf(o)));
@@ -4501,6 +4503,9 @@ defineElements([
 defineElements([
     { id:'wooden_sword', type:'weapon', weapon:'sword', damage:7, speed:4, reach:1, knockback:0, durability:80, tags:['sword', 'melee'], color:'#b98d55', icon:'sword',
       recipe:{ input:{ '#planks':2, stick:1, flint:1, ...bind(1) } } },
+    // The orc's club: only orcs carry it (its `roles`). No recipe, and orcs never drop it (gearDrop 0), so a player can't
+    // get one. It's a weapon, so an orc's hits aren't unarmed (sounds: hand[club], not hand[!weapon]).
+    { id:'club', type:'weapon', weapon:'club', damage:20, speed:3, reach:1, knockback:0, durability:400, tags:['club', 'melee'], color:'#5a3d26', icon:'club' },
 ]);
 
 // Ranged weapons: shoot arrows from a distance (range in cells).
@@ -5057,9 +5062,11 @@ defineElements([
     { id:'zombie', type:'creature', hp:30, speed:2, size:15, mover:'zombie', behaviour:'hostile', teamwork:'selfish', sight:4, damage:5, cooldown:1.2, color:'#5d7a4c', dark:true, xp:30,
       ai:{ dumb:70, smart:25, genius:5 },
       breaks:{ wood:15, stone:60, glass:10, natural:30 }, drops:[ { id:'rotten_flesh', chance:1, amount:[0, 2] } ] },
-    // rare, daytime only (HOSTILE.orcChance): slower than a zombie, hits much harder but slowly
-    { id:'orc', type:'creature', hp:250, speed:1.8, size:19, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:8, damage:25, cooldown:1.7, color:'#56733a', xp:120,
+    // rare, daytime only (HOSTILE.orcChance): slower than a zombie, hits much harder but slowly.
+    // It swings a club (an orc-only item, never dropped): damage 19 + the club's 20 x ARMED.weaponScale = 25 a hit.
+    { id:'orc', type:'creature', hp:250, speed:1.8, size:19, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:8, damage:19, cooldown:1.7, color:'#56733a', xp:120,
       ai:{ smart:20, genius:80 },
+      roles:{ brute:{ weapon:{ club:1 } } }, gearDrop:0,
       breaks:{ wood:7, stone:35, glass:5, natural:18 },
       drops:[ { id:'tin_ingot', chance:0.5, amount:[3, 5] }, { id:'coal', amount:[1, 3] }, { id:'flint', chance:0.5, amount:[1, 2] } ] },
     // lives in forest camps (the goblin_camp structure: that's the only place goblins come from) and fights as a group,
@@ -13699,6 +13706,12 @@ function drawHeldItem(item, hx, hy, s, fx, fy, px, py, angle){
             stroke('#4a4a4a'); strokeWeight(2.5); line(a1, b1, a2, b2);   // the guard
             break;
         }
+        case 'club': {   // a thick handle with a knob at the end (the orc's)
+            const [ex, ey] = tip(0.85);
+            stroke(dk); strokeWeight(3.6); line(hx, hy, ex, ey);
+            noStroke(); fill(col); circle(ex, ey, s * 0.36);
+            break;
+        }
         case 'pickaxe': case 'axe': case 'hoe': case 'shovel': {
             const [ex, ey] = tip(0.75);
             stroke(handle); strokeWeight(2.6); line(hx, hy, ex, ey);
@@ -15667,6 +15680,10 @@ function drawItemIcon(item, cx, cy, s){
             strokeWeight(r * 0.22); stroke(col); line(cx - r * 0.35, cy + r * 0.35, cx + r * 0.6, cy - r * 0.6);
             strokeWeight(r * 0.14); stroke('#6b4a2a'); line(cx - r * 0.6, cy + r * 0.6, cx - r * 0.35, cy + r * 0.35);
             stroke('#4a4a4a'); line(cx - r * 0.55, cy + r * 0.15, cx - r * 0.15, cy + r * 0.55);
+            break;
+        case 'club':
+            strokeWeight(r * 0.2); stroke(shade(col, -0.25)); line(cx - r * 0.6, cy + r * 0.6, cx + r * 0.25, cy - r * 0.25);
+            noStroke(); fill(col); circle(cx + r * 0.32, cy - r * 0.32, r * 0.7);
             break;
         case 'bow':
             noFill(); strokeWeight(3); stroke(col); arc(cx - r * 0.3, cy, r * 1.1, r * 1.4, -Math.PI / 2, Math.PI / 2);
