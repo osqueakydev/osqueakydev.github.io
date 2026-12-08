@@ -306,21 +306,21 @@ const THEAYA_SOUNDS = {
             proxy:{ range: 5 },
             tag:'footsteps',
         },
-        'walk_#wood.mp3': {
-            loop:{ number:1, per:'cell' },   // 1 play per cell walked (the file holds 4 steps; #wood floor = a door's cell)
-            trigger:{
-                start:'#entity.walk[#wood]', //start audio when entity is walking and block is stone type
-                end:'!self.trigger.start', //stop audio when entity isn't walking
-            },
-            proxy:{ range: 5 },
-            delay:0.05,
-            volume:{ 
-                player:0.4,
-                '#passive':0.35,
-                default:0.5
-            },   // every other creature: quieterproxy:{ range: 8 },
-            tag:'footsteps',
-        },
+        // 'walk_#wood.mp3': {
+        //     loop:{ number:1, per:'cell' },   // 1 play per cell walked (the file holds 4 steps; #wood floor = a door's cell)
+        //     trigger:{
+        //         start:'#entity.walk[#wood]', //start audio when entity is walking and block is stone type
+        //         end:'!self.trigger.start', //stop audio when entity isn't walking
+        //     },
+        //     proxy:{ range: 5 },
+        //     delay:0.05,
+        //     volume:{ 
+        //         player:0.4,
+        //         '#passive':0.35,
+        //         default:0.5
+        //     },   // every other creature: quieterproxy:{ range: 8 },
+        //     tag:'footsteps',
+        // },
         _others: {
             'small_death.mp3': null,
         },
