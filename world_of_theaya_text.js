@@ -1003,6 +1003,7 @@ const THEAYA_TEXT = {
     'mobile.pause':         { english:'Pause', japanese:'ポーズ', dutch:'Pauze' },
     'mobile.skills':        { english:'Skills', japanese:'スキル', dutch:'Skills' },
     'mobile.sneak':         { english:'Sneak', japanese:'しのび足', dutch:'Sluipen' },
+    'mobile.fullscreen':    { english:'Fullscreen', japanese:'全画面', dutch:'Volscherm' },
     'mobile.rotateTitle':   { english:'Landscape mode only', japanese:'横向きでのみプレイできます', dutch:'Alleen in liggende stand' },
     'mobile.rotate':        { english:'World of Theaya can only be played with your device held sideways (landscape). Turn your phone or tablet on its side to keep playing.',
                               japanese:'World of Theaya は端末を横向き（ランドスケープ）にした状態でのみプレイできます。スマートフォンやタブレットを横向きにして続けてください。',

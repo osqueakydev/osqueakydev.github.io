@@ -11850,13 +11850,13 @@ window.addEventListener('mousemove', e => { if(!(e.buttons & 1) && MobileUI.emul
  *   - holding a finger on a cell, or double-tapping it, opens the action wheel (`wheel`);
  *   - holding a finger on a stack in the inventory opens its item menu (like a right click; handleInput).
  * On-screen buttons: the backpack (joined to the hotbar's right end: hotbarLayout().bag, drawn by drawHotbar), Use right
- * above the hotbar (when the held item has a use: useLabel), and Skills, Sneak (with the Hunter skill; it toggles) and
- * Pause in a column at the bottom right. The world is drawn bigger than on a computer (VIEW.mobileScale, fitWorld); the
- * hotbar, buttons and menus are sized to the screen (fit(), applied by UiScale) and the stats panel, clock and controls list
- * smaller than them (side(), drawSmaller), hidden behind open menus. A phone held upright is asked to turn sideways
- * (drawRotate; the game pauses meanwhile). Held sideways, the first
- * finger tap makes the page fullscreen where the browser allows it (MobileFullscreen); on the website the game runs in a
- * frame of world_of_theaya.html (PageShell), so fullscreen stays through the game's reloads.
+ * above the hotbar (when the held item has a use: useLabel), and Fullscreen (a toggle, where the browser has it), Skills,
+ * Sneak (with the Hunter skill; it toggles) and Pause in a column at the bottom right. The world is drawn bigger than on a
+ * computer (VIEW.mobileScale, fitWorld); the hotbar, buttons and menus are sized to the screen (fit(), applied by UiScale)
+ * and the stats panel, clock and controls list smaller than them (side(), drawSmaller), hidden behind open menus; the
+ * toasts are far smaller still (toastScale). A phone held upright is asked to turn sideways (drawRotate; the game pauses
+ * meanwhile). The page only goes fullscreen from the Fullscreen button (MobileFullscreen); on the website the game runs in
+ * a frame of world_of_theaya.html (PageShell), so fullscreen stays through the game's reloads.
  * Menus too big for the screen are drawn smaller and scroll with a swipe (MenuView.fitScale, Swipe), and so do the recipe
  * lists; the tutorial panel is drawn smaller and keeps off what its step points at (drawTutorial, tutPanelSpot).
  * Gestures only start on the world: a touch on the HUD or under a menu is the menu's (worldTouch, the gestures' filter).
@@ -11961,10 +11961,6 @@ const MobileUI = {
         if(!this.active){ this.sneak = false; return; }
         if(this.emulated && DevTools.pressed('key@o')) this.turn();   // (_devSecrets.mobile: turn the emulated phone)
         this.refit();
-        const upright = this.portrait();
-        if(this._upright && !upright) MobileFullscreen.want = true;   // turned sideways: the next tap goes fullscreen
-        this._upright = upright;
-        MobileFullscreen.watch();   // (in a frame: fullscreen left on the page around it)
         const g = World.active && World.active.gestures;
         const ev = g && (g.event('doubletap') || g.event('hold') || g.event('singletap'));
         if(ev) this.at = { x: ev.wx, y: ev.wy };   // (the world point under the finger when it touched, not where the camera is now)
@@ -12007,10 +12003,20 @@ const MobileUI = {
         const p = World.pageSize(), f = Math.max(0.5, Math.min(1, p.width / this.SIDE.w, p.height / this.SIDE.h));
         return Math.min(1, f * UiScale.get() / (World.active ? World.active.uiScale : 1));
     },
+    /** The toasts' text (notify; 13 px on a computer) on a mobile device: TOAST.px CSS px on a screen up to TOAST.h CSS px
+     *  tall (a phone held sideways), growing with a taller screen up to the HUD's size (a tablet), times the player's UI scale. */
+    TOAST: { px: 8, h: 640 },
+    /** How big the toasts are drawn next to the rest of the UI (drawToasts): 1 on a computer, far smaller on a phone, so a
+     *  few of them don't cover its small screen. Like sideScale they keep their size when a menu opens (and shrinks the UI). */
+    toastScale(){
+        if(!this.active) return 1;
+        const css = Math.max(this.TOAST.px, 13 * Math.min(1, World.pageSize().height / this.TOAST.h));
+        return Math.min(1, css * UiScale.get() / (13 * (World.active ? World.active.uiScale : 1)));
+    },
     /** The round buttons' column at the bottom right (draw), as a box, or null when they aren't shown. */
     buttonsRect(){
         if(!this.active || GameUI.paused || GameUI.choice) return null;
-        const r = this.BTN, n = 2 + (skillLevel('hunter') > 0 ? 1 : 0), bottom = height - 18;
+        const r = this.BTN, n = 2 + (skillLevel('hunter') > 0 ? 1 : 0) + (MobileFullscreen.shown() ? 1 : 0), bottom = height - 18;
         const top = bottom - n * 2 * r - (n - 1) * 12;
         return { x: width - 2 * r - 16, y: top - 2, w: 2 * r + 4, h: bottom - top + 4 };
     },
@@ -12060,7 +12066,7 @@ const MobileUI = {
         drawBackpackIcon(r.x + r.w / 2, r.y + r.h / 2, r.w * 0.36);
         region(r.x, r.y, r.w, r.h, { kind:'button', enabled: true, onClick: () => toggleInventory() });
     },
-    /** Use above the hotbar; Skills, Sneak and Pause at the bottom right. */
+    /** Use above the hotbar; Fullscreen, Skills, Sneak and Pause at the bottom right. */
     draw(){
         if(!this.active || GameUI.paused || GameUI.choice) return;
         const u = this.useRect();
@@ -12077,6 +12083,7 @@ const MobileUI = {
         btn('pause', T('mobile.pause'), false, () => togglePause());
         if(skillLevel('hunter') > 0) btn('sneak', T('mobile.sneak'), this.sneak, () => { this.sneak = !this.sneak; });
         btn('skills', T('mobile.skills'), GameUI.skillsOpen, () => { GameUI.skillsOpen = !GameUI.skillsOpen; });
+        if(MobileFullscreen.shown()) MobileFullscreen.drawButton(cx, cy, r);   // (on top, out of the thumb's way)
     },
     roundButton(cx, cy, r, on, icon, label, onClick){
         noStroke(); fill(0, 0, 0, 70); circle(cx, cy + 2, r * 2);
@@ -12093,6 +12100,15 @@ const MobileUI = {
         else if(icon === 'sneak'){   // two footprints
             noStroke();
             ellipse(ix - s * 0.4, iy + s * 0.2, s * 0.55, s * 0.9); ellipse(ix + s * 0.4, iy - s * 0.25, s * 0.55, s * 0.9);
+        }
+        else if(icon === 'fullscreen' || icon === 'windowed'){   // four corners: pointing out (go fullscreen) or in (leave it)
+            noFill(); strokeWeight(Math.max(1.5, r * 0.08));
+            const a = s * 0.8, b = s * 0.38, inward = icon === 'windowed';
+            for(const dx of [-1, 1]) for(const dy of [-1, 1]){
+                const kx = ix + dx * (inward ? a - b : a), ky = iy + dy * (inward ? a - b : a);   // the corner's point
+                const ex = inward ? ix + dx * a : ix + dx * (a - b), ey = inward ? iy + dy * a : iy + dy * (a - b);
+                line(kx, ky, ex, ky); line(kx, ky, kx, ey);
+            }
         }
         noStroke(); fill(225); textAlign(CENTER, CENTER);
         let ts = 9.5; textSize(ts);
@@ -12129,44 +12145,76 @@ const MobileUI = {
     },
 };
 /**
- * Fullscreen on a phone or tablet held sideways: the game takes the whole screen (no address bar or system bars).
- * Browsers only let a page go fullscreen from a tap, so it's asked for in the pointerup of the first finger tap
- * (never the mouse, so not with _devSecrets.mobile on a computer) once the page has opened, the device has been turned
- * sideways (MobileUI.tick) or the page shown again; that tap still does what it does in the game. Leaving fullscreen
- * yourself (the back gesture) keeps it off until one of those happens again. A browser without fullscreen for pages
- * (Safari on an iPhone) is left as it is.
- * A reload leaves fullscreen, and the game reloads for a new game, the tutorial, a save and the main menu. So on the
- * website a phone or tablet runs the game in a frame of world_of_theaya.html (PageShell: see the script at the top of the
- * page), and it's that page that goes fullscreen: it stays, while only the frame reloads. Then `want` is kept there too.
+ * Fullscreen on a phone or tablet: the game takes the whole screen (no address bar or system bars), only when the player
+ * turns it on with the Fullscreen button (a toggle: the top of the round buttons' column in a game, MobileUI.draw; the
+ * bottom right corner of the start menu and the pause menu, drawCorner). Nothing goes fullscreen by itself.
+ * Browsers only let a page go fullscreen from inside a tap or click, so the button acts in the DOM's pointerup (press /
+ * release, below), not on the game's tick: a finger, pen or mouse that went down and up on it toggles it there. Its
+ * region's onClick only acts for a controller's click (which can always leave fullscreen; going in, the browser may
+ * refuse it without a tap). The button shows fullscreen's state (on(): green, corners pointing in) however it changed,
+ * so leaving it with the back gesture just turns it off. A browser without fullscreen for pages (Safari on an iPhone:
+ * available() false) gets no button.
+ * A reload leaves fullscreen, and the game reloads for a new game, the tutorial, a save and the main menu (the loading
+ * screens). So on the website a phone or tablet runs the game in a frame of world_of_theaya.html (PageShell: see the
+ * script at the top of the page), and it's that page that goes fullscreen: it stays through those reloads, since only the
+ * frame reloads. A copy opened from disk (file://) runs without the frame, so there the button has to be tapped again.
  */
 const MobileFullscreen = {
-    _want: true,
-    /** The next finger tap in landscape asks for fullscreen. */
-    get want(){ return PageShell ? !!PageShell.want : this._want; },
-    set want(v){ if(PageShell) PageShell.want = !!v; else this._want = !!v; },
+    _region: null,   // the button's region in the frame drawn last (the pointer listeners hit-test it)
+    _down: null,     // a pointer that went down on the button: { id }
     available(){ if(PageShell) return PageShell.available(); const d = document; return !!(d.fullscreenEnabled || d.webkitFullscreenEnabled); },
     on(){ if(PageShell) return PageShell.on(); const d = document; return !!(d.fullscreenElement || d.webkitFullscreenElement); },
-    tap(e){
-        if(!this.want || e.pointerType === 'mouse' || !MobileUI.active || MobileUI.portrait() || this.on() || !this.available()) return;
-        this.want = false;
+    /** The button is shown: a mobile device held sideways whose browser has fullscreen for pages. */
+    shown(){ return MobileUI.active && !MobileUI.portrait() && this.available(); },
+    /** Fullscreen on or off; going in only works inside a tap or click (pointer listeners below). */
+    toggle(){
+        if(this.on()){
+            if(PageShell){ if(PageShell.exit) PageShell.exit(); else this._exit(window.parent.document); return; }   // (an older page without exit)
+            this._exit(document);
+            return;
+        }
         if(PageShell){ PageShell.fullscreen(); return; }   // (the page holding the frame: the tap counts there too)
         const el = document.documentElement, ask = el.requestFullscreen || el.webkitRequestFullscreen;
+        if(!ask) return;
         try { const p = ask.call(el, { navigationUI: 'hide' }); if(p && p.catch) p.catch(() => {}); }   // (refused: the game goes on as it is)
         catch(err){ /* old browser */ }
     },
-    /** Fullscreen ended: when the page is still showing, the player left it (not an app switch), so it's not asked for again yet. */
-    changed(){ if(!this.on() && !document.hidden) this.want = false; },
-    /** MobileUI.tick, in a frame (PageShell): fullscreen changes on the page around it, so they're noticed by looking. */
-    watch(){
-        if(!PageShell) return;
+    _exit(d){
+        const leave = d.exitFullscreen || d.webkitExitFullscreen;
+        if(!leave) return;
+        try { const p = leave.call(d); if(p && p.catch) p.catch(() => {}); } catch(err){}
+    },
+    /** Draws the round button at (cx, cy) (MobileUI.roundButton): green with its corners pointing in while fullscreen. */
+    drawButton(cx, cy, r){
         const on = this.on();
-        if(this._was && !on) this.changed();
-        this._was = on;
+        this._region = MobileUI.roundButton(cx, cy, r, on, on ? 'windowed' : 'fullscreen', T('mobile.fullscreen'),
+            () => { if(!Keys.realPressed('mouse@left')) this.toggle(); });   // (a finger / the mouse: the pointer listeners did it)
+        return this._region;
+    },
+    /** The start menu and the pause menu (their main views): the button alone where the Pause button is in a game. */
+    drawCorner(){
+        if(!this.shown()) return;
+        const r = MobileUI.BTN;
+        this.drawButton(width - r - 14, height - r - 18, r);
+    },
+    /** A pointer event is on the button, with nothing drawn over it (canvas px, like the regions). */
+    _hit(e){
+        const r = this._region;
+        if(!r || !this.shown() || !World.active) return false;
+        const p = World.clientToCanvas(e.clientX, e.clientY);
+        return uiHit(p.x, p.y) === r;
+    },
+    press(e){ this._down = this._hit(e) ? { id: e.pointerId } : null; },
+    release(e){
+        const d = this._down;
+        this._down = null;
+        if(d && d.id === e.pointerId && this._hit(e)) this.toggle();
     },
 };
-window.addEventListener('pointerup', e => MobileFullscreen.tap(e), true);   // (capture: before anything can stop it)
-for(const type of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(type, () => MobileFullscreen.changed());
-document.addEventListener('visibilitychange', () => { if(!document.hidden) MobileFullscreen.want = true; });   // back on the page
+// (capture: before anything can stop them; the release is still inside the tap, so the browser lets it go fullscreen)
+window.addEventListener('pointerdown', e => MobileFullscreen.press(e), true);
+window.addEventListener('pointerup', e => MobileFullscreen.release(e), true);
+window.addEventListener('pointercancel', () => { MobileFullscreen._down = null; }, true);
 /** Leaves the game for the home page (start menu / pause menu > Home Page): the whole page, the frame's holder too. */
 function goHome(){
     if(PageShell){ PageShell.go('index.html'); return; }
@@ -12208,7 +12256,7 @@ window.addEventListener('mousedown', e => { if(e.button === 1) e.preventDefault(
 function notify(text, color = '#ffffff', ms = 3000){
     const toast = { text, color, until: performance.now() + ms };
     GameUI.toasts.push(toast);
-    if(GameUI.toasts.length > 5) GameUI.toasts.shift();
+    if(GameUI.toasts.length > 5) GameUI.toasts.shift();   // (a mobile device keeps 3: toastsMax, drawToasts)
     return toast;
 }
 
@@ -16622,21 +16670,29 @@ function toastBaseY(){
     const y = (use ? use.y - 28 : hotbarLayout().y) - 44 - (GameUI.inventoryOpen ? inventoryLayout().h + 26 : 0);
     return GameUI.inventoryOpen ? Math.max(140, y) : y;
 }
+/** How many toasts are kept at once: on a mobile device fewer, so they don't pile up over its small screen. */
+const toastsMax = () => MobileUI.active ? 3 : 5;
 function drawToasts(){
-    const now = performance.now(), hb = hotbarLayout();
+    const now = performance.now();
     const pp = player.transform.position;
     for(const t of GameUI.toasts) if(t.stayNear && t.until - now > 500 && Math.hypot(pp.x - t.stayNear.x, pp.y - t.stayNear.y) > 8) t.until = now + 500;   // walked away: fade out
     GameUI.toasts = GameUI.toasts.filter(t => t.until > now);
-    let y = toastBaseY();
-    textSize(13); textAlign(CENTER, CENTER);
-    for(let k = GameUI.toasts.length - 1; k >= 0; k--){
-        const t = GameUI.toasts[k], a = Math.min(1, (t.until - now) / 500), lines = String(t.text).split('\n'), n = lines.length;
-        const w = Math.max(...lines.map(s => textWidth(s))) + 24, h = 24 + (n - 1) * 17;   // '\n' starts a new line in a toast
-        noStroke(); fill(18, 22, 30, 210 * a); rect(width / 2 - w / 2, y - 12 - (n - 1) * 17, w, h, 12);
-        const c = color(t.color); c.setAlpha(255 * a); fill(c);
-        for(let j = 0; j < n; j++) text(lines[j], width / 2, y - (n - 1 - j) * 17);
-        y -= h + 4;
-    }
+    if(GameUI.toasts.length > toastsMax()) GameUI.toasts.splice(0, GameUI.toasts.length - toastsMax());   // (the oldest go)
+    const y0 = toastBaseY();
+    // drawn MobileUI.toastScale() times their size (far smaller on a mobile device), around the newest one's bottom middle,
+    // so they keep the same gap above the hotbar / the Use button
+    drawSmaller(MobileUI.toastScale(), width / 2, y0 + 12, () => {
+        let y = y0;
+        textSize(13); textAlign(CENTER, CENTER);
+        for(let k = GameUI.toasts.length - 1; k >= 0; k--){
+            const t = GameUI.toasts[k], a = Math.min(1, (t.until - now) / 500), lines = String(t.text).split('\n'), n = lines.length;
+            const w = Math.max(...lines.map(s => textWidth(s))) + 24, h = 24 + (n - 1) * 17;   // '\n' starts a new line in a toast
+            noStroke(); fill(18, 22, 30, 210 * a); rect(width / 2 - w / 2, y - 12 - (n - 1) * 17, w, h, 12);
+            const c = color(t.color); c.setAlpha(255 * a); fill(c);
+            for(let j = 0; j < n; j++) text(lines[j], width / 2, y - (n - 1 - j) * 17);
+            y -= h + 4;
+        }
+    });
 }
 /**
  * Every control, shown on the HUD (right side): [key, what it does] in the current language, with the
@@ -17359,6 +17415,7 @@ const hudLayer = {
         textWrap(currentLanguage() === 'japanese' ? CHAR : WORD);   // Japanese has no spaces: wrap boxed text between characters
         if(Menu.active){
             drawMenu();
+            if(Menu.view === 'main') MobileFullscreen.drawCorner();   // a phone or tablet: the Fullscreen button, bottom right
             MobileUI.drawRotate();   // (the New Game view's seed box, a page element above the canvas, hides meanwhile: Menu.placeInput)
             PadSnap.drawFocus(); Cursor.update(); pop(); return;
         }
@@ -17390,6 +17447,7 @@ const hudLayer = {
         if(Tutorial.active) drawTutorial(statsBottom + 10);
         if(GameUI.paused) GameUI.settingsOpen ? drawSettingsMenu() : drawPauseMenu();   // settings replace the pause menu while open
         else { ZeawendTester.draw(); AdminConsole.draw(); drawQuickHint(); drawTooltip(); }   // (the admin console first: no hint or tooltip shows through it)
+        if(GameUI.paused && !GameUI.settingsOpen && GameUI.pauseView === 'main') MobileFullscreen.drawCorner();   // (bottom right, where the Pause button was)
         if(GameUI.paused) GameUI.quick = null;
         MobileUI.drawRotate();   // a phone held upright: "turn it sideways", over everything
         UiScale.afterDraw();   // (a controller step on the UI scale: the cursor back on its slider, now at the new size)

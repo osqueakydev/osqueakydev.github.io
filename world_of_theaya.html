@@ -9,7 +9,7 @@
       // leaves fullscreen whenever its page reloads, and the game reloads for a new game, the tutorial, loading a save and
       // the main menu. So on a phone or tablet this page (on the website) stops loading the game itself and holds it in a
       // frame instead (this same page with ?frame): only the frame reloads, and fullscreen, asked for on this page
-      // (TheayaShell.fullscreen, from the game's MobileFullscreen on a tap), stays. Computers, an iPhone (no fullscreen
+      // (TheayaShell.fullscreen, from the game's Fullscreen button: MobileFullscreen), stays. Computers, an iPhone (no fullscreen
       // for pages) and the page opened from disk (file://) run the game right here, as before. ?noframe turns it off.
       (function(){
         var d = document, nav = navigator, ua = nav.userAgent || '', q = location.search || '';
@@ -35,13 +35,17 @@
         f.src = location.pathname + (q ? q + '&' : '?') + 'frame' + location.hash;
         window.TheayaShell = {
           frame: f,
-          want: true,   // the game's MobileFullscreen.want, kept here through its reloads
           available: function(){ return !!(d.fullscreenEnabled || d.webkitFullscreenEnabled); },
           on: function(){ return !!(d.fullscreenElement || d.webkitFullscreenElement); },
-          /** Called by the game in a tap's pointerup: the tap counts for this page too, so it may go fullscreen. */
+          /** Called by the game in a tap's pointerup on its Fullscreen button: the tap counts for this page too, so it may go fullscreen. */
           fullscreen: function(){
             var ask = html.requestFullscreen || html.webkitRequestFullscreen;
             try { var p = ask.call(html, { navigationUI: 'hide' }); if(p && p.catch) p.catch(function(){}); } catch(e){}
+          },
+          /** The Fullscreen button again: leave fullscreen. */
+          exit: function(){
+            var leave = d.exitFullscreen || d.webkitExitFullscreen;
+            try { var p = leave.call(d); if(p && p.catch) p.catch(function(){}); } catch(e){}
           },
           /** Leaving the game (Return to Home Page): this page goes, not just the frame. */
           go: function(url){ location.href = url; },
