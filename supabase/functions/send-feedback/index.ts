@@ -91,6 +91,21 @@ function missingTable(error: { code?: string } | null): boolean {
     return !!error && ['42P01', 'PGRST205', '42703', 'PGRST204'].includes(String(error.code));
 }
 
+type DbError = { code?: string; message?: string; details?: string; hint?: string } | null;
+
+/** The answer for a failed query on the feedback table, saying why (also in the function's Logs). */
+function dbFailed(req: Request, what: string, error: DbError, status: number): Response {
+    console.error(`send-feedback: ${what} failed (HTTP ${status})`, error);
+    if (missingTable(error) || status === 404) return refuse(req, 503, 'not_set_up', 'Run male/onlineFeedback.sql in the SQL Editor');
+    const code = String(error?.code || '');
+    const why = `${what} failed (HTTP ${status}${code ? ', ' + code : ''}${error?.message ? ': ' + error.message : ''})`;
+    if (code === '42501' || status === 403)   // the service role has no rights on the table
+        return refuse(req, 500, 'server', `${why}. Run male/onlineFeedback.sql again: it gives service_role access to the feedback table`);
+    if (status === 401)   // the key the function got isn't accepted
+        return refuse(req, 500, 'server', `${why}. The function's service key was refused (SUPABASE_SERVICE_ROLE_KEY / SUPABASE_SECRET_KEYS)`);
+    return refuse(req, 500, 'server', why);
+}
+
 /** One line for a mail header: no line breaks or control characters. */
 function oneLine(text: string, max: number): string {
     const s = text.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -107,7 +122,7 @@ function letter(id: number, r: Report, who: Sender): { subject: string; text: st
     const name = who ? (who.username ? '@' + who.username : 'an account') : 'a guest';
     const subject = oneLine(`[MAL ${KINDS[r.kind]}] ${about}: ${r.message}`, 110);
     const from = who
-        ? `${who.displayName ? who.displayName + ' ' : ''}(${name}${who.role && who.role !== 'user' ? ', ' + who.role : ''}), account ${who.id}`
+        ? `${who.displayName || who.username || 'No screen name'} (${name}${who.role && who.role !== 'user' ? ', ' + who.role : ''}), account ${who.id}`
         : 'a guest (not signed in)';
     const lines = [
         `${KINDS[r.kind]} about ${about}, from ${name}  (report #${id})`,
@@ -190,7 +205,8 @@ Deno.serve(async (req: Request) => {
     if (token.split('.').length === 3) {
         const { data } = await db.auth.getUser(token);
         if (data && data.user) {
-            const { data: p } = await db.from('profiles').select('username, display_name, role').eq('id', data.user.id).maybeSingle();
+            const { data: p, error } = await db.from('profiles').select('username, display_name, role').eq('id', data.user.id).maybeSingle();
+            if (error) console.error('send-feedback: could not read the profile of the sender (run male/onlineFeedback.sql again)', error);
             who = { id: data.user.id, username: p?.username ?? null, displayName: p?.display_name ?? null, role: p?.role ?? null };
         }
     }
@@ -198,11 +214,11 @@ Deno.serve(async (req: Request) => {
     // 3. too many lately? (a guest is told apart by a keyed hash of their network address, never the address itself)
     const ip = (req.headers.get('x-forwarded-for') || '').split(',')[0].trim() || req.headers.get('cf-connecting-ip') || '';
     const ipHash = ip ? await sha256(key + '|' + ip) : null;
-    const recent = (minutes: number) => db.from('feedback').select('id', { count: 'exact', head: true })
-        .gte('created_at', new Date(Date.now() - minutes * 60000).toISOString());
+    // (a GET with limit 1, not a HEAD: a HEAD's error comes back without its body, so it couldn't say what went wrong)
+    const recent = (minutes: number) => db.from('feedback').select('id', { count: 'exact' })
+        .gte('created_at', new Date(Date.now() - minutes * 60000).toISOString()).limit(1);
     const all = await recent(RATE.totalMinutes);
-    if (missingTable(all.error)) return refuse(req, 503, 'not_set_up', 'Run male/onlineFeedback.sql in the SQL Editor');
-    if (all.error) return refuse(req, 500, 'server', 'Could not check recent reports');
+    if (all.error) return dbFailed(req, 'Checking recent reports', all.error, all.status);
     if ((all.count ?? 0) >= RATE.total) return refuse(req, 429, 'rate_limited', 'Too many reports lately: try again later');
     if (who || ipHash) {
         const mine = await (who ? recent(RATE.senderMinutes).eq('user_id', who.id) : recent(RATE.senderMinutes).eq('ip_hash', ipHash as string));
@@ -215,11 +231,7 @@ Deno.serve(async (req: Request) => {
         user_id: who ? who.id : null, username: who ? who.username : null, reply_to: email || null,
         kind, about, message, context, ip_hash: ipHash,
     }).select('id').single();
-    if (missingTable(stored.error)) return refuse(req, 503, 'not_set_up', 'Run male/onlineFeedback.sql in the SQL Editor');
-    if (stored.error || !stored.data) {
-        console.error('send-feedback: could not store the report', stored.error);
-        return refuse(req, 500, 'server', 'Could not store the report');
-    }
+    if (stored.error || !stored.data) return dbFailed(req, 'Storing the report', stored.error, stored.status);
     const id = stored.data.id as number;
 
     // 5. email it

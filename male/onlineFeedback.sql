@@ -71,6 +71,10 @@ on conflict do nothing;
 alter table public.feedback enable row level security;
 
 revoke all on public.feedback from anon, authenticated;
+-- the send-feedback function connects as service_role: newer projects no longer grant it new tables by themselves
+grant select, insert, update on public.feedback to service_role;
+-- and it reads the sender's profile, so the email can name them
+grant select on public.profiles to service_role;
 grant select on public.feedback to authenticated;
 grant update (status, note) on public.feedback to authenticated;
 
