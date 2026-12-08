@@ -90,7 +90,7 @@ const THEAYA_SOUNDS = {
         '#club_hit': {
             loop:false,
             trigger:'#entity.hand[club]@attack',
-            volume:0.35,
+            volume:0.5,
             tag:'combat',
         },
         /*
