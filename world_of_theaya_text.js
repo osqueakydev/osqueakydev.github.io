@@ -86,6 +86,8 @@ const THEAYA_WORDS = {
     sapling:'苗木', 
     wall:'壁', 
     door:'扉', 
+    fence:'柵',
+    gate:'門',
     hood:'フード', 
     tunic:'チュニック', 
     trousers:'ズボン',
@@ -127,7 +129,7 @@ const THEAYA_WORDS_NL = {
     thing: {
         ingot:'staaf', pickaxe:'houweel', sword:'zwaard', helmet:'helm', chestplate:'borstplaat', leggings:'beenplaten',
         boots:'laarzen', arrow:'pijl', axe:'bijl', hoe:'schoffel', shovel:'schep', log:'stam', planks:'planken',
-        tree:'boom', sapling:'boompje', wall:'muur', door:'deur', hood:'kap', tunic:'tuniek', trousers:'broek',
+        tree:'boom', sapling:'boompje', wall:'muur', door:'deur', fence:'hek', gate:'poort', hood:'kap', tunic:'tuniek', trousers:'broek',
         seeds:'zaden', fishing_rod:'hengel',
     },
 };
@@ -348,7 +350,7 @@ const THEAYA_READINGS = {
     'シダファイバ':'しょくぶつせんい',
     // tools, weapons, armor, buildings
     '剣':['けん', 'つるぎ'], '兜':'かぶと', '胸当て':'むねあて', '当て':'あて', '斧':'おの',
-    '壁':'かべ', '扉':'とびら', '釣り竿':'つりざお', '弓':'ゆみ', '矢':'や', '手':'て', '水筒':'すいとう', '棒':'ぼう',
+    '壁':'かべ', '扉':'とびら', '門':'もん', '釣り竿':'つりざお', '弓':'ゆみ', '矢':'や', '手':'て', '水筒':'すいとう', '棒':'ぼう',
     '糸':'いと', '松明':'たいまつ', '油':'あぶら', '作業台':'さぎょうだい', 'フォージ':'ろ', '織機':'しょっき',
     '調理鍋':'ちょうりなべ', '調理台':'ちょうりだい', '干し台':'ほしだい', '台':'だい',
     // blocks and ground
@@ -640,6 +642,14 @@ const THEAYA_TEXT = {
     'action.stayNext':      { english:'Stay next to the {creature}.', japanese:'{creature}の隣にいよう。', dutch:'Blijf naast de {creature} staan.' },
     'action.done':          { english:'{action} done', japanese:'{action}完了', dutch:'{action} klaar' },
     'action.verbBlock':     { english:'{verb} {block}', japanese:'{block}を{verb}', dutch:'{block} {verb}' },
+
+    // ----- livestock: feeding and taming (LIVESTOCK in world_of_theaya.js; {creature} = its name, lower case in a sentence) -----
+    'livestock.feed':       { english:'Feed {creature}', japanese:'{creature}にえさをやる', dutch:'{creature} voeren' },
+    'livestock.notHungry':  { english:"The {creature} isn't hungry yet ({secs}s)", japanese:'{creature}はまだお腹がすいていない（あと{secs}秒）', dutch:'De {creature} heeft nog geen honger ({secs}s)' },
+    'livestock.fed':        { english:'The {creature} liked that: {n}% happy', japanese:'{creature}は喜んでいる：幸せ度{n}%', dutch:'De {creature} vond het lekker: {n}% blij' },
+    'livestock.fedTame':    { english:'Your {creature} liked that: {n}% happy', japanese:'あなたの{creature}は喜んでいる：幸せ度{n}%', dutch:'Je {creature} vond het lekker: {n}% blij' },
+    'livestock.tamed':      { english:'The {creature} is tame now! Hold its food and it comes along, through a gate too.', japanese:'{creature}がなついた！えさを手に持つと、門を通ってでもついてくる。', dutch:'De {creature} is nu tam! Houd zijn voer vast en hij loopt met je mee, ook door een poort.' },
+    'livestock.wild':       { english:"The {creature} doesn't trust you any more: it's wild again.", japanese:'{creature}はもうあなたを信用していない。野生に戻った。', dutch:'De {creature} vertrouwt je niet meer: hij is weer wild.' },
 
     // ----- the action wheel (right click) -----
     'wheel.cantReach':      { english:"Can't reach this cell", japanese:'このマスには届かない', dutch:'Dat vak is onbereikbaar' },

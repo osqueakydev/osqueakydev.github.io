@@ -150,13 +150,14 @@ Settings.load();
  *   bad              chance rolls that hurt you: food poisoning, storms and droughts (Difficulty.bad: c x bad)
  *   camps            how many hostile structures (spec `hostile: true`, goblin camps) a new world gets
  *   enemyRespawn     how long hostile structures and their creatures take to come back (x days / seconds)
+ *   outings          how long a camp waits between sending out parties to scout for you or hunt (x seconds, see OUTINGS)
  * The difficulty can be changed at any time; creatures already in the world keep the AI they were born with.
  */
 const DIFFICULTY = {
-    easy:   { hunger: 0.6,  thirst: 0.6,  damage: 0.6,  regen: 1.4, spawns: 0.6, aiShift: -0.5, luck: 1.6, bad: 0.5,  camps: 0.6, enemyRespawn: 1.6 },
-    normal: { hunger: 1,    thirst: 1,    damage: 1,    regen: 1,   spawns: 1,   aiShift: 0,    luck: 1,   bad: 1,    camps: 1,   enemyRespawn: 1 },
-    hard:   { hunger: 1.25, thirst: 1.25, damage: 1.3,  regen: 0.8, spawns: 1.3, aiShift: 0.3,  luck: 0.8, bad: 1.3,  camps: 1.3, enemyRespawn: 0.75 },
-    brutal: { hunger: 1.5,  thirst: 1.5,  damage: 1.6,  regen: 0.6, spawns: 1.6, aiShift: 0.5,  luck: 0.65, bad: 1.6, camps: 1.6, enemyRespawn: 0.5 },
+    easy:   { hunger: 0.6,  thirst: 0.6,  damage: 0.6,  regen: 1.4, spawns: 0.6, aiShift: -0.5, luck: 1.6, bad: 0.5,  camps: 0.6, enemyRespawn: 1.6,  outings: 1.5 },
+    normal: { hunger: 1,    thirst: 1,    damage: 1,    regen: 1,   spawns: 1,   aiShift: 0,    luck: 1,   bad: 1,    camps: 1,   enemyRespawn: 1,    outings: 1 },
+    hard:   { hunger: 1.25, thirst: 1.25, damage: 1.3,  regen: 0.8, spawns: 1.3, aiShift: 0.3,  luck: 0.8, bad: 1.3,  camps: 1.3, enemyRespawn: 0.75, outings: 0.8 },
+    brutal: { hunger: 1.5,  thirst: 1.5,  damage: 1.6,  regen: 0.6, spawns: 1.6, aiShift: 0.5,  luck: 0.65, bad: 1.6, camps: 1.6, enemyRespawn: 0.5,  outings: 0.6 },
 };
 const Difficulty = {
     levels: Object.keys(DIFFICULTY),
@@ -1217,6 +1218,32 @@ class MinHeap {
 }
 
 /**
+ * Which creatures are in each cell (Mobs.occ): cell index -> a list of them. A creature is listed in its own cell and,
+ * while it walks, also in the cell it's walking into. Creatures pass through each other (Mobs.canEnter), so a cell can
+ * hold more than one for a moment. has / get / clear work like a Map's.
+ */
+class MobCells {
+    constructor(){ this.cells = new Map(); }
+    /** Is any creature in cell i? */
+    has(i){ return this.cells.has(i); }
+    /** A creature in cell i (the first one that got there), or undefined. */
+    get(i){ const l = this.cells.get(i); return l ? l[0] : undefined; }
+    /** Every creature in cell i (an empty list when there's none; don't change it). */
+    all(i){ return this.cells.get(i) || MobCells.NONE; }
+    add(i, m){ const l = this.cells.get(i); if(!l) this.cells.set(i, [m]); else if(!l.includes(m)) l.push(m); }
+    drop(i, m){
+        const l = this.cells.get(i), k = l ? l.indexOf(m) : -1;
+        if(k < 0) return;
+        l.splice(k, 1);
+        if(!l.length) this.cells.delete(i);
+    }
+    /** Takes m out of every cell. */
+    dropAll(m){ for(const [i, l] of [...this.cells]) if(l.includes(m)) this.drop(i, m); }
+    clear(){ this.cells.clear(); }
+}
+MobCells.NONE = Object.freeze([]);
+
+/**
  * The player's pathing (pathOpts().pathing; its numbers are PATH_SMOOTH, section 4): the engine's A* (PathingAI,
  * male/objects.js) with three changes so walks look smooth on the hex grid, where a path straight up or down has
  * to zig-zag.
@@ -1799,29 +1826,59 @@ function passMovers(def){
     let creatures = null;
     try { creatures = CREATURES; } catch(e){}   // (CREATURES is filled by the creature specs, after the blocks)
     const movers = new Set(), all = [{ mover: 'player', names: ['player', 'entity'] }];
-    if(creatures) for(const [type, d] of Object.entries(creatures)){
-        all.push({ mover: d.mover || 'animal', names: [type, 'creature', 'entity', d.mover || 'animal', ...creatureGroups(d), d.dark ? 'dark' : null].filter(Boolean) });
-    }
+    if(creatures) for(const [type, d] of Object.entries(creatures)) all.push({ mover: d.mover || 'animal', names: creatureNames(type, d) });
     let selectors = false;   // a list of plain movers doesn't depend on the creatures
     for(const raw of list){
-        const m = /^(#?)(\w+)(?:\[(.*)\])?$/.exec(String(raw).replace(/\s+/g, ''));
-        if(!m){ console.warn(`passableFor: can't read '${raw}' (a mover like 'player', or '#entity[!player]')`); continue; }
-        const [, hash, name, filter] = m;
-        if(!hash && !filter && MOVERS.includes(name)){ movers.add(name); continue; }
+        const sel = readSelector(raw);
+        if(!sel){ console.warn(`passableFor: can't read '${raw}' (a mover like 'player', or '#entity[!player]')`); continue; }
+        if(!sel.hash && !sel.filter && MOVERS.includes(sel.name)){ movers.add(sel.name); continue; }
         selectors = true;
-        const items = filter ? filter.split(',').filter(Boolean) : [];
-        const keep = items.filter(t => !t.startsWith('!')).map(t => t.replace(/^#/, ''));
-        const skip = items.filter(t => t.startsWith('!')).map(t => t.slice(1).replace(/^#/, ''));
-        for(const e of all){
-            if(!e.names.includes(name)) continue;
-            if(keep.length && !keep.some(k => e.names.includes(k))) continue;
-            if(skip.some(k => e.names.includes(k))) continue;
-            movers.add(e.mover);
-        }
+        for(const e of all) if(selectorFits(sel, e.names)) movers.add(e.mover);
     }
     const out = MOVERS.filter(mv => movers.has(mv));
     if(creatures || !selectors) _passCache.set(def, { list, movers: out });
     return out;
+}
+/** The names a creature type answers to in a selector: its type, 'creature', 'entity', its mover, its behaviour groups (creatureGroups), 'dark'. */
+function creatureNames(type, d){ return [type, 'creature', 'entity', d.mover || 'animal', ...creatureGroups(d), d.dark ? 'dark' : null].filter(Boolean); }
+/** One selector ('#animal[!bird]', 'deer', '#entity[!player]') read: { hash, name, filter, keep, skip }, or null when it can't be read. */
+function readSelector(raw){
+    const m = /^(#?)(\w+)(?:\[(.*)\])?$/.exec(String(raw).replace(/\s+/g, ''));
+    if(!m) return null;
+    const [, hash, name, filter] = m, items = filter ? filter.split(',').filter(Boolean) : [];
+    return { hash: !!hash, name, filter: !!filter,
+             keep: items.filter(t => !t.startsWith('!')).map(t => t.replace(/^#/, '')),
+             skip: items.filter(t => t.startsWith('!')).map(t => t.slice(1).replace(/^#/, '')) };
+}
+/** Does something with these names (creatureNames, or the player's ['player', 'entity']) fit a selector (readSelector)? */
+function selectorFits(sel, names){
+    return names.includes(sel.name) && (!sel.keep.length || sel.keep.some(k => names.includes(k))) && !sel.skip.some(k => names.includes(k));
+}
+/**
+ * Does a creature of this def prey on creatures of `type`? Its spec's `hunts`: selectors as in passableFor, on creature
+ * types ('#animal[!bird]': every animal but birds; 'deer'; '#passive'). Worked out once per pair. See HUNT.
+ */
+const _huntCache = new WeakMap();
+function huntsType(def, type){
+    const list = def && def.hunts;
+    if(!list) return false;
+    let c = _huntCache.get(def);
+    if(!c || c.list !== list){
+        const sels = [];
+        for(const raw of [].concat(list)){
+            const s = readSelector(raw);
+            if(s) sels.push(s); else console.warn(`hunts: can't read '${raw}' (a creature type like 'deer', or '#animal[!bird]')`);
+        }
+        c = { list, sels, types: new Map() };
+        _huntCache.set(def, c);
+    }
+    let v = c.types.get(type);
+    if(v === undefined){
+        const d = CREATURES[type];
+        v = !!d && c.sels.some(s => selectorFits(s, creatureNames(type, d)));
+        c.types.set(type, v);
+    }
+    return v;
 }
 
 /** Does this block stop `mover` ('player', 'animal', 'zombie')? Doors only let the player through, farmland only blocks the player. */
@@ -1846,9 +1903,21 @@ function syncCell(x, y){
     Theaya.zone.setReserved(x, y, !isPassable(x, y, 'player'));
     Theaya.dirty.add(cellIndex(x, y));
 }
+/** Does a fence piece draw its rails toward this block? (fences, gates, walls and doors: see drawFence) */
+const joinsFence = def => !!def && (!!def.fence || def.kind === 'fence' || def.kind === 'wall' || def.kind === 'door');
+/** Where a fence piece's rails go: for each block next to cell i that it joins, the offset (px) from i's center to the middle of the edge they share. */
+function fenceJoins(i){
+    const { x, y } = cellXY(i), zone = Theaya.zone, c = zone.toWorld(x, y), out = [];
+    for(const n of zone.neighbors(x, y)){
+        if(!joinsFence(blockDefAt(n.x, n.y))) continue;
+        const w = zone.toWorld(n.x, n.y);
+        out.push({ x: (w.x - c.x) / 2, y: (w.y - c.y) / 2 });
+    }
+    return out;
+}
 /** Put a block (or null) in a cell, keeping timers / trackers / reserved flags right. */
 function setBlock(x, y, id, state = {}){
-    const i = cellIndex(x, y);
+    const i = cellIndex(x, y), was = blockDefAt(x, y);
     Theaya.growing.delete(i);
     Theaya.trees.delete(i);
     for(const set of Object.values(Theaya.machines)) set.delete(i);
@@ -1878,6 +1947,8 @@ function setBlock(x, y, id, state = {}){
         if(def.built) Theaya.built.add(i);
     }
     syncCell(x, y);
+    // the fence pieces next to it draw a rail toward it, or stop drawing one
+    if(joinsFence(was) || joinsFence(blockDefAt(x, y))) for(const j of neighborIdx(i)){ const b = Theaya.blocks[j]; if(b && (Blocks.get(b.id) || {}).fence) Theaya.dirty.add(j); }
 }
 /** Change a cell's floor (water <-> grass when a drought dries it / rain brings it back). */
 function setGround(x, y, ground){
@@ -1994,7 +2065,7 @@ function randInt(min, max, rand = Math.random){ return min + Math.floor(rand() *
  *   The numbers and tables the game is tuned with: survival, farming, xp, death, fishing, digging, foundations,
  *   stations, lights and stack sizes, caves, ore hearts and regrowth, the material / nature / food tables (materialList,
  *   naturalMaterials, biomes, MEATS, FISH, ARMOR_PIECES...), and how creatures fight (SIEGE, HOSTILE, MOB_AI, GENIUS,
- *   GROUP, ARMED).
+ *   GROUP, ARMED, HUNT), go out from their camps (OUTINGS) and are tamed (LIVESTOCK).
  * --------------------------------------------------------------------- */
 
 
@@ -2253,8 +2324,8 @@ const HEART_STONE = {
     },
 };
 
-/** How many eggs one clutch (the 'egg' block a chicken lays) holds. */
-const EGGS = { perCell: 3 };
+/** How many eggs one pile (the 'egg' block chickens lay on: Mobs.layTick) holds. A full pile takes no more until you pick it up. */
+const EGGS = { perCell: 9 };
 
 const BANDAGE = { heal: 15, cooldown: 8 };   // health restored, seconds before the next bandage can be used
 
@@ -2300,13 +2371,14 @@ const SALT = { chance: 0.06 };
  *   resources (materials, ores, ingots, logs, planks, seeds, ammo, natural blocks...) and wall blocks: STACK.resource
  *   food (anything you can eat, raw or cooked):                                                        STACK.food
  *   building blocks (stations, doors, torches, lamps, boats, chests...):                               STACK.building
- * Tools, weapons, armor, canteens and buckets don't stack (they stay 1). A spec's `stack` (STACK_OF) overrides the rule.
+ * Tools, weapons, armor, canteens and buckets don't stack (they stay 1). A spec's `stack` (STACK_OF) overrides the rule;
+ * an item made in a loop (a table family of section 6, a crop's produce or seeds) gets one through ELEMENT_EDITS (section 5).
  */
-const STACK = { resource: 100, food: 24, building: 16 };
+const STACK = { resource: 100, food: 25, building: 50 };
 const BUILDING_KINDS = ['station', 'door', 'torch', 'lamp', 'boat'];   // everything else placeable (walls, glass, planks, saplings, soil...) is a resource
-const STACK_OF = {};   // single items that differ from their category: filled by the specs' `stack` (glass 16, torches 50, berry bushes 16...)
+const STACK_OF = {};   // single items that differ from their category: filled by the specs' `stack` and ELEMENT_EDITS (glass 16, bottles 16, bandages 16...)
 
-const BUILT_KINDS = ['station', 'wall', 'door', 'glass', 'planks', 'torch', 'lamp', 'farmland', 'boat'];   // kinds that count as "built by the player" (see `built`)
+const BUILT_KINDS = ['station', 'wall', 'door', 'fence', 'glass', 'planks', 'torch', 'lamp', 'farmland', 'boat'];   // kinds that count as "built by the player" (see `built`)
 
 const WALKABLE_SOIL = ['sand'];   // you walk over these but can still dig them up (filling water with one places it)
 
@@ -2871,6 +2943,84 @@ const ARMED = {
     shotEvery: 1.8, arrow: 'flint_arrow', arrowDamage: 5, missChance: 0.2, archerMin: 3,
     gearWear: [0.3, 0.8],
 };
+/**
+ * Creatures fighting creatures (Mobs.creatureThink). A creature whose spec has `hunts` (selectors as in passableFor:
+ * '#animal[!bird]', 'deer') preys on those creatures: goblins hunt animals. You always come first: one that's after you
+ * leaves its prey be.
+ *   prey      a hunter goes after prey it can see (its `sight`; walls and rock block it) while it's out hunting (a hunting
+ *             party, see OUTINGS, or one with no home); otherwise only prey that comes within `near` cells of it (an
+ *             animal straying into the camp), and it lets that go at `near` + 2. It looks every `lookEvery` s, and lets
+ *             prey go once it hasn't seen it for `memory` s or it's more than `giveUp` cells away. A friend of its group
+ *             fighting something nearby gets its help.
+ *   daring    prey that doesn't fight back is always fair game. Any other (bears, boars) only when the hunters near it
+ *             (within `partyRange` cells, itself too) are `odds` times as strong: their damage per second added up x
+ *             their health added up, against the prey's (numbers count twice: a goblin takes a boar on with a friend,
+ *             a bear with two)
+ *   hurt      a hunter below `quitAt` of its health gives up and heads home (a hunt never takes it off a wall or door:
+ *             it walks around, or lets the prey go)
+ *   back      a neutral or hostile creature hurt by another fights back for `grudge` s (until it's more than `giveUp`
+ *             cells away); a passive one runs from it for `fleeFor` s, and every skittish one runs from a hunter that
+ *             comes within its `skittish` cells, as it does from you
+ *   at odds   two creatures are at odds when either is out to hurt the other (its prey, or one it's fighting). They
+ *             can't pass through each other, and smart / genius ones plan their way around each other; every other two
+ *             pass through each other (Mobs.canEnter). A dumb creature plans straight through anyone and only steps
+ *             around one it can't pass when it bumps into it (Mobs.canRoute).
+ */
+const HUNT = {
+    near: 3, lookEvery: 0.5, memory: 8, giveUp: 12,
+    partyRange: 4, odds: 1.5,
+    quitAt: 0.35,
+    grudge: 15, fleeFor: 6,
+};
+/**
+ * Outings: the creatures of a structure go out in small parties now and then (a structure's `creatures` entry with
+ * `outings`: true for these values, or an object of the ones it changes; the goblin camp). See Structures.outingTick,
+ * Mobs.sendOut and Mobs.outingThink.
+ *   every     [min, max] s between two parties of a camp (x DIFFICULTY's `outings`); `retry` s when too few are free to go
+ *   party     [min, max] creatures in one. Only ones at home that aren't busy and have `ready` of their health go, never
+ *             the roles in `stay` (the goblins' chief), and `keep` of the camp's creatures stay home
+ *   scout     the share of parties that go looking for you (Difficulty.bad: more on harder levels), only while you're
+ *             within `range` cells of their camp and from the world's day `scoutFrom` on (a new player gets a day to
+ *             settle in). The rest go hunting (when there's something to hunt within `range` cells)
+ *   length    [min, max] s a party stays out before it heads home; a hunting party also heads home with its first kill
+ *   range     cells from home a party goes at most
+ *   spread    a scout heads for somewhere within this many cells of you (they've heard where you are, they haven't seen
+ *             you), a hunter for somewhere within it of an animal it hunts (they know their woods); they look around
+ *             there for a moment and go on to the next spot
+ *   follow    the others keep within this many cells of the party's leader (the leader waits for one that falls behind)
+ *   homeAt    one below this share of its health goes home on its own
+ * Seeing you, or prey, is the usual fight (GROUP, HUNT); a party goes on with its outing once that's over.
+ */
+const OUTINGS = {
+    every: [180, 360], retry: 30,
+    party: [2, 3], ready: 0.8, keep: 1, stay: [],
+    scout: 0.35, scoutFrom: 1,
+    length: [60, 120], range: 30, spread: 6, follow: 2,
+    homeAt: 0.5,
+};
+/**
+ * Livestock: animals you tame by feeding them (a creature spec's `livestock: { foods }`: cows, chickens, boars; see
+ * Mobs.feed). Each one has a happiness, 0..100 (m.happy), that its bar above it shows while you hold a food it eats.
+ *   feeding   use a food it eats on it (`foods`: item ids or '#tags', each with the happiness it gives; a plain list
+ *             gives `perFeed` each): it eats one and gets happier, and isn't hungry again for `feedEvery` s
+ *   tame      at `tameAt` happiness a wild one becomes tame (m.tame): it isn't shy of you, and it comes along (within
+ *             `follow` cells, waiting `followDist` cells from you) while you hold a food it eats, through a gate too
+ *             (a wooden gate lets you through, and the animal you lead), so you can lead it into a pen. A tame one whose
+ *             happiness falls below `wildAt` is wild again. Tame ones don't count toward the wild ones the world keeps.
+ *   hurt      each of your hits takes `hitLoss` of its happiness, and other livestock within `witness` cells that see it
+ *             (walls and rock block their view) lose `witnessShare` of that. Killing an animal in front of them takes
+ *             `killLoss` of theirs, and they run from you (HUNT.fleeFor s).
+ *   harvest   the happier it is, the sooner it gives again (Mobs.harvestMult): the wait between harvests (a creature
+ *             action's `cooldown`: milking a cow; the time between eggs: a chicken's `lays.every`) is as it's written at
+ *             0 happiness (a wild one) and shrinks evenly to `harvestAtFull` of that at 100 (0.4: 2.5 times as often).
+ *             It counts from the last harvest with the happiness it has now, so feeding it shortens the wait at once.
+ */
+const LIVESTOCK = {
+    perFeed: 20, feedEvery: 45, tameAt: 100, wildAt: 25,
+    follow: 6, followDist: 2,
+    hitLoss: 25, witness: 3, witnessShare: 0.4, killLoss: 60,
+    harvestAtFull: 0.4,
+};
 
 /**
  * How far a melee swing reaches a creature that's mid-step (px between you and it): the same reach creatures
@@ -2938,8 +3088,9 @@ const __customDefine = {
                     //  aliases: consumable -> food, terrian -> terrain, crafting -> workbench. Default: 'item'
 
     //anything that ends up in the inventory (every type but crop, creature, skill, upgrade and structure)
-    stack:100,      //stack size. Leave it out: the category rule decides (STACK: resources 100, food 24, building blocks 16).
-                    //  Tools, weapons, armor, canteens and buckets never stack
+    stack:100,      //stack size. Leave it out: the category rule decides (STACK: resources 100, food 25, building blocks 50).
+                    //  Tools, weapons, armor, canteens and buckets never stack. An item made in a loop (a table family,
+                    //  a crop's produce or seeds) gets its own through ELEMENT_EDITS (below this template)
     tags:[],        //the item's tags. A recipe input '#tag' accepts any item with that tag ('#planks', '#cooked_meat'...)
                     //  special tags: 'drink' (food is drunk, not eaten), 'fine_food', 'fuel', 'light'...
                     //  An entry written with '#' is the BLOCK's type instead of an item tag (one per block): tags:['wall', '#stone']
@@ -3072,7 +3223,7 @@ const __customDefine = {
         kind:'block',       //how the block behaves / is drawn: 'block' | 'stone' | 'soil' | 'ore' | 'ore_heart' | 'tree' | 'sapling' |
                             //  'plant' | 'fern' | 'planks' | 'farmland' | 'wall' | 'door' | 'glass' | 'torch' | 'lamp' | 'fence' |
                             //  'tent' | 'banner' | 'campfire' | 'boat' | 'pickup' (picked up by hand, like eggs)...
-                            //  wall / door / glass / planks / torch / lamp / farmland / boat count as built by the player (BUILT_KINDS)
+                            //  wall / door / fence / glass / planks / torch / lamp / farmland / boat count as built by the player (BUILT_KINDS)
         textureType:'block',//how it's rendered when `kind` isn't given: 'block' (a plain block) | 'hill' (drawn like soil / sand dunes).
                             //  floor / tree / crop looks can't be used by a custom block yet (it warns and uses a plain block)
         cellBehavior:'blocked', //who can pass the cell:
@@ -3093,6 +3244,9 @@ const __customDefine = {
         emitLight:0,        //glow radius in px (torch, campfire)
         safe:0,             //no hostile spawns within this many cells (torches, lamps)
         siege:'',           //'wood' | 'stone' | 'glass': hostile creatures can break it (with that creature's `breaks` time)
+        fence:false,        //true = a piece of fence (drawFence): rails join it to the fences, gates, walls and doors next to it,
+                            //  and creatures see through it (a gate kind 'door' too, see blocksSight)
+        gate:false,         //true = a gate (with passableFor:['player']): a tame animal you lead walks through it too (LIVESTOCK)
         built:undefined,    //true / false = does it count as built by the player (regrowth keeps away). Default: from `kind`
         item:true,          //false = no inventory item (it can't be held or placed: trees, ores, camp tents)
         fuel:0,             //its item burns in a forge / pot (planks: 1)
@@ -3198,6 +3352,10 @@ const __customDefine = {
         xp:60,              //xp for killing it
         ai:'dumb',          //'dumb' | 'smart' | 'genius', or odds per level rolled for each one: { dumb:70, smart:25, genius:5 } (see MOB_AI)
         teamwork:'selfish', //'selfish' = fights on its own (default) | 'group' = calls, surrounds, covers for others (see GROUP)
+        hunts:[],           //creatures it preys on: types or selectors as in passableFor (['#animal[!bird]'], ['deer', 'rabbit']); see HUNT
+        livestock:{         //you can tame it by feeding it (see LIVESTOCK)
+            foods:{ wheat:25, '#seed':20 },   //what it eats and the happiness each gives (a plain list: LIVESTOCK.perFeed each)
+        },
         breaks:{            //hostiles: seconds to break a block of that `siege` kind (leave a kind out = it can't)
             wood:15, stone:60, glass:10,
             natural:30,     //natural (terrain) blocks: seconds x the block's hardness
@@ -3212,11 +3370,11 @@ const __customDefine = {
             { id:'raw_bear_meat', chance:1,   amount:[1,2] },
             { id:'raw_leather',   chance:0.5, amount:[2,3] },
         ],
-        lays:{              //lays a block where it stands now and then (chickens -> 'egg', see Mobs.layTick)
-            block:'egg',    //block it lays
-            every:[240,480],//[min, max] seconds between lays
-            radius:3,       //cells around it that are counted for `max`
-            max:4,          //it stops laying when this many are already around
+        lays:{              //lays a block now and then, on a pile of them (chickens -> 'egg', see Mobs.layTick)
+            block:'egg',    //block it lays (its b.count grows, up to EGGS.perCell)
+            every:[240,480],//[min, max] seconds between lays (livestock: sooner the happier it is, LIVESTOCK.harvestAtFull)
+            nest:5,         //it walks to a pile it can reach within this many cells and lays there (all full: no egg
+                            //  that time); with none, it starts a new one where it stands
         },
         actions:{           //extra entries in the cell action menu (the action wheel) on this creature
             milk:{
@@ -3227,7 +3385,7 @@ const __customDefine = {
                     consume:true,   //false = the item is kept
                 },
                 result:{ item:'milk_bucket', count:1 }, //what the player gets
-                cooldown:60,        //seconds before the same creature can be used again
+                cooldown:60,        //seconds before the same creature can be used again (livestock: fewer the happier it is)
             },
         },
 
@@ -3324,8 +3482,31 @@ const __customDefine = {
             { scatter:1, block:'', ring:1, loot:[ /* drop rows */ ] }, //loot = drop rows put into a container block
         ],
         creatures:[         //who lives there (see Structures.tick)
-            { id:'', count:[3,5], respawn:240, respawnDist:14 },    //respawn = seconds, respawnDist = cells from you
+            { id:'', count:[3,5], respawn:240, respawnDist:14,      //respawn = seconds, respawnDist = cells from you
+              outings:{ stay:['chief'] } },                         //parties go out to scout for you / hunt: true, or OUTINGS values to change
         ],
+};
+
+
+/* ---------------------------------------------------------------------
+ * Edits to any element: ELEMENT_EDITS
+ *   Every element (every item included) is a spec handed to defineElement, but many share one spec written in a loop:
+ *   the families made from a table in section 6 (woods, natural blocks, raw ores, ingots, metal tools, swords, arrows,
+ *   armor, meats, fish) and every crop's produce and seeds. To change one of them, or any element written by hand,
+ *   give its id here with the __customDefine fields to change: defineElement lays them over the spec that makes that
+ *   id, wherever it's written.
+ *     - A field given here takes the place of the spec's own: `tags`, `recipe` and `drop` are replaced whole, not added to.
+ *     - An element's `type` can't be changed.
+ *     - `stack` only works on items that stack: tools, weapons, armor, canteens and buckets stay at 1 (a load-time warning).
+ *     - An id no element has gets a load-time warning (a misspelt id would change nothing).
+ *   e.g.
+ *     rotten_flesh: { stack:16 },
+ *     iron_ingot:   { stack:64, color:'#d09a78' },
+ *     wheat_seeds:  { stack:200 },
+ * --------------------------------------------------------------------- */
+const ELEMENT_EDITS = {
+    rotten_flesh: { stack: 50 },
+    spoiled_food: { stack: 50 },
 };
 
 
@@ -3655,7 +3836,7 @@ const Textures = {
  *     id          back-end id (required)          name   display name (default: prettified id)
  *     type        'item' | 'food' | 'tool' | 'weapon' | 'ammo' | 'armor' | 'block' | 'terrain' | 'crop' | 'creature' |
  *                 'workbench' | 'container' | 'skill' | 'upgrade' | 'structure'
- *     stack       stack size, only to override the category rule (STACK: resources 100, food 24, building blocks 16)
+ *     stack       stack size, only to override the category rule (STACK: resources 100, food 25, building blocks 50)
  *     tags        item tags ('#tag' in recipes); an entry written '#type' is the block's type instead ('#stone', '#wood')
  *     color, accent, icon, shape   how it is drawn (item icons / blocks / creatures)
  *     art         an item icon drawing from ICON_ART (item icons; defaults to ICON_ART[id] when there is one), cooked:true = its cooked version
@@ -3692,9 +3873,12 @@ const Textures = {
  *   creature    hp, speed, size, mover, behaviour ('passive'|'hostile'|'neutral'), sight, damage, cooldown, biomes, count, xp, skittish, dark,
  *               ai ('dumb'|'smart'|'genius', or odds per level like { dumb:3, smart:1 }: rolled for each creature; see MOB_AI),
  *               teamwork ('selfish' = fights on its own, the default | 'group' = fights alongside others, see GROUP),
+ *               hunts:[selectors] (the creatures it preys on, as in passableFor: ['#animal[!bird]']; see HUNT),
+ *               livestock:{ foods:{ itemId | '#tag': happiness } } (fed those it gets happier until it's tame; see LIVESTOCK),
  *               roles:{ role:{ count | share, weapon:{ itemId: weight }, armor:{ set: weight }, pieces } } (the gear it carries, see ARMED),
  *               gearDrop (chance per piece of its gear that it drops), breaks, drops:[{ id, chance, amount, linked, priority }],
- *               lays:{ block, every:[min, max] s, radius, max } (lays that block where it stands, chickens -> 'egg'; see Mobs.layTick),
+ *               lays:{ block, every:[min, max] s, nest } (lays that block on a pile within `nest` cells or where it stands,
+ *               chickens -> 'egg'; see Mobs.layTick),
  *               actions:{ key:{ display:'Milk @', require:{ item:'bucket', empty:true }, result:{ item:'milk_bucket', count:1 }, cooldown:30 } }
  *               (@ = the creature; require.empty = only an empty bucket / canteen counts; require.consume:false = keep it)
  *   workbench   workbenchTag (recipe station key, default: id), recipes:[{ input:{}, output:{ id: n, ... }, chance, time, recipeId }]
@@ -3711,12 +3895,16 @@ const Textures = {
  *               chance, apart, loot:[drop rows] }] (q / r = hex offsets from the center, r = rows down),
  *               heart (block id: while it stands its creatures come back; break it and the structure is abandoned),
  *               notice / abandonedNotice (text keys: said the first time you come within noticeDist cells / when its heart breaks),
- *               creatures:[{ id, count:[min, max], respawn (s), respawnDist (cells) }] (they live there: see Structures.tick),
+ *               creatures:[{ id, count:[min, max], respawn (s), respawnDist (cells), outings }] (they live there: see Structures.tick;
+ *               outings: true or { OUTINGS values } = parties of them go out to scout for you or hunt, see OUTINGS),
  *               respawn:{ days, count, dist } (when none of this type is left standing for `days` game days, `count` new
  *               ones are built, at least `dist` cells from you; respawnNotice = a text key said when that happens),
  *               hostile:true (an enemy base: the difficulty scales its `count` and how fast it and its creatures come back, see DIFFICULTY)
  *
  *   A drop row can also be { choose:[ids], amount:[min, max], chance }: every unit is a random one of the ids.
+ *
+ *   ELEMENT_EDITS[id] (after __customDefine) is laid over the spec of that id first: how one element of a family made
+ *   in a loop gets its own fields (a stack size for rotten_flesh or wheat_seeds).
  *
  *   defineElement(spec) / defineElements([spec, ...]) / defineRecipes(station, [[output, input, opts], ...])
  */
@@ -3771,11 +3959,25 @@ const ELEMENT_ALIASES = { terrian:'terrain', consumable:'food', crafting:'workbe
 /** Types that are only an item: a `block` in their spec is a block of their own that lies in the world (the egg). */
 const ITEM_TYPES = ['item', 'food', 'tool', 'weapon', 'ammo', 'armor'];
 const NO_RECIPE_TYPES = ['creature', 'crop', 'skill', 'upgrade', 'structure'];
+/** Types whose items never stack: a `stack` on them is ignored (stackFor). */
+const NO_STACK_TYPES = ['tool', 'weapon', 'armor'];
+/** Ids that ELEMENT_EDITS changed (section 6 warns about the ones it names that no element has). */
+const EDITED = new Set();
+/** A spec with its ELEMENT_EDITS entry laid over it (the spec itself when there's none). Its id and type stay. */
+function withEdits(spec){
+    const edit = Object.prototype.hasOwnProperty.call(ELEMENT_EDITS, spec.id) ? ELEMENT_EDITS[spec.id] : null;
+    if(!edit) return spec;
+    EDITED.add(spec.id);
+    if(edit.type != null && edit.type !== spec.type) console.warn(`ELEMENT_EDITS.${spec.id}: an element's type can't be changed; it stays '${spec.type ?? 'item'}'.`);
+    return Object.assign({}, spec, edit, { id: spec.id, type: spec.type });
+}
 function defineElement(spec){
     if(!spec || !spec.id) throw new Error('defineElement: every element needs an id.');
+    spec = withEdits(spec);
     const type = ELEMENT_ALIASES[spec.type] ?? spec.type ?? 'item', handler = ELEMENT_TYPES[type];
     if(!handler) throw new Error(`defineElement('${spec.id}'): unknown type '${spec.type}' (use ${Object.keys(ELEMENT_TYPES).join(', ')}).`);
     const o = specTags(spec);
+    if(o.stack > 1 && NO_STACK_TYPES.includes(type)) console.warn(`defineElement('${o.id}'): a ${type} doesn't stack; its stack stays 1.`);
     if(o.stack != null) STACK_OF[o.id] = o.stack;
     if(o.texture != null) Textures.set(o.id, o.texture);
     if(o.font === 'zeawend') ZEAWEND_NAMES[o.id] = o.name || o.id.replace(/_/g, ' ');   // a name in Zeawend glyphs (see nameOf)
@@ -3868,7 +4070,8 @@ const BEHAVIOR = {   // cellBehavior -> Blocks fields
 };
 /** Block fields a block spec hands on as they are. */
 const BLOCK_FIELDS = ['accent', 'siege', 'solid', 'passableFor', 'replaceable', 'grow', 'init', 'placeState', 'onPlace', 'safe', 'built',
-                      'dropsFor', 'biome', 'draw', 'tree', 'conifer', 'material', 'crop', 'station', 'useColorMapping', 'colorMapMode'];
+                      'dropsFor', 'biome', 'draw', 'tree', 'conifer', 'material', 'crop', 'station', 'useColorMapping', 'colorMapMode',
+                      'fence', 'gate'];
 ELEMENT_TYPES.block = (o, type) => {
     const tool = o.tool ?? null;
     const def = {
@@ -3895,13 +4098,17 @@ ELEMENT_TYPES.block = (o, type) => {
 };
 ELEMENT_TYPES.terrain = ELEMENT_TYPES.block;
 
-/** Registers a crop that is already in the `crops` table: its produce + seed items. */
-function registerCropItems(id){
+/**
+ * Registers a crop that is already in the `crops` table: its produce + seed items, as food / item specs (so an
+ * ELEMENT_EDITS entry for the produce or `<crop>_seeds` reaches them). `o` = the crop's spec: its `stack` is the produce's.
+ */
+function registerCropItems(id, o = {}){
     const c = Crops.get(id), L = cropLook(id);
-    Items.define(c.produce, i => c.edible
-        ? new Consumable(i, c.hunger, c.saturation, c.health).addTag('crop', 'food')
-        : new Material(i, 64, 1).addTag('crop'), { color:L.produce, icon: L.shape === 'berries' ? 'berries' : 'produce', shape:L.shape, accent:L.plant, art:id });
-    if(c.seed === `${id}_seeds`) Items.define(c.seed, i => new CropSeedItem(i, id), { color:L.produce, icon:'seeds', accent:L.plant });
+    const look = { color: L.produce, icon: L.shape === 'berries' ? 'berries' : 'produce', shape: L.shape, accent: L.plant, art: id };
+    defineElement(c.edible
+        ? Object.assign({ id: c.produce, type:'food', hunger: c.hunger, satruation: c.saturation, instantHealth: c.health, tags:['crop'], stack: o.stack }, look)
+        : Object.assign({ id: c.produce, type:'item', tier:1, tags:['crop'], stack: o.stack }, look));
+    if(c.seed === `${id}_seeds`) defineElement({ id: c.seed, type:'item', build: i => new CropSeedItem(i, id), color: L.produce, icon:'seeds', accent: L.plant });
 }
 /** A crop's wild plant (wild_<id>): found ripe in the world, it gives the crop's seed. Berries grow on their own bush instead. */
 function registerCropBlock(id){
@@ -3923,13 +4130,18 @@ ELEMENT_TYPES.crop = o => {
     crops[o.id] = entry;
     Crops._cache.delete(o.id);
     if(o.color) CROP_LOOKS[o.id] = Object.assign({ produce:o.color, plant:o.accent ?? '#5fae3f', form:o.form ?? 'leafy', shape:o.shape ?? 'round' }, o.big ? { big:true } : {});
-    registerCropItems(o.id);
+    registerCropItems(o.id, o);
     registerCropBlock(o.id);
 };
 
 ELEMENT_TYPES.creature = o => {
     const { type, health, hp, drops, recipe, tags, ...rest } = o;
     if(rest.behavior && !rest.behaviour) rest.behaviour = rest.behavior;   // American spelling accepted too
+    if(rest.hunts != null){ rest.hunts = [].concat(rest.hunts).filter(Boolean); if(!rest.hunts.length) delete rest.hunts; }   // ('deer' or ['deer']; [] = it hunts nothing)
+    if(rest.livestock){   // its foods as { item or '#tag': happiness } (a plain list gives LIVESTOCK.perFeed each); none = it isn't livestock
+        const f = rest.livestock.foods, foods = Array.isArray(f) ? Object.fromEntries(f.map(k => [k, LIVESTOCK.perFeed])) : Object.assign({}, f);
+        if(Object.keys(foods).length) rest.livestock = Object.assign({}, rest.livestock, { foods }); else delete rest.livestock;
+    }
     CREATURES[o.id] = translatedName(Object.assign({ name: prettify(o.id), teamwork: 'selfish' }, rest, { hp: hp ?? health ?? 10, drops: (drops ?? []).map(d => Array.isArray(d) ? d : Object.assign({}, d)) }), o.id);
 };
 
@@ -4330,24 +4542,25 @@ defineElements([
 ]);
 
 /**
- * Eggs. Chickens lay them where they stand (a creature's `lays`, see Mobs.layTick): an 'egg' block you walk
- * over (like a fern) holding up to EGGS.perCell eggs, picked up by hand (left click, or the wheel's "Pick up").
+ * Eggs. Chickens lay them on a pile (a creature's `lays`, see Mobs.layTick): an 'egg' block you walk over (like a
+ * fern) holding up to EGGS.perCell eggs, picked up by hand, all of it (left click, or the wheel's "Pick up"). A chicken
+ * near a pile lays on it, so a flock keeps its eggs together.
  * A raw egg is edible but can make you sick; cooked, they go into breakfasts, baking and egg dishes.
  */
 defineElements([
     { id:'egg',         type:'food', hunger:3,  satruation:1, poison:{ chance:0.25 }, tags:['egg'], color:'#f1e6cf', accent:'#d8c8a8', icon:'food',
-      // where a chicken laid it: walk-over, like a fern, picked up by hand. b.count = eggs in the cell (1..EGGS.perCell)
+      // where chickens lay: walk-over, like a fern, picked up by hand. b.count = eggs on the pile (1..EGGS.perCell)
       block:{
           kind:'pickup', tags:['#plant'], cellBehavior:'passable', replaceable:false, hardness:-1,
           dropsFor: b => [['egg', Math.max(1, b.count || 1)]],
           init(b){ if(!b.count) b.count = 1; },
-          draw(g, def, b, c){   // a little clutch on a tuft of straw
-              g.noStroke(); g.fill(0, 0, 0, 40); g.ellipse(c.x + 1, c.y + 7, 24, 9);
+          draw(g, def, b, c){   // a pile on a tuft of straw (up to 9 eggs drawn, back row first; the tuft grows with it)
+              const spots = [[0, 3], [-6, 3], [6, 3], [-3, -2], [3, -2], [-9, -1], [9, -1], [-3, -7], [3, -7]];   // in the order they're laid
+              const n = Math.min(spots.length, b.count || 1), w = Math.min(5, 3 + Math.floor((n - 1) / 3));
+              g.noStroke(); g.fill(0, 0, 0, 40); g.ellipse(c.x + 1, c.y + 7, 18 + w * 4, 9);
               g.stroke('#b89a58'); g.strokeWeight(1.2);
-              for(let k = -3; k <= 3; k++) g.line(c.x + k * 3, c.y + 8, c.x + k * 3.6 + (k % 2 ? 2 : -2), c.y + 3);
-              const spots = [[0, 0], [-6, 2], [6, 1]];
-              for(let k = 0; k < Math.min(EGGS.perCell, b.count || 1); k++){
-                  const [dx, dy] = spots[k];
+              for(let k = -w; k <= w; k++) g.line(c.x + k * 3, c.y + 8, c.x + k * 3.6 + (k % 2 ? 2 : -2), c.y + 3);
+              for(const [dx, dy] of spots.slice(0, n).sort((p, q) => p[1] - q[1])){
                   g.stroke(shade(def.color, -0.35)); g.strokeWeight(1); g.fill(def.color);
                   g.ellipse(c.x + dx, c.y + dy, 8, 10);
                   g.noStroke(); g.fill(255, 255, 255, 140); g.ellipse(c.x + dx - 1.5, c.y + dy - 2, 2.5, 3.5);
@@ -4839,6 +5052,16 @@ defineElements([
     // stone door: monsters break it like a stone wall (siege 'stone'); only the player walks through
     { id:'stone_door', type:'block', kind:'door', tags:['door', '#stone'], tool:'pickaxe', tier:1, siege:'stone', hardness:1.2, passableFor:['player'], color:'#8d8d8d', icon:'door',
       recipe:{ input:{ stone:5, stick:2 } } },
+    // a pen for your animals (LIVESTOCK). A fence stops you and every creature that doesn't fly, but they see over it; its
+    // rails join it to the fences, gates, walls and doors next to it (drawFence). A gate lets you through, like a door, and
+    // a tame animal you lead (holding its food) follows you through it. Monsters after you hack through both like wood.
+    { id:'wooden_fence', type:'block', kind:'fence', tags:['fence', '#wood'], tool:'axe', siege:'wood', hardness:0.6, fence:true, color:'#a77b4a',
+      draw(g, def, b, c, poly, i){ drawFence(g, def, c, i); },
+      recipe:{ input:{ '#planks':2, stick:2 }, count:3 } },
+    { id:'wooden_gate', type:'block', kind:'door', tags:['gate', '#wood'], tool:'axe', siege:'wood', hardness:0.6, passableFor:['player'], fence:true, gate:true,
+      color:'#93683c',
+      draw(g, def, b, c, poly, i){ drawFence(g, def, c, i, true); },
+      recipe:{ input:{ '#planks':2, stick:3 } } },
     { id:'glass', type:'block', kind:'glass', tags:['#stone'], siege:'glass', hardness:0.3, color:'#bfe3ea', icon:'glass', stack:16,
       recipe:{ at:'forge', input:{ sand:1 }, time:8 } },
 
@@ -4929,7 +5152,8 @@ defineElements([
                 { id:'flint_arrow', amount:[4, 10], chance:0.7 }, { id:'bandage', chance:0.35 },
             ] },
         ],
-        creatures:[ { id:'goblin', count:[3, 5], respawn:240, respawnDist:14 } ],
+        // now and then a party of 2-3 goes out to scout for you or to hunt (see OUTINGS); the chief stays with the camp
+        creatures:[ { id:'goblin', count:[3, 5], respawn:240, respawnDist:14, outings:{ stay:['chief'] } } ],
     },
 ]);
 
@@ -5049,6 +5273,11 @@ defineElements([
  *              'group': it fights alongside the others (see GROUP): it calls its group when it spots you, the
  *              fighters wait for each other and then surround you, archers keep their distance, and a hurt one
  *              falls back to heal while another enemy (any enemy) keeps you busy.
+ *   hunts      the creatures it preys on (selectors as in passableFor: ['#animal[!bird]']): it goes after them and kills
+ *              them, and prey runs from it (see HUNT). Creatures pass through each other except two at odds (a hunter and
+ *              its prey, or two that are fighting).
+ *   livestock  { foods:{ itemId | '#tag': happiness } } (or a list: LIVESTOCK.perFeed each): you can tame it by feeding it
+ *              those, see LIVESTOCK
  *   roles      the gear it carries (see ARMED): { role:{ count | share, weapon:{ itemId: weight },
  *              armor:{ ARMOR_SETS id: weight }, pieces (chance per armor slot) } }. A structure's creatures get
  *              `count` of a role first (a chief), then `share` of them (archers); a role with neither fills the rest.
@@ -5071,8 +5300,9 @@ defineElements([
       drops:[ { id:'tin_ingot', chance:0.5, amount:[3, 5] }, { id:'coal', amount:[1, 3] }, { id:'flint', chance:0.5, amount:[1, 2] } ] },
     // lives in forest camps (the goblin_camp structure: that's the only place goblins come from) and fights as a group,
     // in armor, with swords and bows (see roles, GROUP, ARMED). `damage` = a punch; a sword adds to it.
+    // It hunts every animal but birds (HUNT), in hunting parties its camp sends out (the camp's `outings`).
     { id:'goblin', type:'creature', hp:30, speed:2, size:13, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:7, damage:5, cooldown:1.7,
-      color:'#7fa53f', biomes:['forest'], xp:40,
+      color:'#7fa53f', biomes:['forest'], xp:40, hunts:['#animal[!bird]'],
       ai:{ smart:65, genius:35 },
       breaks:{ wood:18, glass:6 },   // they hack through wooden walls / doors, never stone or rock
       roles:{
@@ -5089,18 +5319,23 @@ defineElements([
       drops:[ { id:'raw_venison', amount:[2, 3] }, { id:'raw_leather', chance:0.8 } ] },
     { id:'rabbit', type:'creature', hp:6, speed:3, size:8, mover:'animal', behaviour:'passive', skittish:3, color:'#c9bfb2', biomes:['plains', 'desert', 'forest'], count:8, xp:3,
       drops:[ { id:'raw_rabbit' }, { id:'raw_leather', chance:0.35 } ] },
+    // livestock (LIVESTOCK): feed one what it eats until it's tame, then lead it into a pen with its food in your hand
     { id:'cow', type:'creature', hp:30, speed:1.7, size:18, mover:'animal', behaviour:'passive', color:'#f2efe8', biomes:['plains'], count:6, xp:5,
+      livestock:{ foods:{ wheat:25, corn:20, lettuce:15, carrot:15 } },
       drops:[ { id:'raw_beef', amount:[2, 4] }, { id:'raw_leather', amount:[1, 2] } ],
       actions:{
           milk:   { display:'Milk @', require:{ item:'bucket', empty:true }, result:{ item:'milk_bucket', count:1 }, cooldown:60 },
           bottle: { display:'Bottle milk from @', require:{ item:'bottle' }, result:{ item:'milk_bottle', count:1 }, cooldown:30 },   // 1.1.6: a bottle of milk (the barrel ages it)
       } },
-    // neutral like the bear: tusks for when you start a fight
+    // neutral like the bear: tusks for when you start a fight. Livestock too: it eats nearly anything
     { id:'boar', type:'creature', hp:22, speed:2.1, size:14, mover:'animal', behaviour:'neutral', sight:4, damage:6, cooldown:1.4, color:'#6b4a33', biomes:['plains', 'forest'], count:6, xp:8,
+      livestock:{ foods:{ pumpkin:25, nuts:25, potato:20, carrot:20, berries:15 } },
       drops:[ { id:'raw_pork', amount:[2, 3] }, { id:'raw_leather', chance:0.6 } ] },
-    // lays an egg where it stands every 4-8 minutes (a game day is 15), see Mobs.layTick
+    // lays an egg every 4-8 minutes (a game day is 15; sooner the happier it is), on the egg pile it can walk to within
+    // 5 cells, else where it stands: see Mobs.layTick. Livestock: seeds and grain
     { id:'chicken', type:'creature', hp:6, speed:2.1, size:8, mover:'animal', behaviour:'passive', color:'#f6f3ea', biomes:['plains'], count:7,
-      lays:{ block:'egg', every:[240, 480], radius:3, max:4 },
+      livestock:{ foods:{ corn:25, wheat:25, '#seed':20 } },
+      lays:{ block:'egg', every:[240, 480], nest:5 },
       drops:[ { id:'raw_chicken', amount:[1, 2] } ] },
     { id:'bird', type:'creature', hp:4, speed:3.6, size:7, mover:'bird', behaviour:'passive', skittish:3, color:'#3f5a8a', biomes:['plains', 'forest', 'desert'], count:8,
       drops:[ { id:'raw_bird_meat' } ] },
@@ -5273,6 +5508,10 @@ for(const r of Recipe.for('kitchen')){   // food, or an ingredient for more food
 }
 // every fermentation stage names items that exist
 for(const [from, s] of Object.entries(FERMENT.stages)) for(const id of [from, s.into, s.gives].filter(Boolean)) if(!Items.has(id)) console.warn(`FERMENT.stages.${from}: unknown item '${id}'.`);
+// every livestock food is an item (or a '#tag')
+for(const [type, d] of Object.entries(CREATURES)) for(const id of Object.keys((d.livestock || {}).foods || {})) if(!id.startsWith('#') && !Items.has(id)) console.warn(`Creature '${type}': its livestock food '${id}' isn't an item.`);
+// every ELEMENT_EDITS id is an element (a misspelt id changes nothing)
+for(const id of Object.keys(ELEMENT_EDITS)) if(!EDITED.has(id)) console.warn(`ELEMENT_EDITS.${id}: no element has this id, so the edit changes nothing.`);
 
 
 /* ----- Drops and loot ----- */
@@ -5445,7 +5684,8 @@ const Structures = {
         const Th = Theaya, mine = new Set(area.map(a => cellIndex(a.x, a.y))), used = new Set();
         const s = { type, x: c.x, y: c.y, heart: -1, filled: false, abandoned: false, seen: false,
                     pop: def.creatures.map(cr => { const [lo, hi = lo] = [].concat(cr.count ?? 1); return randInt(lo, hi, rng); }),
-                    timers: def.creatures.map(cr => cr.respawn ?? 240) };
+                    timers: def.creatures.map(cr => cr.respawn ?? 240),
+                    outingIn: def.creatures.map(() => null) };   // seconds until its next party goes out (outingTick starts the count)
         for(const a of area){ const i = cellIndex(a.x, a.y); if(Th.blocks[i]) setBlock(a.x, a.y, null); Th.mud.delete(i); this.cells.add(i); }   // a clearing
         const put = (p, part) => {
             const i = cellIndex(p.x, p.y);
@@ -5520,6 +5760,7 @@ const Structures = {
                 const cdef = CREATURES[cr.id];
                 if(!cdef) return;
                 const members = Mobs.list.filter(m => m.alive && m.home === k && m.type === cr.id), want = s.pop[j] ?? 0;
+                if(s.filled) this.outingTick(s, cr, j, members, el);   // now and then a party goes out to scout or hunt
                 if(members.length >= want){ s.timers[j] = cr.respawn ?? 240; return; }
                 if(!s.filled){ while(members.length < want && this.spawnFor(s, k, cr, members)); return; }   // the first time: all of them
                 s.timers[j] = (s.timers[j] ?? 0) - el / this.respawnMult(def);   // (the difficulty: easy ones come back slower)
@@ -5542,10 +5783,30 @@ const Structures = {
         members.push(m);
         return m;
     },
+    /** A creatures entry's outings: OUTINGS with the entry's own `outings` values over them, or null when it has none. */
+    outingsOf(cr){
+        if(!cr || !cr.outings) return null;
+        let o = this._outings.get(cr);
+        if(!o){ o = Object.assign({}, OUTINGS, cr.outings === true ? {} : cr.outings); this._outings.set(cr, o); }
+        return o;
+    },
+    _outings: new WeakMap(),
+    /** Every second: counts down to structure s's next party of entry cr (index j) and sends it out when it's time (Mobs.sendOut). */
+    outingTick(s, cr, j, members, el){
+        const o = this.outingsOf(cr);
+        if(!o) return;
+        if(!Array.isArray(s.outingIn)) s.outingIn = [];
+        s.outingIn[j] = (s.outingIn[j] ?? this.outingDelay(o)) - el;
+        if(s.outingIn[j] > 0) return;
+        s.outingIn[j] = Mobs.sendOut(s, members, o) ? this.outingDelay(o) : o.retry;   // too few free to go: ask again in a bit
+    },
+    /** Seconds until a camp's next party: OUTINGS `every` x the difficulty's `outings`. */
+    outingDelay(o){ const [a, b = a] = [].concat(o.every); return (a + Math.random() * (b - a)) * Difficulty.mult('outings'); },
     /** For the save file (SaveGame.capture): { list, gone } (gone: game-clock times, saved as they are). */
     capture(){
         return {
-            list: Theaya.structures.map(s => ({ type: s.type, x: s.x, y: s.y, heart: s.heart, pop: [...s.pop], timers: [...s.timers], filled: s.filled, abandoned: s.abandoned, seen: s.seen })),
+            list: Theaya.structures.map(s => ({ type: s.type, x: s.x, y: s.y, heart: s.heart, pop: [...s.pop], timers: [...s.timers], filled: s.filled, abandoned: s.abandoned, seen: s.seen,
+                                                outingIn: [...(s.outingIn || [])].map(v => Number.isFinite(v) ? v : null) })),
             gone: Object.assign({}, this.gone),
         };
     },
@@ -5563,7 +5824,8 @@ const Structures = {
             if(!def || !Th.zone.inBounds(e.x, e.y)) continue;
             const pop = def.creatures.map((cr, j) => Math.max(0, Math.floor(num(e.pop && e.pop[j], 0))));
             const timers = def.creatures.map((cr, j) => num(e.timers && e.timers[j], cr.respawn ?? 240));
-            Th.structures.push({ type: e.type, x: e.x, y: e.y, heart: Number.isInteger(e.heart) ? e.heart : -1, pop, timers,
+            const outingIn = def.creatures.map((cr, j) => { const v = Array.isArray(e.outingIn) ? e.outingIn[j] : null; return v == null ? null : num(v, null); });   // (an older save has none: the count starts over)
+            Th.structures.push({ type: e.type, x: e.x, y: e.y, heart: Number.isInteger(e.heart) ? e.heart : -1, pop, timers, outingIn,
                                 filled: !!e.filled, abandoned: !!e.abandoned, seen: !!e.seen });
             for(const a of Hex.disc(e, def.radius)) if(Th.zone.inBounds(a.x, a.y)) this.cells.add(cellIndex(a.x, a.y));
         }
@@ -7341,7 +7603,9 @@ function creatureActionReason(m, key, act){
         if(act.require.empty && player.inventory.countOf(need) > 0) return T('action.needsEmptyDump', { item: nameOf(need) });
         return T(act.require.empty ? 'action.needsEmpty' : 'action.needs', { item: nameOf(need) });
     }
-    const wait = ((m.actionAt && m.actionAt[key]) || 0) - Mobs.now;
+    // its cooldown counts from when it was last done, at the creature's happiness now (livestock: a happy cow gives milk
+    // more often, Mobs.harvestMult), so feeding it shortens the wait at once
+    const wait = ((m.usedAt && m.usedAt[key]) ?? -Infinity) + (act.cooldown || 0) * Mobs.harvestMult(m) - Mobs.now;
     if(wait > 0) return T('action.wait', { secs: Math.ceil(wait) });
     const res = act.result && (act.result.item ?? act.result.id);
     const frees = it && act.require.consume !== false && it.count <= (act.require.count ?? 1);   // using it up frees its slot
@@ -7360,6 +7624,15 @@ function creatureActionLabel(m, key, act){
  */
 function heldCreatureAction(m, held){
     if(!held || !m.alive) return null;
+    if(Mobs.eats(m, held)){   // livestock and a food it eats: feed it (LIVESTOCK)
+        const label = T('livestock.feed', { creature: m.def.name }), why = Mobs.feedReason(m);
+        if(why) return { label, reason: why };
+        return { label, cursor: 'pointer', run: Object.assign(() => {
+            const pc = playerCell();
+            if(pc && hexDist(pc, m) <= 1) feedCreature(m);
+            else doNear({ x: m.x, y: m.y }, () => feedCreature(m));
+        }, { near: { x: m.x, y: m.y } }) };
+    }
     for(const [key, act] of Object.entries(m.def.actions ?? {})){
         const need = act.require && (act.require.item ?? act.require.id);
         if(need !== held.id) continue;
@@ -7372,6 +7645,16 @@ function heldCreatureAction(m, held){
         }, { near: { x: m.x, y: m.y } }) };   // (run.near: where it walks, for the hover path preview)
     }
     return null;
+}
+/** Feeds creature m what you hold (you have to be next to it: it may have walked off while you came over). */
+function feedCreature(m){
+    if(!m.alive) return;
+    const pc = playerCell(), held = heldItem();
+    if(!pc || hexDist(pc, m) > 1){ notify(T('action.stayNext', { creature: m.def.name }), '#ffb070'); return; }
+    if(!Mobs.eats(m, held)) return;   // (it's something else in your hand now)
+    const why = Mobs.feedReason(m);
+    if(why){ notify(why, '#ffb070'); return; }
+    Mobs.feed(m, held);
 }
 function doCreatureAction(m, key, act){
     if(!m.alive) return;
@@ -7386,7 +7669,7 @@ function doCreatureAction(m, key, act){
     }
     TheayaAudio.emit('interaction', 'player', { kind: key, mob: m });   // e.g. 'milk' (a cow)
     if(res) giveItems(res, act.result.count ?? 1);
-    if(act.cooldown){ m.actionAt = m.actionAt || {}; m.actionAt[key] = Mobs.now + act.cooldown; }
+    if(act.cooldown){ m.usedAt = m.usedAt || {}; m.usedAt[key] = Mobs.now; }   // (creatureActionReason works out the wait)
     notify(res ? T('gain.items', { items: T('item.count', { n: act.result.count ?? 1, name: nameOf(res) }) }) : T('action.done', { action: nameOf(key) }), '#a6f0a0');
 }
 
@@ -7438,6 +7721,8 @@ function buildActions(x, y){
             const why = creatureActionReason(mob, key, act), label = creatureActionLabel(mob, key, act);
             opts.push(nearAction(label, () => doCreatureAction(mob, key, act), { enabled: !why, reason: why }));
         }
+        // livestock: feed it the food in your hand (LIVESTOCK)
+        if(Mobs.eats(mob, held)){ const why = Mobs.feedReason(mob); opts.push(nearAction(T('livestock.feed', { creature: mob.def.name }), () => feedCreature(mob), { enabled: !why, reason: why, id:'feed' })); }
     }
 
     if(def){
@@ -8187,8 +8472,9 @@ function siegeSeconds(c, def){
 
 const Mobs = {
     list: [],
-    occ: new Map(),          // cell index -> mob (current cell and the cell it's walking into)
+    occ: new MobCells(),     // cell index -> the creatures in it (each one's cell, and the cell it's walking into)
     nextId: 1,
+    nextParty: 1,            // the key of the next party a camp sends out (m.party, see OUTINGS)
     now: 0,                  // creature clock: seconds of game ticks (aggro, memory, fleeing timers)
     spawnTimer: 0,
     repopTimer: 0,
@@ -8202,19 +8488,34 @@ const Mobs = {
     },
     passable(m, x, y){
         if(!Theaya.zone.inBounds(x, y)) return false;
-        return m.def.mover === 'bird' ? true : isPassable(x, y, m.def.mover);
+        if(m.def.mover === 'bird' || isPassable(x, y, m.def.mover)) return true;
+        // a tame animal you lead (followThink) comes through a gate with you
+        if(!m.leading) return false;
+        const d = blockDefAt(x, y), g = groundAt(x, y);
+        return !!(d && d.gate && g && g.passable);
     },
-    canEnter(m, x, y){
+    /**
+     * Can m step into cell (x, y) now? Creatures pass through each other, except two at odds (atOdds: a hunter and its
+     * prey, or two that are fighting), and none steps into the player's cell. `anyone` = leave the creatures out.
+     */
+    canEnter(m, x, y, anyone = false){
         if(!this.passable(m, x, y)) return false;
         // creatures of the dark don't leave a cave into the sun, unless they're chasing the player out of it
         // (a smart one doesn't step out either when the sun is close; while rain hides the sun they come and go)
         if(m.def.dark && !m.chasing && Theaya.biome[cellIndex(m.x, m.y)] === 'cave' && Theaya.biome[cellIndex(x, y)] !== 'cave'
             && (this.sunOut() || (this.aiOf(m) !== 'dumb' && this.sunIn() < MOB_AI.stayIn))) return false;
-        const o = this.occ.get(cellIndex(x, y));
-        if(o && o !== m) return false;
+        if(!anyone) for(const o of this.occ.all(cellIndex(x, y))) if(o !== m && this.atOdds(m, o)) return false;
         const pc = playerCell();
         return !(pc && pc.x === x && pc.y === y);
     },
+    /**
+     * May m plan its way through cell (x, y)? (Every path search past its first step, which has to be one it can take:
+     * canEnter.) A smart or genius creature plans around the creatures it can't pass; a dumb one plans straight through
+     * anyone and only finds out when it gets there (then it steps around, or waits).
+     */
+    canRoute(m, x, y){ return this.canEnter(m, x, y, this.aiOf(m) === 'dumb'); },
+    /** Is cell (x, y) clear of other creatures (none in it, none walking into it)? A path only ends in one: they don't stack. */
+    free(m, x, y){ return this.occ.all(cellIndex(x, y)).every(o => o === m); },
     /** Is the sun burning creatures of the dark out on the surface right now? (daylight, and no rain clouds hiding it: Weather.shadesSun) */
     sunOut(){ return Clock.light() > 0.5 && !Weather.shadesSun(); },
     /** Real seconds until it does (0 while it does): the next sunrise, or the end of the rain hiding the sun when that comes later. */
@@ -8232,10 +8533,11 @@ const Mobs = {
         const w = Theaya.zone.toWorld(x, y);
         const m = { id: this.nextId++, type, def, hp: def.hp, x, y, px: w.x, py: w.y, next: null,
                     wait: Math.random() * 2, cooldown: 0, fleeUntil: 0, aggroUntil: 0, facing: Math.random() * Math.PI * 2,
-                    hitAt: -1e9, alive: true, bob: Math.random() * 10, ai: this.rollAi(def), home: opts.home ?? null };
+                    hitAt: -1e9, alive: true, bob: Math.random() * 10, ai: this.rollAi(def), home: opts.home ?? null,
+                    cellSince: this.now };   // when it got to its cell (crowded: who had a cell first)
         if(def.roles){ m.role = opts.role && def.roles[opts.role] ? opts.role : this.randomRole(def); m.gear = this.rollGear(def, m.role); }
         this.list.push(m);
-        this.occ.set(cellIndex(x, y), m);
+        this.occ.add(cellIndex(x, y), m);
         TheayaAudio.emit('spawn', m);
         return m;
     },
@@ -8289,23 +8591,25 @@ const Mobs = {
         const w = this.weaponOf(m), sword = w && w.kind === 'melee' && w.item ? w.damage * ARMED.weaponScale : 0;
         return { damage: m.def.damage + sword, cooldown: m.def.cooldown };
     },
-    /** An archer's shot at the player (it's in range with a clear line). */
-    shoot(m, w){
-        const p = player.transform.position, hit = Math.random() >= ARMED.missChance, a = Math.random() * Math.PI * 2;
-        this.face(m);
+    /** An archer's shot at the player, or at creature o (it's in range with a clear line). */
+    shoot(m, w, o = null){
+        const p = o ? { x: o.px, y: o.py } : player.transform.position, hit = Math.random() >= ARMED.missChance, a = Math.random() * Math.PI * 2;
+        this.face(m, o);
         m.cooldown = w.cooldown * ARMED.shotEvery;
         TheayaAudio.emit('attack', m, { how:'arrow' });
         this.fx.push({ kind:'arrow', x0: m.px, y0: m.py, x1: p.x + (hit ? 0 : Math.cos(a) * 28), y1: p.y + (hit ? 0 : Math.sin(a) * 28),
                        t0: performance.now(), dur: 180, color:'#4a4a55', item: Items.has(ARMED.arrow) ? ARMED.arrow : null });
         if(!hit) return;
+        if(o){ this.injure(o, ARMED.arrowDamage * (w.power || 1), m, 'arrow'); return; }
         const dmg = damagePlayer(ARMED.arrowDamage * (w.power || 1), m.def.name, 'arrow');
         notify(T('combat.shotYou', { creature: m.def.name.toLowerCase(), dmg: dmg.toFixed(1) }), '#ff8a7a');
     },
-    face(m){ const p = player.transform.position; m.facing = Math.atan2(p.y - m.py, p.x - m.px); },
+    /** Turns it toward the player, or toward creature o. */
+    face(m, o = null){ const p = o ? { x: o.px, y: o.py } : player.transform.position; m.facing = Math.atan2(p.y - m.py, p.x - m.px); },
     remove(m){
         m.alive = false;
         this.list = this.list.filter(o => o !== m);
-        for(const [k, o] of this.occ) if(o === m) this.occ.delete(k);
+        this.occ.dropAll(m);
     },
     /** Damage a creature (from the player). Animals run, hostiles get angry. Kills give the drops. Worn armor soaks part of it.
      *  how = 'arrow' for a shot, else a hit (only the sounds read it). */
@@ -8325,8 +8629,9 @@ const Mobs = {
         m.youHitAt = this.now;
         this.fx.push({ kind:'number', x: m.px, y: m.py - m.def.size, text: Math.round(dmg), t0: performance.now(), dur: 700 });
         if(m.def.behaviour === 'neutral') m.provoked = true;   // neutral creatures fight back once hurt
-        if(m.def.behaviour === 'passive') m.fleeUntil = this.now + 6;
+        if(m.def.behaviour === 'passive'){ m.fleeUntil = this.now + 6; m.fleeFrom = null; }   // (null: it's you it runs from, see threatOf)
         else { m.aggroUntil = this.now + 12; m.seenAt = this.now; }   // hurt: it knows where you are
+        this.upset(m, m.hp <= 0);   // livestock that see it (and it, if it's livestock) are less happy with you (LIVESTOCK)
         if(m.hp <= 0) this.kill(m);
     },
     kill(m, byPlayer = true){
@@ -8426,13 +8731,13 @@ const Mobs = {
         return true;
     },
     /**
-     * How well stepping from the creature's cell into cell n leads directly away from `from` (the player):
-     * 1 = straight away, 0 = sideways, -1 = straight at them. Uses the player's exact position when
-     * `from` is the player's cell.
+     * How well stepping from the creature's cell into cell n leads directly away from `from` (the player, or a creature):
+     * 1 = straight away, 0 = sideways, -1 = straight at them. Uses the player's exact position when `from` is the
+     * player's cell, and a creature's where it's drawn.
      */
     awayness(m, from, n){
         const z = Theaya.zone, a = z.toWorld(m.x, m.y), b = z.toWorld(n.x, n.y), pc = playerCell();
-        const f = pc && pc.x === from.x && pc.y === from.y ? player.transform.position : z.toWorld(from.x, from.y);
+        const f = from.px != null ? { x: from.px, y: from.py } : pc && pc.x === from.x && pc.y === from.y ? player.transform.position : z.toWorld(from.x, from.y);
         let ax = a.x - f.x, ay = a.y - f.y;
         const al = Math.hypot(ax, ay), sx = b.x - a.x, sy = b.y - a.y, sl = Math.hypot(sx, sy);
         if(sl < 1e-6) return 0;
@@ -8467,7 +8772,7 @@ const Mobs = {
         if(!ally) return null;
         let best = null, bScore = Infinity;
         for(const n of Theaya.zone.neighbors(ally.x, ally.y)){
-            if(hexDist(n, pc) < GENIUS.stalkDist || (!(n.x === m.x && n.y === m.y) && !this.canEnter(m, n.x, n.y))) continue;
+            if(hexDist(n, pc) < GENIUS.stalkDist || (!(n.x === m.x && n.y === m.y) && !(this.canEnter(m, n.x, n.y) && this.free(m, n.x, n.y)))) continue;
             const s = hexDist(m, n) + (hexDist(n, pc) > hexDist(ally, pc) ? 0 : 3);   // behind its friend when it can be
             if(s < bScore){ bScore = s; best = n; }
         }
@@ -8710,8 +9015,8 @@ const Mobs = {
         }
         let best = null, bs = Infinity;
         for(const n of Theaya.zone.neighbors(pc.x, pc.y)){
-            const i = cellIndex(n.x, n.y), o = this.occ.get(i);
-            if(!this.passable(m, n.x, n.y) || (o && o !== m) || taken.some(t => t.x === n.x && t.y === n.y)) continue;
+            const i = cellIndex(n.x, n.y);
+            if(!this.passable(m, n.x, n.y) || !this.free(m, n.x, n.y) || taken.some(t => t.x === n.x && t.y === n.y)) continue;
             const spread = taken.length ? Math.min(...taken.map(t => hexDist(t, n))) : 2;
             const s = hexDist(m, n) - 2.5 * spread - (i === m.slot ? 0.75 : 0);   // spread out wins over a short walk; a little loyal to the side it picked
             if(s < bs){ bs = s; best = n; }
@@ -8813,57 +9118,444 @@ const Mobs = {
         return false;
     },
 
+    /* ----- creatures and creatures: hunting, fighting back, running away (see HUNT) ----- */
+    /** Does creature a prey on creature b? (a's spec `hunts` names b's type: huntsType) */
+    preys(a, b){ return a !== b && huntsType(a.def, b.type); },
+    /** Is creature a out to hurt creature b: b is its prey (or the one it's going for), or b hurt it lately and a fights back? */
+    hostileTo(a, b){ return this.preys(a, b) || a.prey === b || (a.foe === b && this.now < (a.foeUntil ?? 0)); },
+    /** Are two creatures at odds (either one out to hurt the other)? They don't pass through each other (canEnter). */
+    atOdds(a, b){ return this.hostileTo(a, b) || this.hostileTo(b, a); },
+    /** Is creature o within m's arm's reach (MELEE_REACH, by where they're drawn: one stepping away is already out of it)? */
+    inReach(m, o){ return Math.hypot(o.px - m.px, o.py - m.py) <= MELEE_REACH; },
+    /** Hits creature o, when its cooldown allows (it's within reach). */
+    strike(m, o){
+        this.face(m, o);
+        if(m.cooldown > 0) return;
+        const hit = this.meleeOf(m);
+        m.cooldown = hit.cooldown;
+        TheayaAudio.emit('attack', m, { how:'melee' });
+        this.fx.push({ kind:'swing', x: o.px, y: o.py, t0: performance.now(), dur: 200, color:'#ff6a5a' });
+        this.injure(o, hit.damage, m, 'melee');
+    },
+    /**
+     * Damage a creature takes from another one (`by`): its armor soaks part of it, as it does your hits (hurt). A passive
+     * creature runs from `by` (HUNT.fleeFor s), any other fights back (HUNT.grudge s). One that dies gives you nothing.
+     */
+    injure(o, dmg, by, how = 'melee'){
+        if(!o.alive) return;
+        TheayaAudio.emit('damage', o, { source: by.type, how });
+        const armor = this.defenseOf(o);
+        if(armor > 0) dmg *= ARMOR_SCALE / (ARMOR_SCALE + armor);
+        o.hp -= dmg;
+        o.hitAt = performance.now();
+        this.noteDamage(o, dmg);
+        o.lastHurt = this.now;
+        if(o.def.behaviour === 'passive'){ o.fleeUntil = this.now + HUNT.fleeFor; o.fleeFrom = by; }
+        else { o.foe = by; o.foeUntil = this.now + HUNT.grudge; }
+        if(o.hp > 0) return;
+        this.kill(o, false);
+        if(by.outing === 'hunt') this.turnBack(by, true);   // a hunting party's first kill: they take it home
+    },
+    /** Damage per second it deals another creature (armor left out): its swing, or its bow's shots. */
+    dpsOf(m){
+        const w = this.weaponOf(m);
+        if(w && w.kind === 'ranged') return ARMED.arrowDamage * (w.power || 1) * (1 - ARMED.missChance) / Math.max(0.1, w.cooldown * ARMED.shotEvery);
+        const h = this.meleeOf(m);
+        return (h.damage || 0) / Math.max(0.1, h.cooldown || 1);
+    },
+    /**
+     * Will m take this prey on? Always when it doesn't fight back; otherwise only when the hunters around m (within
+     * HUNT.partyRange cells, m too) are HUNT.odds times as strong: their damage per second added up x their health added
+     * up, against the prey's.
+     */
+    dares(m, prey){
+        if(prey.def.behaviour === 'passive') return true;
+        let dps = 0, hp = 0;
+        for(const h of this.list){
+            if(!h.alive || (h !== m && (!this.preys(h, prey) || hexDist(h, m) > HUNT.partyRange))) continue;
+            dps += this.dpsOf(h); hp += Math.max(0, h.hp);
+        }
+        return dps * hp >= this.dpsOf(prey) * Math.max(0, prey.hp) * HUNT.odds;
+    },
+    /** The nearest prey m sees within `range` cells (walls and rock block its view) and dares take on, or null. */
+    findPrey(m, range){
+        let best = null, bd = Infinity;
+        for(const o of this.list){
+            if(!o.alive || !this.preys(m, o) || (o === m.cantReach && this.now < (m.cantReachUntil ?? 0))) continue;
+            const d = hexDist(m, o);
+            if(d > range || d >= bd || !lineClear(m, o, blocksSight) || !this.dares(m, o)) continue;
+            bd = d; best = o;
+        }
+        return best;
+    },
+    /** A creature a friend of its group (within GROUP.callRange) is fighting or hunting, close enough to join in; or null. */
+    helpFriend(m){
+        if(m.def.teamwork !== 'group') return null;
+        for(const f of this.groupOf(m)){
+            const o = f.foe && f.foe.alive && this.now < (f.foeUntil ?? 0) ? f.foe : f.prey && f.prey.alive ? f.prey : null;
+            if(o && o !== m && hexDist(f, m) <= GROUP.callRange && hexDist(o, m) <= HUNT.giveUp) return o;
+        }
+        return null;
+    },
+    /**
+     * Who m fights right now other than you, or null: the creature that hurt it (a passive one never fights back), else
+     * its prey (kept while it can still follow it; a new one now and then: any it sees while it's out hunting, else only
+     * one that comes within HUNT.near cells), else what a friend of its group is fighting.
+     */
+    targetOf(m){
+        const now = this.now;
+        if(m.foe && (!m.foe.alive || now >= (m.foeUntil ?? 0) || hexDist(m, m.foe) > HUNT.giveUp)) m.foe = null;
+        if(m.foe && m.def.behaviour !== 'passive') return m.foe;
+        if(!m.def.hunts && m.def.teamwork !== 'group'){ m.prey = null; return null; }
+        const hunting = (m.outing === 'hunt' && !m.returning) || m.home == null;   // (a party on its way home only minds what comes close)
+        const p = m.prey;
+        if(p){
+            const d = hexDist(m, p);
+            if(p.alive && d <= (hunting ? HUNT.giveUp : HUNT.near + 2)){
+                if(d <= m.def.sight && lineClear(m, p, blocksSight)) m.preySeen = now;
+                if(now - (m.preySeen ?? now) <= HUNT.memory) return p;
+            }
+            m.prey = null;
+        }
+        if(now < (m.lookAt ?? 0)) return null;
+        m.lookAt = now + HUNT.lookEvery;
+        m.prey = (m.def.hunts ? this.findPrey(m, hunting ? m.def.sight : HUNT.near) : null) ?? this.helpFriend(m);
+        if(m.prey) m.preySeen = now;
+        return m.prey;
+    },
+    /**
+     * Its turn fighting another creature (targetOf): it hits it when it's within reach, shoots it (an archer with a
+     * clear shot), or goes after it (around walls and doors, never through them). A hunter that's badly hurt
+     * (HUNT.quitAt) gives up and heads home. True when it used its turn.
+     */
+    creatureThink(m){
+        const o = this.targetOf(m);
+        if(!o) return false;
+        if(m.def.hunts && m.hp < m.def.hp * HUNT.quitAt){   // hurt: it lets it be and goes home (the leash, or its party's way home)
+            m.prey = null; m.foe = null;
+            if(m.outing) this.turnBack(m);
+            return false;
+        }
+        const d = hexDist(m, o), w = this.weaponOf(m);
+        if(w && w.kind === 'ranged' && d >= 2 && d <= w.range && hasLineOfSight(m, o)){
+            if(m.cooldown <= 0) this.shoot(m, w, o); else this.face(m, o);
+            return true;
+        }
+        if(this.inReach(m, o)){ this.strike(m, o); return true; }
+        const to = o.next ?? o;   // where it's going (it may be on the move)
+        if(hexDist(m, to) <= 1 && d <= 2){ this.face(m, o); return true; }   // it's coming right next to it: it waits for it there
+        if(this.now < (m.stuckUntil || 0)) return false;
+        const s = this.pathStep(m, to, 1, 600);
+        if(s){ m.running = true; this.commit(m, s.x, s.y); return true; }
+        m.stuckUntil = this.now + (this.aiOf(m) === 'dumb' ? 1 : MOB_AI.restep);   // no way to it right now
+        // prey it sees but can't get to (an animal in your pen): it lets it be for a while (findPrey skips it)
+        if(o === m.prey){ m.prey = null; m.cantReach = o; m.cantReachUntil = this.now + HUNT.memory; }
+        return false;
+    },
+    /**
+     * Who a creature that isn't after you runs from now, or null: whoever hurt it (for HUNT.fleeFor s; null fleeFrom =
+     * you), else you or a creature that hunts it, whichever is nearer, when it's within its `skittish` cells.
+     */
+    threatOf(m, pc, d){
+        if(this.now < m.fleeUntil){
+            const o = m.fleeFrom;
+            if(o && o.alive) return o;
+            if(!o && pc) return pc;
+        }
+        if(!m.def.skittish) return null;
+        let best = pc && !m.tame && d <= m.def.skittish * stealthMult() ? pc : null, bd = best ? d : Infinity;   // (a tame one isn't shy of you)
+        for(const o of this._hunters || []){
+            if(!o.alive || !this.preys(o, m)) continue;
+            const od = hexDist(m, o);
+            if(od <= m.def.skittish && od < bd){ bd = od; best = o; }
+        }
+        return best;
+    },
+
+    /* ----- outings: parties out from a camp to scout for you or hunt (see OUTINGS) ----- */
+    /** The outings of its home (Structures.outingsOf its entry there), or null. */
+    outingOf(m){
+        const s = Structures.at(m.home), def = s && STRUCTURES[s.type];
+        return def ? Structures.outingsOf(def.creatures.find(cr => cr.id === m.type)) : null;
+    },
+    /**
+     * Sends a party of a camp's creatures (members) out (OUTINGS o): to scout for you, while you're within o.range of the
+     * camp (from day o.scoutFrom on, o.scout of the time), else to hunt (when there's prey within o.range). Only ones at
+     * home that aren't busy and have o.ready of their health go, never the roles in o.stay, and o.keep stay home. A
+     * hunting party takes an archer along when it can. False when it sent nobody.
+     */
+    sendOut(s, members, o){
+        const home = { x: s.x, y: s.y }, pc = playerCell();
+        const free = members.filter(m => m.alive && !m.outing && !m.chasing && !m.prey && !m.foe && !m.lowHp && !m.retreatHeal && !m.next
+            && m.hp >= m.def.hp * o.ready && !(o.stay || []).includes(m.role) && hexDist(m, home) <= GROUP.leash + 1);
+        const [lo, hi = lo] = [].concat(o.party);
+        const n = Math.min(randInt(lo, hi), free.length, members.length - (o.keep ?? 0));
+        if(n < Math.max(1, lo)) return false;
+        const scout = !!pc && hexDist(pc, home) <= o.range && Clock.dayIndex - Clock.startDay >= (o.scoutFrom ?? 0) && Math.random() < Difficulty.bad(o.scout);
+        if(!scout && !this.list.some(p => p.alive && free.some(m => this.preys(m, p)) && hexDist(p, home) <= o.range)) return false;   // nothing to hunt
+        for(let i = free.length - 1; i > 0; i--){ const j = Math.floor(Math.random() * (i + 1)); [free[i], free[j]] = [free[j], free[i]]; }
+        if(!scout){ const a = free.findIndex(m => this.isRanged(m)); if(a > 0) free.unshift(...free.splice(a, 1)); }
+        const [l0, l1 = l0] = [].concat(o.length), end = this.now + l0 + Math.random() * (l1 - l0), key = this.nextParty++;
+        free.slice(0, n).forEach((m, i) => Object.assign(m, { outing: scout ? 'scout' : 'hunt', party: key, leads: i === 0, outingEnd: end,
+                                                            returning: false, goalX: null, goalY: null }));
+        return true;
+    },
+    /** Its party's leader (it picks the way): itself when it leads, or when the leader is gone (it takes over). */
+    leaderOf(m){
+        if(m.leads) return m;
+        const lead = this.list.find(o => o !== m && o.alive && o.outing && o.party === m.party && o.leads);
+        if(lead) return lead;
+        m.leads = true;
+        return m;
+    },
+    /** Heads back home: m, or with `whole` its whole party. */
+    turnBack(m, whole = false){
+        for(const o of whole ? this.list.filter(o => o.alive && o.outing && o.party === m.party) : [m]){ o.returning = true; o.goalX = o.goalY = null; }
+    },
+    /** Its outing is over (it's home, or its home is gone). */
+    endOuting(m){ m.outing = null; m.party = null; m.leads = false; m.returning = false; m.goalX = m.goalY = null; m.outingEnd = null; },
+    /** The cell `dist` cells from cell a on the straight line to cell b (b itself when that's nearer). */
+    toward(a, b, dist){
+        const z = Theaya.zone, A = z.toWorld(a.x, a.y), B = z.toWorld(b.x, b.y), t = Math.min(1, dist / Math.max(1, hexDist(a, b)));
+        return z.toCell(A.x + (B.x - A.x) * t, A.y + (B.y - A.y) * t) ?? { x: a.x, y: a.y };
+    },
+    /**
+     * The party leader's next waypoint, a cell it can stand on within o.range of home, or null: a scout's is within
+     * o.spread cells of you (or of the nearest it may go toward you), a hunter's within o.spread of an animal it hunts
+     * (any it may go to), else anywhere in range.
+     */
+    outingGoal(m, home, o, pc){
+        let center = home;
+        if(m.outing === 'scout'){
+            if(!pc) return null;
+            center = hexDist(home, pc) <= o.range ? pc : this.toward(home, pc, o.range);
+        } else {
+            const prey = this.list.filter(p => p.alive && this.preys(m, p) && hexDist(p, home) <= o.range);
+            if(prey.length) center = prey[Math.floor(Math.random() * prey.length)];
+        }
+        const spots = Hex.disc(center, o.spread).filter(c => Theaya.zone.inBounds(c.x, c.y) && hexDist(c, home) <= o.range
+            && hexDist(c, m) >= 2 && this.passable(m, c.x, c.y) && !(pc && hexDist(c, pc) < 2));
+        return spots.length ? spots[Math.floor(Math.random() * spots.length)] : null;
+    },
+    /**
+     * Its turn while it's out with a party (OUTINGS), when it isn't fighting: the leader walks from waypoint to waypoint
+     * (outingGoal), looking around at each and waiting for anyone who falls behind; the others keep within o.follow
+     * cells of it. When the time is up the party walks home, and one below o.homeAt of its health goes on its own.
+     * True when it used its turn.
+     */
+    outingThink(m, pc){
+        const home = this.homeOf(m), o = home && this.outingOf(m), now = this.now;
+        if(!o){ this.endOuting(m); return false; }   // its camp is gone
+        if(!m.returning){
+            const lead = this.leaderOf(m);
+            if(m.hp < m.def.hp * o.homeAt){ this.turnBack(m); m.leads = false; }         // hurt: home on its own (another one leads now)
+            else if(lead === m && now >= (m.outingEnd ?? 0)) this.turnBack(m, true);      // time's up: the party heads back
+            else if(lead.returning) this.turnBack(m);                                     // its leader went back: so does it
+        }
+        if(m.returning){
+            if(hexDist(m, home) <= GROUP.leash){ this.endOuting(m); return false; }
+            if(now < (m.homeRetry || 0)) return true;
+            const s = this.pathStep(m, home, GROUP.leash - 1);
+            if(s){ this.commit(m, s.x, s.y); return true; }
+            m.homeRetry = now + 2;   // no way home right now: look again later
+            return true;
+        }
+        const lead = this.leaderOf(m);
+        if(lead !== m){   // with the party: it keeps close to the leader
+            if(hexDist(m, lead) <= o.follow || now < (m.stuckUntil || 0)) return true;
+            const s = this.pathStep(m, lead.next ?? lead, 1);
+            if(s){ this.commit(m, s.x, s.y); return true; }
+            m.stuckUntil = now + 1;
+            return true;
+        }
+        // the leader: on to the next waypoint, a look around at each
+        if(m.wait > 0) return true;
+        if(this.list.some(f => f !== m && f.alive && f.outing && f.party === m.party && !f.returning && hexDist(f, m) > o.follow + 3)){ m.wait = 0.5; return true; }   // waits for the others
+        let goal = m.goalX != null ? { x: m.goalX, y: m.goalY } : null;
+        if(goal && hexDist(m, goal) <= 1){ m.goalX = m.goalY = null; m.wait = 1 + Math.random() * 2; return true; }   // there: it looks around
+        if(!goal){
+            goal = this.outingGoal(m, home, o, pc);
+            if(!goal){ this.turnBack(m, true); return true; }   // nowhere left to go
+            m.goalX = goal.x; m.goalY = goal.y;
+        }
+        if(now < (m.stuckUntil || 0)) return true;
+        const s = this.pathStep(m, goal, 1);
+        if(s){ this.commit(m, s.x, s.y); return true; }
+        m.goalX = m.goalY = null;   // no way there: another spot next time
+        m.stuckUntil = now + 1;
+        return true;
+    },
+
+    /* ----- livestock: happiness, feeding, taming (see LIVESTOCK) ----- */
+    /** How much happier this item makes an animal of this kind (its spec's livestock `foods`), 0 when it doesn't eat it. */
+    foodValue(def, item){
+        const foods = def.livestock && def.livestock.foods;
+        if(!foods || !item || !item.id) return 0;
+        for(const [k, v] of Object.entries(foods)) if(k.startsWith('#') ? item.hasTag && item.hasTag(k.slice(1)) : item.id === k) return v;
+        return 0;
+    },
+    /** Does creature m eat this item? */
+    eats(m, item){ return this.foodValue(m.def, item) > 0; },
+    /** Why m can't be fed right now (it ate less than LIVESTOCK.feedEvery s ago), or null. */
+    feedReason(m){
+        const wait = (m.fedAt ?? -1e9) + LIVESTOCK.feedEvery - this.now;
+        return wait > 0 ? T('livestock.notHungry', { creature: m.def.name.toLowerCase(), secs: Math.ceil(wait) }) : null;
+    },
+    /** Feeds m one of `item` (you're next to it): it gets happier, and tame at LIVESTOCK.tameAt. False when it couldn't. */
+    feed(m, item){
+        const gain = this.foodValue(m.def, item);
+        if(!m.alive || !gain || this.feedReason(m)) return false;
+        item.removeCount(1);
+        player.inventory._changed({ event:'feed' });
+        m.fedAt = this.now;
+        const p = player.transform.position;
+        m.facing = Math.atan2(p.y - m.py, p.x - m.px);
+        TheayaAudio.emit('interaction', 'player', { kind:'feed', mob: m, item });   // (player.interaction[feed])
+        const wasTame = !!m.tame, name = m.def.name.toLowerCase();
+        this.setHappy(m, (m.happy || 0) + gain);
+        if(!wasTame && m.happy >= LIVESTOCK.tameAt){
+            m.tame = true;
+            TheayaAudio.emit('interaction', 'player', { kind:'tame', mob: m });   // (player.interaction[tame])
+            notify(T('livestock.tamed', { creature: name }), '#a6f0a0', 7000);
+        } else notify(T(wasTame ? 'livestock.fedTame' : 'livestock.fed', { creature: name, n: Math.round(m.happy) }), '#f7b3d2');
+        return true;
+    },
+    /** Sets m's happiness (0..100); a tame one that drops below LIVESTOCK.wildAt is wild again. */
+    setHappy(m, v){
+        m.happy = Math.max(0, Math.min(100, v));
+        m.happyAt = this.now;   // (its bar shows for a moment: happyShown)
+        if(m.tame && m.happy < LIVESTOCK.wildAt){
+            m.tame = false;
+            notify(T('livestock.wild', { creature: m.def.name.toLowerCase() }), '#ffb070');
+        }
+    },
+    /**
+     * You hit creature v (lethal: and killed it). Livestock you hit lose LIVESTOCK.hitLoss of their happiness, and other
+     * livestock within LIVESTOCK.witness cells that see it lose witnessShare of that; killing any animal in front of them
+     * takes killLoss of theirs, and they run from you.
+     */
+    upset(v, lethal){
+        const L = LIVESTOCK;
+        if(!lethal && !v.def.livestock) return;                              // only a hit on livestock, or a kill, upsets them
+        if(lethal && !creatureGroups(v.def).includes('animal')) return;      // (killing a monster doesn't)
+        if(!lethal) this.setHappy(v, (v.happy || 0) - L.hitLoss);
+        for(const w of this.list){
+            if(w === v || !w.alive || !w.def.livestock || hexDist(w, v) > L.witness || !lineClear(w, v, blocksSight)) continue;
+            if(!lethal){ this.setHappy(w, (w.happy || 0) - L.hitLoss * L.witnessShare); continue; }
+            this.setHappy(w, (w.happy || 0) - L.killLoss);
+            w.fleeUntil = this.now + HUNT.fleeFor; w.fleeFrom = null;   // it runs from you
+        }
+    },
+    /**
+     * A tame animal's turn while you hold a food it eats within LIVESTOCK.follow cells: it comes to LIVESTOCK.followDist
+     * cells from you and waits there (m.leading: it comes through a gate with you, see passable). True when it used its turn.
+     */
+    followThink(m, pc, d){
+        if(!pc || d > LIVESTOCK.follow || !this.eats(m, heldItem())) return false;
+        m.leading = true;
+        if(d <= LIVESTOCK.followDist){ this.face(m); return true; }   // by you: it waits for you to go on
+        if(this.now < (m.stuckUntil || 0)) return true;
+        const s = this.pathStep(m, pc, LIVESTOCK.followDist, 600);
+        if(s){ this.commit(m, s.x, s.y); return true; }
+        m.stuckUntil = this.now + 1;   // no way to you right now
+        return true;
+    },
+    /**
+     * Is m's happiness bar shown? (drawMob; v = { pc, held, hover } for this frame) While you hold a food it eats within
+     * 8 cells, and on a happy (or tame) one you point at or whose happiness just changed.
+     */
+    happyShown(m, v){
+        if(v.pc && v.held && hexDist(m, v.pc) <= 8 && this.eats(m, v.held)) return true;
+        return ((m.happy || 0) > 0 || !!m.tame) && (m === v.hover || this.now - (m.happyAt ?? -1e9) < 4);
+    },
+    /**
+     * How long m makes you wait between harvests at its happiness now, as a share of the time written in its spec
+     * (milking: an action's `cooldown`; eggs: `lays.every`): 1 at 0 happiness (a wild one), down to
+     * LIVESTOCK.harvestAtFull at 100. Any creature that isn't livestock: 1.
+     */
+    harvestMult(m){
+        if(!m.def.livestock) return 1;
+        return 1 - (1 - LIVESTOCK.harvestAtFull) * Math.max(0, Math.min(1, (m.happy || 0) / 100));
+    },
+
     /* ----- movement / AI ----- */
     commit(m, x, y){
         m.next = { x, y };
-        this.occ.set(cellIndex(x, y), m);
+        this.occ.add(cellIndex(x, y), m);
         const w = Theaya.zone.toWorld(x, y);
         m.facing = Math.atan2(w.y - m.py, w.x - m.px);
     },
-    /** First step from the creature toward any cell within `reach` of target (BFS, limited). */
+    /** Did another creature have m's cell first? (one standing in it that got there before m: m was only passing through) */
+    crowded(m){
+        const since = m.cellSince ?? 0;
+        for(const o of this.occ.all(cellIndex(m.x, m.y))){
+            if(o === m || o.next || o.x !== m.x || o.y !== m.y) continue;   // (one walking in or out isn't staying)
+            const os = o.cellSince ?? 0;
+            if(os < since || (os === since && o.id < m.id)) return true;
+        }
+        return false;
+    },
+    /** Steps aside from a cell another creature had first, into a free one next to it: the nearest to whoever it's after. */
+    makeRoom(m){
+        const pc = playerCell(), t = m.chasing && pc ? pc : m.prey && m.prey.alive ? m.prey : m.foe && m.foe.alive ? m.foe : null;
+        let best = null, bs = Infinity;
+        for(const n of Theaya.zone.neighbors(m.x, m.y)){
+            if(!this.canEnter(m, n.x, n.y) || !this.free(m, n.x, n.y)) continue;
+            const s = (t ? hexDist(n, t) : 0) + Math.random() * 0.5;
+            if(s < bs){ bs = s; best = n; }
+        }
+        if(best) this.commit(m, best.x, best.y);
+        return !!best;
+    },
+    /**
+     * Can m go from cell index i (of a path search that started at `start`) into neighbour n? Its first step has to be
+     * one it can take now (canEnter); past that it plans as its AI does (canRoute: a dumb one through anyone).
+     */
+    canStep(m, start, i, n){ return i === start ? this.canEnter(m, n.x, n.y) : this.canRoute(m, n.x, n.y); },
+    /** First step from the creature toward any free cell within `reach` of target (BFS, limited). */
     stepToward(m, target, reach = 1, limit = 350){
         const start = cellIndex(m.x, m.y), prev = new Map([[start, -1]]), queue = [start];
-        while(queue.length && prev.size < limit){
-            const i = queue.shift(), c = cellXY(i);
-            if(i !== start && hexDist(c, target) <= reach){
+        for(let q = 0; q < queue.length && prev.size < limit; q++){
+            const i = queue[q], c = cellXY(i);
+            if(i !== start && hexDist(c, target) <= reach && this.free(m, c.x, c.y)){
                 let k = i; while(prev.get(k) !== start) k = prev.get(k);
                 return cellXY(k);
             }
             for(const n of Theaya.zone.neighbors(c.x, c.y)){
                 const j = cellIndex(n.x, n.y);
-                if(prev.has(j) || !this.canEnter(m, n.x, n.y)) continue;
+                if(prev.has(j) || !this.canStep(m, start, i, n)) continue;
                 prev.set(j, i); queue.push(j);
             }
         }
         return null;
     },
-    /** First step toward the nearest cave cell (BFS, limited), or null. A dark creature caught out in daylight heads back in. */
+    /** First step toward the nearest free cave cell (BFS, limited), or null. A dark creature caught out in daylight heads back in. */
     stepToCave(m, limit = 400){
         const start = cellIndex(m.x, m.y), prev = new Map([[start, -1]]), queue = [start];
         for(let q = 0; q < queue.length && prev.size < limit; q++){
-            const i = queue[q];
-            if(i !== start && Theaya.biome[i] === 'cave'){
+            const i = queue[q], c = cellXY(i);
+            if(i !== start && Theaya.biome[i] === 'cave' && this.free(m, c.x, c.y)){
                 let k = i; while(prev.get(k) !== start) k = prev.get(k);
                 return cellXY(k);
             }
-            const c = cellXY(i);
             for(const n of Theaya.zone.neighbors(c.x, c.y)){
                 const j = cellIndex(n.x, n.y);
-                if(prev.has(j) || !this.canEnter(m, n.x, n.y)) continue;
+                if(prev.has(j) || !this.canStep(m, start, i, n)) continue;
                 prev.set(j, i); queue.push(j);
             }
         }
         return null;
     },
     /**
-     * The neighbour that leads most directly away from `from` (player north of it -> it goes south).
+     * The neighbour that leads most directly away from `from` (the player, or a creature: north of it -> it goes south).
      * Sideways is allowed when the straight way is blocked, never a step toward them. Null when cornered.
      */
     stepAway(m, from){
         let best = null, bs = -0.01;
         for(const n of Theaya.zone.neighbors(m.x, m.y)){
             if(!this.canEnter(m, n.x, n.y)) continue;
-            const s = this.awayness(m, from, n) + Math.random() * 0.05;   // a hint of randomness breaks exact ties
+            // a hint of randomness breaks exact ties; a cell nobody's in wins a close call (it passes through the others)
+            const away = this.awayness(m, from, n), s = away + Math.random() * 0.05 + (away >= 0 && this.free(m, n.x, n.y) ? 0.05 : 0);
             if(s > bs){ bs = s; best = n; }
         }
         return best;
@@ -8878,10 +9570,10 @@ const Mobs = {
         let best = -1, bestD = hexDist(m, pc);
         for(let q = 0; q < queue.length && prev.size < limit; q++){
             const i = queue[q], c = cellXY(i), dc = hexDist(c, pc);
-            if(dc > bestD){ bestD = dc; best = i; }
+            if(dc > bestD && this.free(m, c.x, c.y)){ bestD = dc; best = i; }
             for(const n of Theaya.zone.neighbors(c.x, c.y)){
                 const j = cellIndex(n.x, n.y);
-                if(prev.has(j) || hexDist(n, pc) <= 1 || !this.canEnter(m, n.x, n.y)) continue;
+                if(prev.has(j) || hexDist(n, pc) <= 1 || !this.canStep(m, start, i, n)) continue;
                 prev.set(j, i); queue.push(j);
             }
         }
@@ -8894,8 +9586,8 @@ const Mobs = {
     getAway(m, pc){ return this.stepAway(m, pc) ?? this.escapeStep(m, pc); },
     wander(m){
         if(Math.random() < 0.5){ m.wait = 1 + Math.random() * 3; return; }
-        const home = this.homeOf(m);   // one that lives somewhere (a camp) doesn't stray from it
-        const opts = Theaya.zone.neighbors(m.x, m.y).filter(n => this.canEnter(m, n.x, n.y) && !(home && hexDist(n, home) > GROUP.leash));
+        const home = m.outing ? null : this.homeOf(m);   // one that lives somewhere (a camp) doesn't stray from it
+        const opts = Theaya.zone.neighbors(m.x, m.y).filter(n => this.canEnter(m, n.x, n.y) && this.free(m, n.x, n.y) && !(home && hexDist(n, home) > GROUP.leash));
         if(opts.length){ const n = opts[Math.floor(Math.random() * opts.length)]; this.commit(m, n.x, n.y); }
         m.wait = 0.5 + Math.random() * 2.5;
     },
@@ -8920,8 +9612,12 @@ const Mobs = {
         // Natural terrain is a last resort: dig only when there's no way around (walls / doors still count as ways).
         return this.chaseStep(m, target, 1500, false) ?? this.chaseStep(m, target, 1500, true);
     },
-    /** `reach` = how close to the target the way must end (1: next to it, 0: on it). */
-    chaseStep(m, target, limit = 1500, natural = true, reach = 1){
+    /**
+     * `reach` = how close to the target the way must end (1: next to it, 0: on it), always in a free cell (one it doesn't
+     * share). Other creatures are walked through (canStep); each costs a little, so of two equally short ways the one
+     * with nobody on it wins. `breaks` = false: never through a block (hunting, walking home), only around.
+     */
+    chaseStep(m, target, limit = 1500, natural = true, reach = 1, breaks = true){
         // A* (heuristic: hex distance to a cell within `reach` of the target)
         const start = cellIndex(m.x, m.y), cost = new Map([[start, 0]]), prev = new Map([[start, -1]]);
         const hOf = c => Math.max(0, hexDist(c, target) - reach);
@@ -8933,12 +9629,13 @@ const Mobs = {
             if(closed.has(i)) continue;
             closed.add(i);
             const c = cellXY(i), g = cost.get(i);
-            if(i !== start && hexDist(c, target) <= reach){ found = i; break; }
+            if(i !== start && hexDist(c, target) <= reach && this.free(m, c.x, c.y)){ found = i; break; }
             for(const n of Theaya.zone.neighbors(c.x, c.y)){
                 const j = cellIndex(n.x, n.y);
                 if(closed.has(j)) continue;
                 let step;
-                if(this.canEnter(m, n.x, n.y)) step = 1;
+                if(this.canStep(m, start, i, n)) step = this.free(m, n.x, n.y) ? 1 : 1.25;
+                else if(!breaks) continue;
                 else { const t = this.breakTime(m, n.x, n.y, natural); if(t == null) continue; step = 1 + Math.min(t * m.def.speed, 12) + t * 0.001; }   // a wall "costs" at most a 12 cell detour
                 const nc = g + step;
                 if(nc < (cost.get(j) ?? Infinity)){ cost.set(j, nc); prev.set(j, i); heap.push(j, nc + hOf(n)); }
@@ -8950,6 +9647,8 @@ const Mobs = {
         const c = cellXY(k);
         return this.canEnter(m, c.x, c.y) ? c : { x: c.x, y: c.y, breakIt: true };
     },
+    /** First step of the shortest way to a free cell within `reach` of target, around every block (it breaks none), or null. */
+    pathStep(m, target, reach = 1, limit = 1500){ return this.chaseStep(m, target, limit, false, reach, false); },
     /** Is a hostile after the player? (saw them within HOSTILE.memory seconds, not too far) */
     /** Hostile creatures, and neutral ones that were provoked (hurt by the player). */
     isHostile(m){ return m.def.behaviour === 'hostile' || (m.def.behaviour === 'neutral' && !!m.provoked); },
@@ -8991,6 +9690,7 @@ const Mobs = {
         m.running = false;
         m.escaping = false;
         m.chasing = false;
+        m.leading = false;   // (followThink: a tame animal you lead through a gate)
         if(this.isHostile(m) && pc){
             // spots you in its sight range (walls, doors and rock block its view). Once it's
             // after you it keeps track of you while you're in range, even behind walls.
@@ -9019,12 +9719,14 @@ const Mobs = {
                     m.stuckUntil = now + (smart ? MOB_AI.restep : 1);   // no way to you right now: shuffle about, look again shortly
                 }
             }
-        } else if(pc){
-            const scared = now < m.fleeUntil || (m.def.skittish && d <= m.def.skittish * stealthMult());
-            if(scared){
-                const step = this.stepAway(m, pc);
+        } else {
+            // runs from you, and from a creature after it (whoever hurt it, or a hunter that comes too close: threatOf)
+            const from = this.threatOf(m, pc, d);
+            if(from){
+                const step = this.stepAway(m, from);
                 if(step){ m.running = true; this.commit(m, step.x, step.y); return; }
-            }
+            } else if(m.tame && this.followThink(m, pc, d)) return;   // tame: it comes along while you hold its food (LIVESTOCK)
+            else if(m.nest != null && this.nestThink(m)) return;      // off to its egg pile to lay (layTick)
         }
         // lost you out in the sun: run back to the nearest cave (it burns until it gets there)
         // (smart ones also go before the sun comes out, at dawn or when the rain hiding it ends: with no player
@@ -9037,11 +9739,17 @@ const Mobs = {
             if(step){ m.running = true; this.commit(m, step.x, step.y); return; }
             m.noCaveUntil = now + 3;   // no cave in reach: don't search again every tick
         }
+        if(!m.chasing && !m.retreatHeal && !m.lowHp){
+            // other creatures: its prey, or one it's fighting (see HUNT)
+            if(this.creatureThink(m)) return;
+            // out with a party from its camp: scouting for you, or hunting (see OUTINGS)
+            if(m.outing && this.outingThink(m, pc)) return;
+        }
         // one that lives somewhere (a camp) walks back there after a fight
-        if(!m.chasing && m.home != null && now >= (m.homeRetry || 0)){
+        if(!m.chasing && !m.outing && m.home != null && now >= (m.homeRetry || 0)){
             const h = this.homeOf(m);
             if(h && hexDist(m, h) > GROUP.leash){
-                const s = this.stepToward(m, h, GROUP.leash - 1);
+                const s = this.pathStep(m, h, GROUP.leash - 1);
                 if(s){ this.commit(m, s.x, s.y); return; }
                 m.homeRetry = now + 2;   // no way home right now: look again later
             }
@@ -9050,29 +9758,77 @@ const Mobs = {
         this.wander(m);
     },
     /**
-     * A creature with `lays: { block, every:[min, max] s, radius, max }` (chickens) lays that block in its cell
-     * when its timer is up and it's standing still there: on bare floor it starts a new one, on one of its own it
-     * adds an egg (b.count, up to EGGS.perCell). Nothing is laid while `max` eggs already lie within `radius`
-     * cells, so an untended flock doesn't bury the plains. The timer isn't saved: after a load it starts over.
+     * A creature with `lays: { block, every:[min, max] s, nest }` (chickens) lays that block now and then: `every` seconds
+     * after its last one (rolled each time), sooner the happier it is (harvestMult, with the happiness it has now). Its
+     * eggs go on a pile: when it can walk to a pile of them within `nest` cells (nestsNear) it goes to the nearest one with
+     * room (m.nest, nestThink) and lays on it (b.count, up to EGGS.perCell): standing on it, or next to it while another
+     * creature is on it. When every pile there is full it lays nothing this time. With no pile near, it starts one where
+     * it stands, on bare floor. So a flock keeps its eggs on a few piles instead of all over the plains, and a pen on one.
+     * It lays standing still; one that can't get to its pile within `nestWait` s (20) of being due skips that egg.
      */
     layTick(m, now){
         const L = m.def.lays;
-        const next = () => now + L.every[0] + Math.random() * (L.every[1] - L.every[0]);
-        if(m.layAt == null){ m.layAt = next(); return; }
-        if(now < m.layAt || m.next) return;
-        m.layAt = next();
-        const b = blockAt(m.x, m.y), g = groundAt(m.x, m.y);
-        if(!g || !g.passable || g.water) return;
-        if(b && (b.id !== L.block || (b.count || 1) >= EGGS.perCell)) return;
-        let near = 0;
-        for(const c of [{ x: m.x, y: m.y }, ...cellsWithin(m, L.radius ?? 3)]){
-            const o = blockAt(c.x, c.y);
-            if(o && o.id === L.block) near += o.count || 1;
+        const roll = () => L.every[0] + Math.random() * (L.every[1] - L.every[0]);
+        const done = () => { m.laidAt = now; m.layIn = roll(); m.nest = null; };
+        if(m.layIn == null){ delete m.layAt; done(); return; }   // (layAt: the timer of a save from before the piles)
+        const due = m.laidAt + m.layIn * this.harvestMult(m);
+        if(now < due){ m.nest = null; return; }   // (not due after all: unhappier than when it set off)
+        const room = i => { const b = Theaya.blocks[i]; return !!b && b.id === L.block && (b.count || 1) < EGGS.perCell; };
+        if(m.nest != null && !room(m.nest)) m.nest = null;   // its pile was picked up, or filled up meanwhile
+        if(m.next) return;
+        if(m.nest == null){
+            const piles = this.nestsNear(m, L);
+            if(piles.length){
+                m.nest = piles.find(room) ?? null;
+                if(m.nest == null){ done(); return; }   // every pile near is full: no egg this time (pick them up)
+            }
         }
-        if(near >= (L.max ?? 4)) return;
-        if(b){ b.count = (b.count || 1) + 1; syncCell(m.x, m.y); }
-        else setBlock(m.x, m.y, L.block);
-        TheayaAudio.emit('lay', m, { x: m.x, y: m.y, id: L.block });   // (chicken.lay[egg])
+        if(m.nest != null){
+            const c = cellXY(m.nest), d = hexDist(m, c);
+            if(d === 0 || (d === 1 && !this.free(m, c.x, c.y))){   // on it, or next to it while someone's on it
+                const b = Theaya.blocks[m.nest];
+                b.count = (b.count || 1) + 1;
+                syncCell(c.x, c.y);
+                TheayaAudio.emit('lay', m, { x: c.x, y: c.y, id: L.block });   // (chicken.lay[egg])
+                done();
+            } else if(now - due > (L.nestWait ?? 20)) done();   // it couldn't get there: not this time
+            return;   // (on its way: nestThink)
+        }
+        // no pile near: it starts one where it stands, on bare floor (on anything else it skips this one)
+        const b = blockAt(m.x, m.y), g = groundAt(m.x, m.y);
+        if(!b && g && g.passable && !g.water){
+            setBlock(m.x, m.y, L.block);
+            TheayaAudio.emit('lay', m, { x: m.x, y: m.y, id: L.block });
+        }
+        done();
+    },
+    /** The piles of what m lays (L.block) it can walk to within L.nest cells (a fence in the way counts): cell indexes, nearest first. */
+    nestsNear(m, L){
+        const start = cellIndex(m.x, m.y), depth = new Map([[start, 0]]), queue = [start], out = [], reach = L.nest ?? 5;
+        for(let q = 0; q < queue.length; q++){
+            const i = queue[q], b = Theaya.blocks[i], dd = depth.get(i);
+            if(b && b.id === L.block) out.push(i);
+            if(dd >= reach) continue;
+            const c = cellXY(i);
+            for(const n of Theaya.zone.neighbors(c.x, c.y)){
+                const j = cellIndex(n.x, n.y);
+                if(depth.has(j) || !this.passable(m, n.x, n.y)) continue;
+                depth.set(j, dd + 1); queue.push(j);
+            }
+        }
+        return out;
+    },
+    /** On its way to lay on its pile (m.nest, layTick): a step there, or next to it while another creature is on it. True when it used its turn. */
+    nestThink(m){
+        const b = Theaya.blocks[m.nest];
+        if(!b || b.id !== m.def.lays.block){ m.nest = null; return false; }
+        const c = cellXY(m.nest), d = hexDist(m, c), free = this.free(m, c.x, c.y);
+        if(d === 0 || (d === 1 && !free)) return true;   // there: it lays (layTick)
+        if(this.now < (m.stuckUntil || 0)) return true;
+        const s = this.pathStep(m, c, free ? 0 : 1, 200);
+        if(s){ this.commit(m, s.x, s.y); return true; }
+        m.stuckUntil = this.now + 1;   // no way there right now
+        return true;
     },
     tick(dt){
         this.now += dt;
@@ -9087,6 +9843,7 @@ const Mobs = {
         }
         this._pp = { x: pp.x, y: pp.y };
         const sun = this.sunOut();
+        this._hunters = this.list.filter(m => m.def.hunts);   // (threatOf: the ones skittish creatures watch out for)
         for(const m of [...this.list]){
             if(!m.alive) continue;
             m.cooldown = Math.max(0, m.cooldown - dt);
@@ -9113,21 +9870,25 @@ const Mobs = {
                 if(m.escaping) speed = Math.max(speed, playerSpeed() * MOB_AI.escapeSpeed);   // getting away from you: it can outrun you
                 const dx = w.x - m.px, dy = w.y - m.py, dist = Math.hypot(dx, dy), stepLen = speed * dt;
                 if(dist <= stepLen){
-                    this.occ.delete(cellIndex(m.x, m.y));
+                    this.occ.drop(cellIndex(m.x, m.y), m);
                     m.px = w.x; m.py = w.y; m.x = m.next.x; m.y = m.next.y; m.next = null;
-                    this.occ.set(cellIndex(m.x, m.y), m);
+                    this.occ.add(cellIndex(m.x, m.y), m);
+                    m.cellSince = now;
                 } else { m.px += dx / dist * stepLen; m.py += dy / dist * stepLen; }
                 continue;
             }
-            // a block placed on it / ground changed: push it out or remove it
+            // a block placed on it / ground changed: push it out (into a cell nobody's in when it can) or remove it
             if(!this.passable(m, m.x, m.y)){
                 m.breaking = null;
-                const out = zone.neighbors(m.x, m.y).find(n => this.canEnter(m, n.x, n.y));
+                const outs = zone.neighbors(m.x, m.y).filter(n => this.canEnter(m, n.x, n.y)), out = outs.find(n => this.free(m, n.x, n.y)) ?? outs[0];
                 if(out) this.commit(m, out.x, out.y); else this.remove(m);
                 continue;
             }
             if(m.breaking && this.breakTick(m, dt)) continue;
             this.think(m);
+            // creatures pass through each other but don't stop on top of one another: one that stopped in a cell
+            // another had first steps aside
+            if(m.alive && !m.next && !m.breaking && this.crowded(m)) this.makeRoom(m);
         }
         this.spawnTimer -= dt;
         if(this.spawnTimer <= 0){ this.spawnTimer = HOSTILE.spawnEvery / Difficulty.mult('spawns'); this.spawnHostiles(); }
@@ -9207,7 +9968,7 @@ const Mobs = {
         for(const [type, def] of Object.entries(CREATURES)){
             if(!def.count) continue;
             const want = GameRules.capOf(type) ?? def.count;
-            let have = this.count(m => m.type === type);
+            let have = this.count(m => m.type === type && !m.tame);   // (tame ones are yours: the wild ones are topped up all the same)
             while(have < want && this.canSpawn(type)){
                 const c = this.randomCell(i => {
                     const xy = cellXY(i);
@@ -9265,8 +10026,8 @@ function lineClear(a, b, stops){
 }
 /** What stops an arrow: solid blocks other than plants / farmland. */
 const blocksArrows = def => def.solid && !['plant', 'farmland', 'fern'].includes(def.kind);
-/** What a creature can't see through: walls, doors and rock. */
-const blocksSight  = def => ['wall', 'door', 'stone', 'ore', 'ore_heart'].includes(def.kind);
+/** What a creature can't see through: walls, doors and rock (a gate is a door it sees through, as any fence). */
+const blocksSight  = def => ['wall', 'door', 'stone', 'ore', 'ore_heart'].includes(def.kind) && !def.fence;
 /** Can an arrow fly from cell a to cell b? */
 function hasLineOfSight(a, b){ return lineClear(a, b, blocksArrows); }
 function inAttackRange(from, m, w){
@@ -9449,7 +10210,7 @@ function gameTick(dt){
  *   To ship a change: bump GAME_VERSION and, when old saves need fixing up, add
  *   SAVE_PATCHES['<new version>'] = data => { ...edit data in place... }.
  */
-const GAME_VERSION = '1.1.61'; //user data patching  (1.1.6x "Food for the Journey"; patch numbers compare digit by digit, so 1.1.61 is newer than 1.1.6 and 1.1.53)
+const GAME_VERSION = '1.1.63'; //user data patching  (1.1.6x "Food for the Journey"; patch numbers compare digit by digit, so 1.1.61 is newer than 1.1.6 and 1.1.53)
 const GAME_VERSION_NAME = 'Food for the Journey';   // 1.1.6x (1.1.5x: 'It comes to Life')
 /** Save fix-ups by version: SAVE_PATCHES['1.1.0'] turns an older save into a 1.1.0 one (edits `data` in place). */
 const SAVE_PATCHES = {
@@ -9973,7 +10734,7 @@ const SaveGame = {
         Mobs.list = []; Mobs.occ.clear();
         Mobs.now = num(M.now, 0); Mobs.spawnTimer = num(M.spawnTimer, 0); Mobs.repopTimer = num(M.repopTimer, 15);
         for(const s of Array.isArray(M.list) ? M.list : []){
-            if(!s || !CREATURES[s.type] || !Th.zone.inBounds(s.x, s.y) || Mobs.occ.has(cellIndex(s.x, s.y))) continue;
+            if(!s || !CREATURES[s.type] || !Th.zone.inBounds(s.x, s.y)) continue;   // (two in one cell is fine: one was passing through, it steps aside)
             const m = Mobs.spawn(s.type, s.x, s.y, { home: Number.isInteger(s.home) ? s.home : null, role: s.role });
             for(const [k, v] of Object.entries(s)) if(!this._mobSkip.has(k) && (v === null || typeof v !== 'object')) m[k] = v;
             if(s.gear && typeof s.gear === 'object'){   // its own gear, not the new roll
@@ -9983,6 +10744,8 @@ const SaveGame = {
                 m.gear = gear;
             }
         }
+        // parties out from their camps (m.party, see OUTINGS) come back with their keys: new ones get keys of their own
+        Mobs.nextParty = 1 + Mobs.list.reduce((k, m) => Number.isFinite(m.party) ? Math.max(k, m.party) : k, 0);
         Regrowth.timer = num(data.regrowth && data.regrowth.timer, Regrowth.timer);
         // the world's gamerules and game numbers (an older save has none: the defaults, counting from zero). The numbers
         // come last: putting the creatures and blocks back above reported moments that mustn't count.
@@ -13126,6 +13889,59 @@ function drawBlockBody(g, def, b, c, poly, i = -1){
     } else drawBlockLook(g, def, b, c, poly, i, tex);
     drawBlockCracks(g, b, c);
 }
+/**
+ * A piece of fence (a block with `fence`: the wooden fence, the gate), as seen from above: a post, and two rails toward
+ * each fence, gate, wall or door next to it (fenceJoins) that end on the edge the two cells share, where the next
+ * piece's rails go on. Nothing is drawn outside the cell: a neighbour redrawn on its own never cuts a rail (setBlock
+ * redraws the pieces next to a fence, gate, wall or door that comes or goes). A gate (gate = true) is a plank gate between
+ * two posts across its cell, along its first join (level when it has none), swung open while you stand in it.
+ */
+function drawFence(g, def, c, i, gate = false){
+    const col = def.color, dark = shade(col, -0.5), light = shade(col, 0.2), joins = fenceJoins(i);
+    const pair = (x0, y0, x1, y1, gap, weight, tone) => {   // two planks side by side, `gap` px either side of the line
+        const len = Math.hypot(x1 - x0, y1 - y0) || 1, ox = -(y1 - y0) / len * gap, oy = (x1 - x0) / len * gap;
+        for(const s of [-1, 1]){
+            g.stroke(dark); g.strokeWeight(weight + 1.6); g.line(x0 + ox * s, y0 + oy * s, x1 + ox * s, y1 + oy * s);
+            g.stroke(tone); g.strokeWeight(weight);       g.line(x0 + ox * s, y0 + oy * s, x1 + ox * s, y1 + oy * s);
+        }
+        return { ox, oy };
+    };
+    const post = (x, y) => {
+        g.noStroke(); g.fill(0, 0, 0, 45); g.ellipse(x + 2, y + 3, 11, 6);                        // its shadow
+        g.stroke(dark); g.strokeWeight(1.2); g.fill(shade(col, -0.08)); g.rect(x - 4, y - 6, 8, 10, 1.5);
+        g.noStroke(); g.fill(light); g.rect(x - 3, y - 6, 6, 3, 1);                               // its sawn top
+    };
+    if(!gate){
+        for(const j of joins) pair(c.x, c.y, c.x + j.x, c.y + j.y, 3.5, 2.4, col);
+        post(c.x, c.y);
+        return;
+    }
+    const f = joins[0], fl = f ? Math.hypot(f.x, f.y) : 1, ux = f ? f.x / fl : 1, uy = f ? f.y / fl : 0, P = 9;
+    const hx = c.x - ux * P, hy = c.y - uy * P, lx = c.x + ux * P, ly = c.y + uy * P;   // the hinge post, the latch post
+    const pc = playerCell(), open = !!(pc && cellIndex(pc.x, pc.y) === i);
+    // the rails, as on a fence (the leaf covers their middle); open, the ones on the gate's line start at its posts
+    for(const j of joins){
+        const along = (j.x * ux + j.y * uy) / (Math.hypot(j.x, j.y) || 1);
+        if(open && Math.abs(along) > 0.99) pair(along > 0 ? lx : hx, along > 0 ? ly : hy, c.x + j.x, c.y + j.y, 3.5, 2.4, col);
+        else pair(c.x, c.y, c.x + j.x, c.y + j.y, 3.5, 2.4, col);
+    }
+    // the leaf: boards with a brace and a latch, between the posts, or swung open from the hinge (toward the front) while you stand in it
+    const sx = ux >= 0 ? -uy : uy, sy = ux >= 0 ? ux : -ux;   // across the gate's line, pointing down the screen
+    const [ex, ey] = open ? [hx + sx * 13, hy + sy * 13] : [lx, ly];
+    const len = Math.hypot(ex - hx, ey - hy) || 1, ax = (ex - hx) / len, ay = (ey - hy) / len, wx = -ay * 5.5, wy = ax * 5.5;
+    g.stroke(dark); g.strokeWeight(1.4); g.fill(shade(col, 0.42));   // pale planks: it doesn't look like the rails
+    g.quad(hx + wx, hy + wy, ex + wx, ey + wy, ex - wx, ey - wy, hx - wx, hy - wy);
+    g.strokeWeight(1);
+    for(const t of [0.25, 0.5, 0.75]){ const mx = hx + (ex - hx) * t, my = hy + (ey - hy) * t; g.line(mx + wx, my + wy, mx - wx, my - wy); }   // where the planks meet
+    g.strokeWeight(2.2); g.line(hx + wx * 0.8, hy + wy * 0.8, ex - wx * 0.8, ey - wy * 0.8);   // the brace
+    g.noStroke(); g.fill('#e2b84a'); g.circle(ex - ax * 2.5, ey - ay * 2.5, 3.6);                // the latch
+    // its posts: stouter than a fence's
+    for(const [x, y] of [[hx, hy], [lx, ly]]){
+        g.noStroke(); g.fill(0, 0, 0, 45); g.ellipse(x + 2, y + 3, 12, 6);
+        g.stroke(dark); g.strokeWeight(1.3); g.fill(shade(col, -0.15)); g.rect(x - 4.5, y - 7, 9, 11, 1.5);
+        g.noStroke(); g.fill(light); g.rect(x - 3.5, y - 7, 7, 3, 1);
+    }
+}
 /** The built-in look of a block. tex = farmland's texture (drawn under its gauge + plant), else null. */
 function drawBlockLook(g, def, b, c, poly, i, tex){
     const h = k => hash2(Math.round(c.x) + k, Math.round(c.y) + k * 3, 7);
@@ -13786,7 +14602,8 @@ function drawHeldItem(item, hx, hy, s, fx, fy, px, py, angle){
 }
 
 /* ----- Drawing creatures (world space, under the tree canopies) ----- */
-function drawMob(m){
+/** A creature, in world space. view = this frame's { pc, held, hover } (mobLayer), for the livestock happiness bar. */
+function drawMob(m, view = null){
     const d = m.def, s = d.size * 1.3, t = performance.now() / 1000;
     const fx = Math.cos(m.facing), fy = Math.sin(m.facing), px = -fy, py = fx;   // forward / sideways
     const lift = d.mover === 'bird' ? 10 + 2 * Math.sin(t * 6 + m.bob) : 0;
@@ -13928,6 +14745,25 @@ function drawMob(m){
         noStroke(); fill(0, 0, 0, 150); rect(bx, by, w, 4, 2);
         fill(Mobs.isHostile(m) ? '#ff6a5a' : '#7ddc6a'); rect(bx, by, w * Math.max(0, m.hp / m.def.hp), 4, 2);
     }
+    // livestock (LIVESTOCK): its happiness in pink, over the health bar, while it matters to you (Mobs.happyShown); a heart on a tame one
+    if(m.def.livestock && view){
+        const w = Math.max(18, s * 1.6), bx = x - w / 2, by = y - s - (m.hp < m.def.hp ? 16 : 10);
+        if(Mobs.happyShown(m, view)){
+            noStroke(); fill(0, 0, 0, 150); rect(bx, by, w, 4, 2);
+            fill('#ff8fc4'); rect(bx, by, w * Math.max(0, Math.min(1, (m.happy || 0) / 100)), 4, 2);
+        }
+        if(m.tame) drawTinyHeart(x + s * 0.8, y - s * 0.75, 8);
+    }
+}
+/** A small pink heart centered at (x, y), `size` px wide (a tame animal's mark). */
+function drawTinyHeart(x, y, size){
+    const k = size / 2;
+    stroke('#8a2a4a'); strokeWeight(1); fill('#ff7fb0');
+    beginShape();
+    vertex(x, y + k * 0.9);
+    bezierVertex(x - k * 1.4, y + k * 0.1, x - k * 0.9, y - k * 1.1, x, y - k * 0.35);
+    bezierVertex(x + k * 0.9, y - k * 1.1, x + k * 1.4, y + k * 0.1, x, y + k * 0.9);
+    endShape(CLOSE);
 }
 function drawCombatFx(){
     const now = performance.now(), cam = World.camera;
@@ -13962,9 +14798,11 @@ const mobLayer = {
         resetDrawModes();
         // only the creatures in the render range are drawn (and their textures picked); the rest still move, think and fight (Mobs.tick)
         const cam = World.camera;
+        // (what the livestock happiness bars go by: Mobs.happyShown. Played by touch nothing is pointed at)
+        const view = { pc: playerCell(), held: heldItem(), hover: MobileUI.hoverless() ? null : Mobs.nearPoint(mouse.x, mouse.y) };
         for(const m of Mobs.list){
             if(!cam.inRenderRange(m.px, m.py, m.def.size * 2)) continue;
-            drawMob(m);
+            drawMob(m, view);
         }
         // the creature you're fighting
         const c = Act.combat;
@@ -15304,6 +16142,25 @@ const ICON_ART = {
 };
 // raw / cooked fish: art 'fish_<kind>' for every ICON_FISH species (a FISH entry without one keeps the plain fish icon)
 for(const [k, P] of Object.entries(ICON_FISH)) ICON_ART[`fish_${k}`] = (cx, cy, r, L) => iconFish(cx, cy, r, P, !!L.cooked);
+/* --- the pen: a wooden fence and its gate (seen from the side) --- */
+ICON_ART.wooden_fence = (cx, cy, r, L) => {   // two posts and the rails between them
+    const col = L.color, dark = shade(col, -0.5);
+    stroke(dark); strokeWeight(Math.max(1, r * 0.08)); fill(col);
+    for(const yy of [-0.22, 0.24]) rect(cx - r * 0.8, cy + yy * r - r * 0.08, r * 1.6, r * 0.16, r * 0.04);
+    fill(shade(col, -0.1));
+    for(const xx of [-0.42, 0.42]) rect(cx + xx * r - r * 0.14, cy - r * 0.62, r * 0.28, r * 1.22, r * 0.06);
+    noStroke(); fill(shade(col, 0.22));
+    for(const xx of [-0.42, 0.42]) rect(cx + xx * r - r * 0.1, cy - r * 0.6, r * 0.2, r * 0.14);
+};
+ICON_ART.wooden_gate = (cx, cy, r, L) => {    // a plank gate with its brace, between two posts
+    const col = L.color, dark = shade(col, -0.5), light = shade(col, 0.22);
+    stroke(dark); strokeWeight(Math.max(1, r * 0.08)); fill(light);
+    for(const yy of [-0.3, 0.3]) rect(cx - r * 0.52, cy + yy * r - r * 0.09, r * 1.04, r * 0.18, r * 0.04);
+    strokeWeight(r * 0.16); line(cx - r * 0.44, cy + r * 0.3, cx + r * 0.44, cy - r * 0.3);   // the brace
+    stroke(light); strokeWeight(r * 0.08); line(cx - r * 0.44, cy + r * 0.3, cx + r * 0.44, cy - r * 0.3);
+    stroke(dark); strokeWeight(Math.max(1, r * 0.08)); fill(shade(col, -0.1));
+    for(const xx of [-0.68, 0.68]) rect(cx + xx * r - r * 0.12, cy - r * 0.64, r * 0.24, r * 1.26, r * 0.06);
+};
 
 /* --- 1.1.6 "Food for the Journey": bottles, dairy, fermentation, and shared looks for the new dishes --- */
 /** A glass bottle with a cork, filled to `level` (0..1) with `liquid` (null = empty). */

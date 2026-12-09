@@ -820,6 +820,7 @@
             this._volume = clamp(opts.volume != null ? opts.volume : 1, 0, 1);
             this._loop   = opts.loop != null ? !!opts.loop : null;      // null = follow the sound's own setting, live
             this._rate   = opts.rate != null ? opts.rate : null;        // null = follow the sound's own setting, live
+            this._pitch  = Number(opts.pitch) > 0 ? Number(opts.pitch) : 1;   // 1 = its own pitch (see get pitch)
             this._pan    = opts.pan != null ? clamp(+opts.pan || 0, -1, 1) : null;   // null = follow the sound's own pan, live
             this._rear   = opts.rear != null ? clamp(+opts.rear || 0, 0, 1) : null;  // null = follow the sound's own rear, live
             // placed in the world (play({ x, y })): volume and direction then come from where it is (proximity)
@@ -838,6 +839,11 @@
         set loop(b) { this._loop = !!b; this._apply(); }
         get rate() { return this._rate != null ? this._rate : this.owner.rate; }
         set rate(r) { this._rate = r; this._apply(); }
+        // Pitch, as a factor: 1 = as recorded, 1.1 = 10% higher. An <audio> element can't move the pitch on its own, so
+        // the speed moves with it (like a tape played faster): it plays at rate x pitch. With pitch 1, `rate` changes
+        // only the speed and keeps the pitch (the browser's preservesPitch).
+        get pitch() { return this._pitch; }
+        set pitch(p) { this._pitch = Number(p) > 0 ? Number(p) : 1; this._apply(); }
         // -1 = all the way left, 0 = centre, 1 = all the way right (a placed voice gets it from its direction instead)
         get pan() { return this._pan != null ? this._pan : this.owner.pan; }
         set pan(p) { this._pan = clamp(+p || 0, -1, 1); this._apply(); }
@@ -881,8 +887,10 @@
             if (this._at) { const p = MAL.proximity(this._at.x, this._at.y, this._at.hearing); vol *= p.volume; pan = p.pan; rear = p.rear; }
             el.volume = clamp(vol, 0, 1);
             el.muted  = !!(this.owner.muted || MAL.muted);
-            const lp = this.loop, rt = this.rate;
+            const lp = this.loop, keep = this._pitch === 1, rt = this.rate * this._pitch;
             if (el.loop !== lp) el.loop = lp;
+            // set every time: the pool's elements are shared, and the voice before may have changed it
+            if (el.preservesPitch !== keep) { el.preservesPitch = keep; el.mozPreservesPitch = keep; el.webkitPreservesPitch = keep; }
             if (el.playbackRate !== rt) el.playbackRate = rt;
             if (pan || rear || this._at || MAL._routes.has(el)) MAL._panElement(el, pan, rear, instant, !!this._at);
         }
@@ -945,14 +953,16 @@
         skip(seconds) { return this.seek(this.element.currentTime + (+seconds || 0)); }
         setVolume(v)  { this.volume = v; return this; }
         setRate(r)    { this.rate = r; return this; }
+        setPitch(p)   { this.pitch = p; return this; }
         setLoop(b)    { this.loop = b; return this; }
         setPan(p)     { this.pan = p; return this; }
         setRear(r)    { this.rear = r; return this; }
 
-        /** Change several settings at once, live: { volume, rate, loop, pan, rear, x, y (+ hearing), onend }. The playback keeps going from where it is. */
+        /** Change several settings at once, live: { volume, rate, pitch, loop, pan, rear, x, y (+ hearing), onend }. The playback keeps going from where it is. */
         adjust(o = {}) {
             if (o.volume != null) this._volume = clamp(o.volume, 0, 1);
             if (o.rate   != null) this._rate = o.rate;
+            if (o.pitch  != null) this._pitch = Number(o.pitch) > 0 ? Number(o.pitch) : 1;
             if (o.loop   != null) this._loop = !!o.loop;
             if (o.pan    != null) this._pan = clamp(+o.pan || 0, -1, 1);
             if (o.rear   != null) this._rear = clamp(+o.rear || 0, 0, 1);
@@ -1805,7 +1815,7 @@
         par('name', 'string', 'null', 'Files the sound in soundAssets under this name.'),
         par('volume', 'number 0..1', '1', 'Base volume of this sound (multiplied with its group and master volume).'),
         par('loop', 'boolean', 'false', 'Repeat forever when played.'),
-        par('rate', 'number', '1', 'Playback speed: 1 = normal, 2 = double speed (and higher pitch).'),
+        par('rate', 'number', '1', 'Playback speed: 1 = normal, 2 = double speed (the pitch stays the same; play({ pitch }) changes it).'),
         par('pan', 'number -1..1', '0', 'Stereo direction: -1 = left, 0 = centre, 1 = right. See help("proximity").'),
         par('rear', 'number 0..1', '0', 'How far behind the listener it comes from: 0 = in front or beside it, 1 = straight behind (muffled: its treble turned down). See help("proximity").'),
         par('group', 'string', '"sfx"', 'Volume group. Use any name; "music" is the usual second group. See setGroupVolume.'),
@@ -1820,6 +1830,7 @@
         par('volume', 'number 0..1', '1', 'Volume of this one playback (multiplied with sound, group and master volume).'),
         par('loop', 'boolean', 'the sound\'s loop', 'Repeat this playback forever.'),
         par('rate', 'number', 'the sound\'s rate', 'Playback speed for this playback.'),
+        par('pitch', 'number', '1', 'Pitch of this playback as a factor (1.1 = 10% higher). The speed moves with it, like a tape played faster: it plays at rate x pitch. Live: voice.pitch / setPitch(p).'),
         par('pan', 'number -1..1', 'the sound\'s pan', 'Stereo direction of this playback (-1 left, 1 right).'),
         par('rear', 'number 0..1', 'the sound\'s rear', 'How far behind the listener this playback comes from (0 in front, 1 straight behind: muffled).'),
         par('x, y', 'number', 'none', 'Places this playback in the world: it gets quieter with its distance from the listener (setSoundListener) and comes from its direction (left / right, and muffled when it is below the listener: behind it). Move it with voice.moveTo(x, y). See help("proximity").'),

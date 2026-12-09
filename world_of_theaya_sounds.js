@@ -105,12 +105,14 @@ const THEAYA_SOUNDS = {
             loop:false,
             trigger:'#entity.hand[#axe]@attack',
             volume:0.35,
+            proxy: { range: 7 },
             tag:'combat',
         },
         '#sword_blood.mp3': {
             loop:false,
             trigger:'#entity.hand[#sword]@attack', //when an entity attacks with a sword type weapon
             volume:0.75,
+            proxy: { range: 7 },
             tag:'combat',
         },
     },
@@ -119,6 +121,7 @@ const THEAYA_SOUNDS = {
             loop:false,
             trigger:'player.break[#crop]', //player harvesting a crop (plant fiber is not a type of crop)
             volume:1,
+            proxy:{ range: 5 },
             tag:'block',
         },
         '#soil.mp3': {
@@ -130,6 +133,7 @@ const THEAYA_SOUNDS = {
             rate:2,
             delay:0.25, //delay between loops, in seconds
             volume:0.5,
+            proxy:{ range: 5 },
             tag:'block',
         },
         '#stone.mp3': {
@@ -141,6 +145,7 @@ const THEAYA_SOUNDS = {
             rate:2, //audio speed / play back rate
             delay:0.25, //delay between loops, in seconds
             volume:0.8,
+            proxy:{ range: 5 },
             tag:'block',
         },
         '#wood.mp3': null,
@@ -163,12 +168,14 @@ const THEAYA_SOUNDS = {
             },
             delay:0, //delay between loops, in seconds
             volume:0.8,
+            proxy:{ range: 5 },
             tag:'block',
         },
         'filling_water_with_sand.mp3': {
             loop:false,
             trigger:'player.fillWater',
             volume:0.8,
+            proxy:{ range: 5 },
             tag:'block',
         },
         'glass.mp3': {
@@ -179,6 +186,7 @@ const THEAYA_SOUNDS = {
             },
             delay:0, //delay between loops, in seconds
             volume:0.8,
+            proxy:{ range: 5 },
             tag:'block',
         },
         'goblin_camp_tent.mp3': {
@@ -189,6 +197,7 @@ const THEAYA_SOUNDS = {
             },
             delay:0, //delay between loops, in seconds
             volume:0.8,
+            proxy:{ range: 5 },
             tag:'block',
         },
         'goblin_camp_wall.mp3': {
@@ -199,18 +208,21 @@ const THEAYA_SOUNDS = {
             },
             delay:0, //delay between loops, in seconds
             volume:1,
+            proxy:{ range: 5 },
             tag:'block',
         },
         'plant_fiber.mp3': {
             loop:false,
             trigger:'player.digCrop', //player action: dig up wild crop (gathering plant fibers counts as this player action)
             volume:1,
+            proxy:{ range: 5 },
             tag:'block',
         },
         'till_soil.mp3': {
             loop:false,
             trigger:'player.till', //player action of tilling farmland
             volume:0.35,
+            proxy:{ range: 5 },
             tag:'block',
         },
         wood: {
@@ -231,6 +243,7 @@ const THEAYA_SOUNDS = {
                     delay:0,
                     method:'random', //choose file from this folder using this method: random or order
                     volume:0.75,
+                    proxy:{ range: 5 },
                     tag:'block',
                 },
                 {
@@ -243,6 +256,7 @@ const THEAYA_SOUNDS = {
                     rate:1.5,
                     method:'random', //choose file from this folder using this method: random or order
                     volume:0.8,
+                    proxy:{ range: 5 },
                     tag:'block',
                 }
             ],
@@ -258,69 +272,81 @@ const THEAYA_SOUNDS = {
             these audio file triggers use the '#entity' getter to look at all entities
             but this is only for entities that don't have a predetermined audio file assigned to them
         */
-        'footstep_#stone.wav': null,
-        'footstep_#stone_2.wav': {
-            loop:{ number:1, per:'cell' },   // 2 plays per cell walked (the file is 1 step): 2 footsteps per cell
-            trigger:{
-                start:'#entity.walk[#stone]', //start audio when entity is walking and block is stone type
-                end:'!self.trigger.start', //stop audio when entity isn't walking
+        Walking: {
+            'footstep_#stone.wav': null,
+            'footstep_#stone_2.wav': {
+                loop:{ number:1, per:'cell' },   // 2 plays per cell walked (the file is 1 step): 2 footsteps per cell
+                trigger:{
+                    start:'#entity.walk[#stone]', //start audio when entity is walking and block is stone type
+                    end:'!self.trigger.start', //stop audio when entity isn't walking
+                },
+                delay:0.05,
+                proxy:{ range: 5 },
+                volume:{
+                    player:0.35,
+                    '#passive':0.35,
+                    default:0.45
+                },   // every other creature: quieter
+                tag:'footsteps',
             },
-            delay:0.05,
-            proxy:{ range: 5 },
-            volume:{
-                player:0.35,
-                '#passive':0.35,
-                default:0.45
-            },   // every other creature: quieter
-            tag:'footsteps',
-        },
-        
-        'walk_#soil_loose.mp3': {
-            loop:{ number:1, per:'cell' },   // 2 plays per cell walked (the file is 1 step): 2 footsteps per cell
-            trigger:{
-                start:'#entity.walk[sand]', //start audio when entity is walking and block is stone type
-                end:'!self.trigger.start', //stop audio when entity isn't walking
+            
+            'walk_#soil_loose.mp3': {
+                loop:{ number:1, per:'cell' },   // 2 plays per cell walked (the file is 1 step): 2 footsteps per cell
+                trigger:{
+                    start:'#entity.walk[sand]', //start audio when entity is walking and block is stone type
+                    end:'!self.trigger.start', //stop audio when entity isn't walking
+                },
+                proxy: { range: 5},
+                delay:0.05,
+                volume:{ 
+                    player:0.5,
+                    '#passive':0.35,
+                    default:0.6
+                },   // every other creature: quieterproxy:{ range: 8 },
+                tag:'footsteps',
             },
-            proxy: { range: 5},
-            delay:0.05,
-            volume:{ 
-                player:0.5,
-                '#passive':0.35,
-                default:0.6
-            },   // every other creature: quieterproxy:{ range: 8 },
-            tag:'footsteps',
-        },
-        
-        'walk_#soil_solid.mp3': {
-            loop:{ number:1, per:'cell' },   // 1 play per cell walked (the file holds 2 steps): 2 footsteps per cell
-            trigger:{
-                start:'#entity.walk[grass]', //start audio when entity is walking and block is stone type
-                end:'!self.trigger.start', //stop audio when entity isn't walking
+            
+            'walk_#soil_solid.mp3': {
+                loop:{ number:1, per:'cell' },   // 1 play per cell walked (the file holds 2 steps): 2 footsteps per cell
+                trigger:{
+                    start:'#entity.walk[grass]', //start audio when entity is walking and block is stone type
+                    end:'!self.trigger.start', //stop audio when entity isn't walking
+                },
+                delay:0.05,
+                volume:{ 
+                    player:0.4,
+                    '#passive':0.35,
+                    default:0.5
+                },   // every other creature: quieter
+                proxy:{ range: 5 },
+                tag:'footsteps',
             },
-            delay:0.05,
-            volume:{ 
-                player:0.4,
-                '#passive':0.35,
-                default:0.5
-            },   // every other creature: quieter
-            proxy:{ range: 5 },
-            tag:'footsteps',
+            wood_step: {
+                'step_1': null,
+                'step_2': null,
+                'step_3': null,
+                'step_4': null,
+                atlas:[
+                    {
+                        loop:{ number:1, per:'cell' }, //keep running till end trigger; chooses next audio file after the previous ends
+                        trigger:{
+                            start:'#entity.walk[#wood]', //break a torch type item
+                            end:'!self.trigger.start',
+                        },
+                        delay:0,
+                        method:'random', //choose file from this folder using this method: random or order
+                        volume:{
+                            player:0.4,
+                            '#passive':0.35,
+                            default:0.5,
+                        },
+                        proxy:{ range: 5 },
+                        tag:'footsteps',
+                    },
+                ],
+            },
         },
-        // 'walk_#wood.mp3': {
-        //     loop:{ number:1, per:'cell' },   // 1 play per cell walked (the file holds 4 steps; #wood floor = a door's cell)
-        //     trigger:{
-        //         start:'#entity.walk[#wood]', //start audio when entity is walking and block is stone type
-        //         end:'!self.trigger.start', //stop audio when entity isn't walking
-        //     },
-        //     proxy:{ range: 5 },
-        //     delay:0.05,
-        //     volume:{ 
-        //         player:0.4,
-        //         '#passive':0.35,
-        //         default:0.5
-        //     },   // every other creature: quieterproxy:{ range: 8 },
-        //     tag:'footsteps',
-        // },
+            
         _others: {
             'small_death.mp3': null,
         },
@@ -368,6 +394,7 @@ const THEAYA_SOUNDS = {
                 loop:false,
                 trigger:'boar.attack',
                 volume:0.75,
+                proxy: { range: 7 },
                 delay:0,
                 tag:'creature',
             },
@@ -547,6 +574,11 @@ const THEAYA_SOUNDS = {
                 trigger:'zombie.die',
                 volume:0.6,
                 tag:'creature',
+                variants:5,
+                vary:{
+                    pitch:0.5,
+                    rate:0.2,
+                },
             },
             'groan.mp3': {
                 loop:false,
@@ -1154,6 +1186,32 @@ function soundVolume(cfg, distance, type = null, shift = 0){
 }
 
 /**
+ * The versions an audio object plays in, from its `vary` / `variants` (any audio object: a file, an atlas or a
+ * synth), so repeats don't sound the same: [{ pitch, rate }, ...], factors on how it's written (1 = unchanged).
+ *   vary: 0.05                      -> each version up to 5% higher or lower in pitch (like a synth's vary)
+ *   vary: { pitch:0.05, rate:0.1 }  -> pitch up to +-5%, speed up to +-10% (either can be left out)
+ *   variants: 5                     -> how many versions (1..16; default 4 with a vary, else 1). Version 0 is the
+ *                                      sound as written, the others are rolled once when the game loads; every
+ *                                      play picks one at random.
+ * A pitch change moves the speed with it (an <audio> element can't do one without the other: the library's
+ * play({ pitch })), so a version plays at rate x pitch; `rate` on its own keeps the pitch.
+ *   soundVersions({ volume:0.5 })                      -> [{ pitch:1, rate:1 }]
+ *   soundVersions({ vary:{ rate:0.1 }, variants:3 })   -> [{ pitch:1, rate:1 }, { pitch:1, rate:0.93 }, { pitch:1, rate:1.06 }]
+ * `random` = a function giving 0..1 (tests pass their own).
+ */
+function soundVersions(cfg, random = Math.random){
+    const v = cfg && cfg.vary;
+    const amt = x => Math.max(0, Math.min(1, Number(x) || 0));
+    const pitch = typeof v === 'number' ? amt(v) : v && typeof v === 'object' ? amt(v.pitch) : 0;
+    const rate = v && typeof v === 'object' ? amt(v.rate) : 0;
+    const want = Number(cfg && cfg.variants);
+    const n = want >= 1 ? Math.min(16, Math.round(want)) : (pitch > 0 || rate > 0 ? 4 : 1);
+    const out = [{ pitch: 1, rate: 1 }];
+    for(let i = 1; i < n; i++) out.push({ pitch: 1 + pitch * (random() * 2 - 1), rate: 1 + rate * (random() * 2 - 1) });
+    return out;
+}
+
+/**
  * The loudest an audio object plays, 0..1: its `volume` (1 when it has none), or the highest value of a volume by
  * type, where a missing `default` counts as 1 (whatever it doesn't name plays at 1 then).
  *   soundTopVolume({ volume:0.35 }) -> 0.35      soundTopVolume({}) -> 1
@@ -1225,6 +1283,12 @@ function checkSoundTriggers(tree = THEAYA_SOUNDS){
         else if(L && typeof L === 'object' && L.per === 'cell' && L.delay != null
                 && !(typeof L.delay === 'number' && (L.delay >= 0 || L.delay === -1)) && !(Array.isArray(L.delay) && L.delay.length === 2 && L.delay.every(n => typeof n === 'number' && n >= 0)))
             warn(path, new Error(`loop.delay should be the seconds between plays, or [min, max] (got ${JSON.stringify(L.delay)})`));
+        const amt01 = x => typeof x === 'number' && x >= 0 && x <= 1;
+        if(cfg.vary != null && !amt01(cfg.vary) && !(cfg.vary && typeof cfg.vary === 'object' && !Array.isArray(cfg.vary)
+                && Object.keys(cfg.vary).every(k => (k === 'pitch' || k === 'rate') && amt01(cfg.vary[k]))))
+            warn(path, new Error(`vary should be a number from 0 to 1 (pitch), or { pitch, rate } with numbers from 0 to 1 (got ${JSON.stringify(cfg.vary)})`));
+        if(cfg.variants != null && !(typeof cfg.variants === 'number' && cfg.variants >= 1 && cfg.variants <= 16))
+            warn(path, new Error(`variants should be how many versions, 1 to 16 (got ${JSON.stringify(cfg.variants)})`));
         if(cfg.priority != null && !(typeof cfg.priority === 'number' && isFinite(cfg.priority)))
             warn(path, new Error(`priority should be a number (higher plays first; got ${JSON.stringify(cfg.priority)})`));
         if(cfg.exclusive != null && typeof cfg.exclusive !== 'boolean' && !(typeof cfg.exclusive === 'string' && cfg.exclusive))
@@ -1296,6 +1360,7 @@ const TheayaAudio = {
             const files = cfg.synth ? this.synthFiles(id, cfg.synth) : atlas ? this.atlasFiles(path) : [path];
             if(!files.length) return;
             const e = { id, path, cfg, atlas, files, span, order: 0, live: 0 };   // live: its states (sources it's doing something for)
+            e.versions = soundVersions(cfg);   // its vary / variants: [{ pitch, rate }], one picked per play (start)
             e.needs = this.momentsNeeded(span.start);   // the moments it can't start without (tick), or null
             e.owner = this.ownerOf(folder);
             e.subject = this.primarySubject(span.start, e.owner);
@@ -1948,8 +2013,9 @@ const TheayaAudio = {
         if(!(vol > 0)) return null;   // out of hearing: counts as played, nothing to hear
         const snd = this.sound(this.pick(e));
         if(!snd) return null;
-        const dir = st.dir || { pan: 0, rear: 0 };
-        const voice = snd.play({ volume: Math.min(1, vol * this.volume), rate: Number(e.cfg.rate) > 0 ? Number(e.cfg.rate) : 1, pan: dir.pan, rear: dir.rear });
+        const dir = st.dir || { pan: 0, rear: 0 }, vs = e.versions, ver = vs && vs.length > 1 ? vs[Math.floor(Math.random() * vs.length)] : null;
+        const rate = (Number(e.cfg.rate) > 0 ? Number(e.cfg.rate) : 1) * (ver ? ver.rate : 1);
+        const voice = snd.play({ volume: Math.min(1, vol * this.volume), rate, pitch: ver ? ver.pitch : 1, pan: dir.pan, rear: dir.rear });
         if(voice){
             // the one before may still be sounding (footsteps overlap): keep it, so pausing the game pauses it too
             if(this.playing(st)) (st.older = (st.older || []).filter(v => v.state !== 'ended')).push(st.voice);
@@ -2113,7 +2179,7 @@ const TheayaAudio = {
         if(st.gap == null) st.gap = this.delaySeconds(loop.delay);   // drawn once per pause ([min, max])
         if(this.clock - st.quietAt < st.gap) return;
         st.left--; st.gap = null;
-        const v = this.start(e, st, vol), len = v ? v.duration / (v.rate || 1) : NaN;
+        const v = this.start(e, st, vol), len = v ? v.duration / ((v.rate || 1) * (v.pitch || 1)) : NaN;
         st.rowEnd = len > 0 && isFinite(len) ? this.clock + len : null;
         st.quietAt = v ? null : this.clock;   // nothing to hear (out of range): the next still waits its delay
     },
