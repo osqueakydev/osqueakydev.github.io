@@ -4,6 +4,25 @@
     <meta charset="utf-8" />
     <!-- Phones: the page is the screen's width, not zoomed, and taps aren't held back for a double-tap zoom -->
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <!-- An iPhone has no fullscreen for web pages: added to the Home Screen, the game opens there as an app with no browser
+         bars instead (the Fullscreen button says how there: MobileFullscreen.homeScreen in world_of_theaya.js) -->
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="World of Theaya" />
+    <script>
+      // Opened from the Home Screen (an app): it opens the address it was added from, which can be a game's (#seed=...,
+      // #tutorial, #load). The first page of each launch starts on the start menu instead; the game's own reloads after
+      // that (a new game, the tutorial, a save) still go by their hash.
+      (function(){
+        try {
+          var app = navigator.standalone === true || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+          if(!app || window.top !== window || sessionStorage.getItem('theaya.launched')) return;
+          sessionStorage.setItem('theaya.launched', '1');
+          if(location.hash) history.replaceState(null, '', location.pathname + location.search);
+        } catch(e){}
+      })();
+    </script>
     <script>
       // Phones and tablets: the game runs in a frame of this page, so fullscreen stays on through its reloads. A browser
       // leaves fullscreen whenever its page reloads, and the game reloads for a new game, the tutorial, loading a save and

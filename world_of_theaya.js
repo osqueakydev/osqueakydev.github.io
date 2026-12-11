@@ -12915,8 +12915,12 @@ const MobileUI = {
  * release, below), not on the game's tick: a finger, pen or mouse that went down and up on it toggles it there. Its
  * region's onClick only acts for a controller's click (which can always leave fullscreen; going in, the browser may
  * refuse it without a tap). The button shows fullscreen's state (on(): green, corners pointing in) however it changed,
- * so leaving it with the back gesture just turns it off. A browser without fullscreen for pages (Safari on an iPhone:
- * available() false) gets no button.
+ * so leaving it with the back gesture just turns it off.
+ * An iPhone has no fullscreen for pages (available() false: its browsers only put a video fullscreen), but the game added
+ * to the Home Screen opens there as an app with no browser bars around it (world_of_theaya.html's apple-mobile-web-app
+ * tags). So there (homeScreen()) the button opens a pop-up that says how (drawTip; in a game it pauses the game meanwhile),
+ * and the app itself (standalone()) already has the whole screen, so it gets no button. Another browser without
+ * fullscreen for pages gets no button.
  * A reload leaves fullscreen, and the game reloads for a new game, the tutorial, a save and the main menu (the loading
  * screens). So on the website a phone or tablet runs the game in a frame of world_of_theaya.html (PageShell: see the
  * script at the top of the page), and it's that page that goes fullscreen: it stays through those reloads, since only the
@@ -12925,12 +12929,28 @@ const MobileUI = {
 const MobileFullscreen = {
     _region: null,   // the button's region in the frame drawn last (the pointer listeners hit-test it)
     _down: null,     // a pointer that went down on the button: { id }
+    tip: null,       // the Home Screen pop-up while it's open (drawTip): { resume } (resume: it paused the game, closing it goes on)
+    /** The browser has fullscreen for pages. */
     available(){ if(PageShell) return PageShell.available(); const d = document; return !!(d.fullscreenEnabled || d.webkitFullscreenEnabled); },
     on(){ if(PageShell) return PageShell.on(); const d = document; return !!(d.fullscreenElement || d.webkitFullscreenElement); },
-    /** The button is shown: a mobile device held sideways whose browser has fullscreen for pages. */
-    shown(){ return MobileUI.active && !MobileUI.portrait() && this.available(); },
-    /** Fullscreen on or off; going in only works inside a tap or click (pointer listeners below). */
+    /** The page was opened from the Home Screen as an app: no browser bars, it has the whole screen already. */
+    standalone(){
+        try { return navigator.standalone === true || !!(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches); }
+        catch(err){ return false; }
+    },
+    /** An iPhone (or an iPad / iPod whose browser has no fullscreen for pages), not opened from the Home Screen: the button
+     *  says how to play from there instead (drawTip). */
+    homeScreen(){
+        if(this.available() || this.standalone()) return false;
+        const nav = navigator, ua = nav.userAgent || '';
+        return /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && nav.maxTouchPoints > 1);   // (iPadOS asks for the desktop site)
+    },
+    /** The button is shown: a mobile device held sideways whose browser has fullscreen for pages, or that can play from the Home Screen. */
+    shown(){ return MobileUI.active && !MobileUI.portrait() && (this.available() || this.homeScreen()); },
+    /** Fullscreen on or off; going in only works inside a tap or click (pointer listeners below). Without fullscreen for
+     *  pages (an iPhone) it opens the Home Screen pop-up instead. */
     toggle(){
+        if(!this.available()){ if(this.homeScreen()) this.openTip(); return; }
         if(this.on()){
             if(PageShell){ if(PageShell.exit) PageShell.exit(); else this._exit(window.parent.document); return; }   // (an older page without exit)
             this._exit(document);
@@ -12946,6 +12966,58 @@ const MobileFullscreen = {
         const leave = d.exitFullscreen || d.webkitExitFullscreen;
         if(!leave) return;
         try { const p = leave.call(d); if(p && p.catch) p.catch(() => {}); } catch(err){}
+    },
+    /** The Home Screen pop-up (an iPhone's Fullscreen button). A game being played waits under it (paused) and goes on when it closes. */
+    openTip(){
+        if(this.tip) return;
+        const inGame = typeof Theaya !== 'undefined' && Theaya.ready && !Menu.active && !GameUI.paused && !GameUI.choice;
+        if(inGame) setPaused(true);
+        this.tip = { resume: inGame };
+    },
+    closeTip(){
+        const t = this.tip;
+        this.tip = null;
+        if(t && t.resume && GameUI.paused && GameUI.pauseView === 'main' && !GameUI.settingsOpen) setPaused(false);
+    },
+    /** The pop-up (hudLayer.render, over the start menu or the pause menu): how to play from the Home Screen, where the game
+     *  has the whole screen, and that the app's saves are its own. Drawn smaller when the screen is too short for it. */
+    drawTip(){
+        if(!this.tip) return;
+        noStroke(); fill(6, 8, 14, 170); rect(0, 0, width, height);
+        region(0, 0, width, height, { kind:'pauseScreen' });   // nothing under the pop-up reacts
+        const w = Math.min(440, width - 24), tw = w - 32, lead = 18, gap = 10;
+        textSize(13);
+        const body = this._wrap(T('mobile.homeScreen'), tw), note = this._wrap(T('mobile.homeScreenSaves'), tw);
+        const h = 44 + body.length * lead + gap + note.length * lead + 62;
+        const k = Math.min(1, (height - 16) / h);
+        drawSmaller(k, width / 2, height / 2, () => {
+            const x = Math.round(width / 2 - w / 2), y = Math.round(height / 2 - h / 2);
+            panel(x, y, w, h, T('mobile.homeScreenTitle'));
+            push();
+            noStroke(); textSize(13); textAlign(LEFT, TOP);
+            let ty = y + 40;
+            fill(225); for(const l of body){ text(l, x + 16, ty); ty += lead; }
+            ty += gap;
+            fill(160); for(const l of note){ text(l, x + 16, ty); ty += lead; }
+            pop();
+            const bw = Math.min(180, w - 32);
+            colorButton(x + w / 2 - bw / 2, y + h - 48, bw, 34, T('mobile.homeScreenOk'), true, () => this.closeTip(), '#3d7347');
+        });
+    },
+    /** s wrapped to tw px at the current text size, one entry per line: at spaces, or between characters in Japanese (it
+     *  has no spaces). p5's own wrap between characters drops the last line before every \n, so the lines are drawn one by one. */
+    _wrap(s, tw){
+        const out = [], chars = currentLanguage() === 'japanese';
+        for(const para of String(s).split('\n')){
+            let line = '';
+            for(const part of chars ? Array.from(para) : para.split(' ')){
+                const test = line ? line + (chars ? '' : ' ') + part : part;
+                if(line && textWidth(test) > tw){ out.push(line.trim()); line = part; }
+                else line = test;
+            }
+            out.push(line.trim());
+        }
+        return out;
     },
     /** Draws the round button at (cx, cy) (MobileUI.roundButton): green with its corners pointing in while fullscreen. */
     drawButton(cx, cy, r){
@@ -13394,6 +13466,7 @@ function setPaused(on = true){
     SaveSlots.confirm = null;
     Binds.cancel();   // a rebind waiting in the Controls panel
     GameUI.settingsOpen = false; GameUI.settingsView = null;
+    MobileFullscreen.tip = null;   // (the iPhone's Home Screen pop-up: openTip opens it after pausing)
     theayaScene.pause = on;
     if(on){ GameUI.wheel = null; GameUI.press = null; GameUI.itemMenu = null; GameUI.confirmDelete = null; AdminConsole.hide(); }
 }
@@ -13434,6 +13507,7 @@ function handlePausedInput(hit){
     }
     if(Keys.pressed('default@close')){
         if(LanguagePicker.close()) return;   // an open drop down closes first
+        if(MobileFullscreen.tip){ MobileFullscreen.closeTip(); return; }   // the iPhone's Home Screen pop-up (back to the game it paused)
         if(SaveSlots.confirm){ SaveSlots.confirm = null; return; }   // so does the "replace this save?" pop-up (Online Save Slots)
         if(ProfileView.confirm){ ProfileView.confirm = null; return; }   // and My Profile's "remove / block this player?"
         if(GameUI.settingsOpen && GameUI.settingsView === 'audio') closeAudio();   // Audio and Controls go back to the settings
@@ -18273,6 +18347,7 @@ const hudLayer = {
         if(Menu.active){
             drawMenu();
             if(Menu.view === 'main') MobileFullscreen.drawCorner();   // a phone or tablet: the Fullscreen button, bottom right
+            MobileFullscreen.drawTip();   // (an iPhone's Fullscreen button: how to play from the Home Screen)
             MobileUI.drawRotate();   // (the New Game view's seed box, a page element above the canvas, hides meanwhile: Menu.placeInput)
             PadSnap.drawFocus(); Cursor.update(); pop(); return;
         }
@@ -18305,6 +18380,7 @@ const hudLayer = {
         if(GameUI.paused) GameUI.settingsOpen ? drawSettingsMenu() : drawPauseMenu();   // settings replace the pause menu while open
         else { ZeawendTester.draw(); AdminConsole.draw(); drawQuickHint(); drawTooltip(); }   // (the admin console first: no hint or tooltip shows through it)
         if(GameUI.paused && !GameUI.settingsOpen && GameUI.pauseView === 'main') MobileFullscreen.drawCorner();   // (bottom right, where the Pause button was)
+        if(GameUI.paused) MobileFullscreen.drawTip();   // (the iPhone's Home Screen pop-up, over the pause menu)
         if(GameUI.paused) GameUI.quick = null;
         MobileUI.drawRotate();   // a phone held upright: "turn it sideways", over everything
         UiScale.afterDraw();   // (a controller step on the UI scale: the cursor back on its slider, now at the new size)
@@ -18416,7 +18492,8 @@ function handleMenuInput(){
     if(Keys.pressed('mouse@left') && hit && hit.kind === 'menuScroll'){ MenuView.grab(hit, mouse.rawX, mouse.rawY); return; }
     if(Keys.pressed('mouse@left') && hit && hit.kind === 'button' && hit.enabled !== false) hit.onClick(false);
     if(Keys.pressed('default@close')){
-        if(Menu.view === 'profile' && ProfileView.confirm) ProfileView.confirm = null;   // "remove / block this player?" closes first
+        if(MobileFullscreen.tip) MobileFullscreen.closeTip();   // the iPhone's Home Screen pop-up closes first
+        else if(Menu.view === 'profile' && ProfileView.confirm) ProfileView.confirm = null;   // "remove / block this player?" closes first
         else if(Menu.view === 'new' || Menu.view === 'load' || Menu.view === 'profile' || Menu.view === 'feedback') Menu.view = 'main';
     }
 }
