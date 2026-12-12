@@ -9,6 +9,27 @@
 
 */
 
+/**
+ * The parts of a day, by the clock's hour: [from, to) (from <= hour < to; a part whose `from` is above its `to` runs on
+ * past midnight). Triggers name them with time.phase[...]: time.phase[night], time.phase[dawn, day, dusk]. Parts may
+ * overlap (each is checked on its own) and needn't cover every hour. The sun rises at 06:00 and sets at 22:00
+ * (Clock.sunTime), and a game hour is 37.5 real seconds (a 15-minute day): dawn and dusk here last 75 s each.
+ */
+const SOUND_PHASES = {
+    dawn:  [6, 8],
+    day:   [8, 20],
+    dusk:  [20, 22],
+    night: [22, 6],
+};
+/** Is an hour (0..24, with its minutes: 21.5 = 21:30) inside a part of the day (SOUND_PHASES)? false for a name it doesn't have.
+ *   soundPhaseHolds('night', 23) -> true    soundPhaseHolds('night', 5.9) -> true    soundPhaseHolds('night', 6) -> false */
+function soundPhaseHolds(name, hour, phases = SOUND_PHASES){
+    const p = phases && Object.prototype.hasOwnProperty.call(phases, name) ? phases[name] : null;
+    if(!Array.isArray(p) || p.length !== 2) return false;
+    const h = ((Number(hour) % 24) + 24) % 24, from = Number(p[0]), to = Number(p[1]);
+    return from <= to ? h >= from && h < to : h >= from || h < to;
+}
+
 const THEAYA_SOUNDS = {
     '_extras (look at further)': {
         'Alarms Blip Beeps_k': {
@@ -38,6 +59,20 @@ const THEAYA_SOUNDS = {
                 'Retro Success Melody 02 - choir soprano.wav':   null,
             },
         },
+        'bulk_hit_place.wav':          null,
+        'deny.wav':                    null,
+        'door_sounds.wav':             null,
+        'enemy_deaths.mp3':            null,
+        'filling_water_with_sand.wav': null,
+        'friend_request_recived.wav':  null,
+        'ghost_breath.mp3':            null,
+        'ghost_breath_2.mp3':          null,
+        'place_invalid.wav':           null,
+        'place_loose_soil.wav':        null,
+        'pulse_hurt.wav':              null,
+        'sand.wav':                    null,
+        'selected_skill.wav':          null,
+        'technology.wav':              null,
     },
     attack: {
         '#arrow_hit.mp3':  {
@@ -75,6 +110,7 @@ const THEAYA_SOUNDS = {
                     loop:false,
                     trigger:'#entity.hand[!weapon]@attack', //when an entity attacks not using a weapon item in hand
                     volume:0.35,
+                    proxy: { range: 7 },
                     tag:'combat',
                     method:'random',
                 },
@@ -87,12 +123,14 @@ const THEAYA_SOUNDS = {
                 // }
             ],
         },
-        '#club_hit': {
+        '#club_hit.wav': {
             loop:false,
             trigger:'#entity.hand[club]@attack',
             volume:0.5,
+            proxy: { range: 8 },
             tag:'combat',
         },
+        '#club_heavy.wav': null,   // its audio object is commented out below
         /*
         '#club_heavy': {
             loop:false,
@@ -108,6 +146,7 @@ const THEAYA_SOUNDS = {
             proxy: { range: 7 },
             tag:'combat',
         },
+        '#sword.mp3': null,
         '#sword_blood.mp3': {
             loop:false,
             trigger:'#entity.hand[#sword]@attack', //when an entity attacks with a sword type weapon
@@ -289,7 +328,10 @@ const THEAYA_SOUNDS = {
                 },   // every other creature: quieter
                 tag:'footsteps',
             },
-            
+            'steps_#stone.mp3':       null,
+            'steps_#wood.mp3':        null,
+            'walk_#soil_solid_2.mp3': null,
+
             'walk_#soil_loose.mp3': {
                 loop:{ number:1, per:'cell' },   // 2 plays per cell walked (the file is 1 step): 2 footsteps per cell
                 trigger:{
@@ -299,9 +341,9 @@ const THEAYA_SOUNDS = {
                 proxy: { range: 5},
                 delay:0.05,
                 volume:{ 
-                    player:0.5,
-                    '#passive':0.35,
-                    default:0.6
+                    player:0.6,
+                    '#passive':0.45,
+                    default:0.7
                 },   // every other creature: quieterproxy:{ range: 8 },
                 tag:'footsteps',
             },
@@ -346,9 +388,10 @@ const THEAYA_SOUNDS = {
                 ],
             },
         },
-            
+        
         _others: {
-            'small_death.mp3': null,
+            'beast_growl-die.mp3': null,
+            'small_death.mp3':     null,
         },
         bear: {
             'growl.mp3': {
@@ -389,7 +432,28 @@ const THEAYA_SOUNDS = {
                 tag:'footsteps',
             },
         },
+        bird: {
+            'chirps.mp3':     null,
+            'chirps_2.mp3': {
+                loop:false,
+                trigger:'bird@(time.random[5,15])',
+                volume:0.45,
+                proxy: { range: 7 },
+                delay:0,
+                tag:'creature',
+            },
+            'hurt_index.mp3': null,
+            'linger.mp3':     null,
+        },
         boar: {
+            'die.mp3': {
+                loop:false,
+                trigger:'boar.die',
+                volume:0.5,
+                proxy: { range: 7 },
+                delay:0,
+                tag:'creature',
+            },
             'attack.mp3': {
                 loop:false,
                 trigger:'boar.attack',
@@ -404,19 +468,146 @@ const THEAYA_SOUNDS = {
                     //number of times to run in loop
                     number:[1,3], //random number between
                     //delay between each loop of audio
-                    delay:0.5,
+                    delay:0.15,
                 },
-                trigger:'time.random[10,15]', //time.random = random time in seconds [a,b]
+                trigger:'boar@(time.random[10,15])', //random time in seconds [a,b]
                 volume:0.5,
                 proxy:{ range: 7 },
                 delay:-1, //-1 means to wait for previous instance of audio to end before starting another
                 tag:'creature',
             },
         },
+        chicken: {
+            'die.mp3': {
+                loop:false,
+                trigger:'chicken.die',
+                volume:0.5,
+                proxy: { range: 7 },
+                delay:0,
+                tag:'creature',
+            },
+            'lay_egg.mp3': {
+                loop:false,
+                trigger:'chicken.lay',
+                volume:0.6,
+                proxy: { range: 4 },
+                delay:0,
+                tag:'creature',
+            },
+            hurt: {
+                'bock_1.mp3': {
+                    loop:false,
+                    trigger:'chicken.damage',
+                    volume:0.5,
+                    proxy: { range: 7 },
+                    delay:-1,
+                    tag:'creature',
+                },
+            },
+            idle: {
+                'bock_1.mp3': null,
+                'bock_2.mp3': null,
+                atlas:[
+                    {
+                        loop:false, 
+                        trigger:'chicken@(time.random[3,30])',
+                        delay:-1,
+                        method:'random', //choose file from this folder using this method: random or order
+                        volume:0.15,
+                        proxy:{ range: 8 },
+                        tag:'creature',
+                    }
+                ]
+            },
+            run: {},   // empty folder
+        },
+        cow: {
+            hurt: {
+                'moo_hurt_1.mp3': null,
+                'moo_hurt_2.mp3': null,
+                'moo_hurt_3.mp3': null,
+                atlas:[
+                    {
+                        loop:false, 
+                        trigger:'cow.damage',
+                        delay:0,
+                        method:'random', //choose file from this folder using this method: random or order
+                        volume:0.3,
+                        rate:2,
+                        proxy:{ range: 7 },
+                        tag:'creature',
+                    }
+                ]
+            },
+            idle: {
+                'moo_1.mp3': null,
+                'moo_2.mp3': null,
+                'moo_3.mp3': null,
+                atlas:[
+                    {
+                        loop:false, 
+                        trigger:'cow@(time.random[7,20])',
+                        delay:-1,
+                        method:'random', //choose file from this folder using this method: random or order
+                        volume:0.15,
+                        proxy:{ range: 7 },
+                        tag:'creature',
+                    }
+                ]
+            },
+        },
+        deer: {
+            'hurt.mp3': {
+                loop:false,
+                trigger:'deer.damage',
+                delay:0,
+                volume:0.4,
+                proxy: { range: 7 },
+                tag: 'creature',
+            },
+        },
+        ghost: {
+            'whisper.mp3': {
+                loop:false,
+                trigger:'ghost.spawn | ghost.evolve', //when a ghost appears (ghosts don't spawn on their own: ghouls and skeletons evolve into them)
+                delay:0,
+                volume:0.4,
+                proxy: { range: 11 },
+                tag: 'creature',
+            },
+        },
+        ghoul: {
+            'die.mp3': {
+                loop:false,
+                trigger:'ghoul.die',
+                delay:0,
+                volume:0.4,
+                proxy: { range: 8 },
+                tag: 'creature',
+            },
+            'growl.mp3': {
+                loop:false,
+                trigger:'ghoul.attack',
+                delay:0,
+                volume:0.4,
+                rate:1.5,
+                proxy: { range: 8 },
+                tag: 'creature',
+            },
+            'linger.mp3': {
+                loop:false,
+                trigger:'ghoul@(time.random[7,21])',
+                delay:0,
+                volume:0.4,
+                proxy: { range: 11 },
+                tag: 'creature',
+            },
+            'sounds_index_30s.mp3': null,
+        },
         goblin: {
             'attack.mp3': {
                 loop:false,
-                trigger:'goblin.attack', //when goblin attacks 
+                trigger:'#goblin.attack', //when goblin attacks 
                 volume:0.25,
                 proxy:{ range: 7 },
                 tag:'creature',
@@ -427,7 +618,7 @@ const THEAYA_SOUNDS = {
                     at random time and 
                     location is goblin_camp: amount of goblins > 2
                 */
-                trigger:'time.random[30,45]&location[goblin_camp]@amount[goblin]>2', 
+                trigger:'goblin@(time.random[30,45]&location[goblin_camp]@amount[goblin]>2)', 
                 proxy:{ range: 10 },
                 volume:0.15,
                 delay:-1, 
@@ -464,7 +655,35 @@ const THEAYA_SOUNDS = {
                 tag:'creature',
             },
         },
+        kobold: {
+            'attack.mp3': {
+                loop:false,
+                trigger:'kobold.attack',
+                delay:0,
+                volume:0.3,
+                rate:1.5,
+                proxy: { range: 8 },
+                tag: 'creature',
+            },
+            'growl.mp3': {
+                loop:false,
+                trigger:'kobold@(time.random[5,20])',
+                delay:0,
+                volume:0.4,
+                proxy: { range: 11 },
+                tag: 'creature',
+            },
+            'hurt.mp3': {
+                loop:false,
+                trigger:'kobold.damage',
+                delay:0,
+                volume:0.25,
+                proxy: { range: 7 },
+                tag: 'creature',
+            },
+        },
         orc: {
+            'attack.mp3': null,
             'cry.mp3': {
                 loop:false,
                 trigger:'orc.spawn', //when orc spawns
@@ -474,7 +693,7 @@ const THEAYA_SOUNDS = {
             },
             'linger.mp3': {
                 loop:false,
-                trigger:'time.random[10,60]',
+                trigger:'orc@(time.random[10,45])',
                 delay:-1,
                 volume:0.5,
                 proxy:{ range: 10 },
@@ -482,7 +701,7 @@ const THEAYA_SOUNDS = {
             },
             'die.mp3': {
                 loop:false,
-                trigger:'orc.die',
+                trigger:'#orc.die',
                 volume:0.5,
                 proxy:{ range: 9 },
                 tag:'creature',
@@ -500,6 +719,7 @@ const THEAYA_SOUNDS = {
                 loop:false,
                 trigger:'player.use[#drink]', //player uses a drinkable item
                 volume:0.5,
+                proxy: { range: 7 },
                 tag:'player',
             },
             'hurt.mp3': null,   // replaced by the synthesized 'hurt.synth' below
@@ -514,8 +734,10 @@ const THEAYA_SOUNDS = {
                 loop:false,
                 trigger:'player.eat', //instantce action
                 volume:0.4,
+                proxy: { range: 7 },
                 tag:'player',
             },
+            'eat_2.mp3': null,
             'hurt.synth': {
                 loop:false,
                 /*
@@ -525,6 +747,7 @@ const THEAYA_SOUNDS = {
                 trigger:'player.damage.source![hunger,thirst,poison]',
                 delay:0.25,
                 volume:0.4,
+                proxy: { range: 7 },
                 tag:'player',
                 // made by the game, no file (see "Synthesized sounds" in wot_audio_commands.txt). Try changes from the
                 // browser console: TheayaAudio.preview('entity/player/hurt.synth')
@@ -568,11 +791,124 @@ const THEAYA_SOUNDS = {
                 },
             },
         },
+        skeleton: {
+            'bone_break.mp3': {
+                loop:false,
+                trigger:'skeleton.damage',
+                delay:0,
+                volume:0.4,
+                proxy: { range: 9 },
+                tag: 'creature',
+            },
+            'bones_rattle.mp3': {
+                loop:false,
+                trigger:'skeleton.walk',
+                delay:-1,
+                volume:0.6,
+                proxy: { range: 9 },
+                tag: 'creature',
+            },
+            'die.mp3': {
+                loop:false,
+                trigger:'skeleton.die',
+                delay:0,
+                volume:0.4,
+                proxy: { range: 9 },
+                tag: 'creature',
+            },
+            'hurt.mp3':         null,
+        },
+        slime: {
+            'attack.mp3': {
+                loop:false,
+                trigger:'#slime.attack',
+                delay:0,
+                volume:0.3,
+                proxy: { range: 9 },
+                tag: 'creature',
+            },
+            'die.mp3': {
+                loop:false,
+                trigger:'#slime.die',
+                delay:0,
+                volume:0.2,
+                rate:2,
+                proxy: { range: 9 },
+                tag: 'creature',
+            },
+            'gathering.mp3': null,
+            'walk-jump.mp3': null,
+            'walk.mp3': {
+                loop:{ number:1, per:'cell' },   // 1 play per cell walked (a slime takes about 0.7 s a cell; the file is 0.6 s)
+                trigger:{
+                    start:'#slime.walk', //start audio when the slime is walking
+                    end:'!self.trigger.start', //stop audio when it isn't walking
+                },
+                volume:0.4,
+                proxy: { range: 9 },
+                tag: 'creature',
+            },
+        },
+        wolf:{
+            'bark.mp3': null,
+            // {
+            //     loop:false,
+            //     trigger:'wolf.attack',
+            //     delay:0,
+            //     volume:0.4,
+            //     proxy: { range: 9 },
+            //     tag: 'creature',
+            // },
+            'cry.mp3': {
+                loop:false,
+                trigger:'wolf.die',
+                delay:0,
+                volume:0.3,
+                proxy: { range: 9 },
+                tag: 'creature',
+            }
+        },
+        wraith: {
+            'die.mp3': {
+                loop:false,
+                trigger:'wraith.die',
+                delay:0,
+                volume:0.4,
+                proxy: { range: 9 },
+                tag: 'creature',
+            },
+            'low_linger.mp3': {
+                loop:false,
+                trigger:'wraith@(time.random[10,30])',
+                delay:0,
+                volume:0.4,
+                proxy: { range: 9 },
+                tag: 'creature',
+            },
+            'scream.mp3': {
+                loop:false,
+                trigger:'wraith.spawn',
+                delay:0,
+                volume:0.3,
+                proxy: { range: 9 },
+                tag: 'creature',
+            },
+            'wipple.mp3': {
+                loop:false,
+                trigger:'wraith.attack',
+                delay:0,
+                volume:0.4,
+                rate:1.25,
+                proxy: { range: 9 },
+                tag: 'creature',
+            },
+        },
         zombie: {
             'dies.mp3': {
                 loop:false,
                 trigger:'zombie.die',
                 volume:0.6,
+                proxy: { range: 7 }, 
                 tag:'creature',
                 variants:5,
                 vary:{
@@ -582,7 +918,7 @@ const THEAYA_SOUNDS = {
             },
             'groan.mp3': {
                 loop:false,
-                trigger:'time.random[15,60]',
+                trigger:'zombie@(time.random[15,45])',
                 delay:-1,
                 proxy:{ range: 8 },
                 volume:0.5,
@@ -595,12 +931,12 @@ const THEAYA_SOUNDS = {
             loop:true,
             trigger:{
                 //the goblin_campfire block is placed down in the world
-                start:'block[goblin_campfire].placed',
+                start:'block[#campfire].placed',
                 end:'!self.trigger.start',
             }, 
-            proxy: { range: 10 },
+            proxy: { range: 15 },
             delay:-1,
-            volume:0.4,
+            volume:0.3,
             tag:'ambient',
         },
         'new_day.mp3': {
@@ -610,7 +946,14 @@ const THEAYA_SOUNDS = {
             delay:5, //wait time between trying to run audio again
             tag:'ambient',
         },
-        'night_ambience.mp3':         null,
+        'night_ambience.mp3': null,
+        // {
+        //     loop:false,
+        //     trigger:'(22 <= time.hour < 6) & time.random[10,50]',
+        //     delay:-1,
+        //     volume:0.25,
+        //     tag:'ambient'
+        // },
         'night_ambience_2.mp3':       null,
         'night_ambience_silence.mp3': null,
         weather: {
@@ -637,7 +980,7 @@ const THEAYA_SOUNDS = {
             'lightning_strike.mp3': {
                 loop:false,
                 trigger:'weather.lightning', //when lightning strikes, instantce action
-                volume:0.25,
+                volume:0.45,
                 tag:'weather',
                 delay:0,
             }
@@ -648,40 +991,63 @@ const THEAYA_SOUNDS = {
             loop:false,
             trigger:'player.levelup', //instantce action (can only happen once per moment, wont constantly return true once done. )
             delay:0,
-            volume:1,
-            tag:'event',
+            volume:0.65,
+            tag:'ui',
         },
     },
     interaction: {
         block: {
+            '#door_close.wav': {
+                loop:false,
+                trigger:'block[#door].close',
+                delay:0,
+                volume:0.7,
+                proxy: { range: 7 },
+                tag:'block',
+            },
+            '#door_open.wav': {
+                loop:false,
+                trigger:'block[#door].open',
+                delay:0,
+                volume:0.7,
+                proxy: { range: 7 },
+                tag:'block',
+            },
+            '#key_unlock_high.wav': null,
+            '#key_unlock_low.wav':  null,
             'chest_close.mp3': {
                 loop:false,
                 trigger:'player.interaction[chest].exit', //instantce action
                 delay:0,
                 volume:0.4,
-                tag:'ui',
+                proxy: { range: 7 },
+                tag:'block',
             },
             'chest_open.mp3': {
                 loop:false,
                 trigger:'player.interaction[chest].open', //instantce action
                 delay:0,
                 volume:0.4,
-                tag:'ui',
+                proxy: { range: 7 },
+                tag:'block',
             },
         },
         item: {
             'fill_liquid.mp3': {
                 loop:false,
-                //player interaction is 'fill water' or 'milk' (cow)
-                trigger:'player.interaction[fill_water|milk]', 
+                //the player fills water, or a cow is milked (into a bucket or a bottle: cow.milk[bucket] / cow.milk[bottle])
+                trigger:'(player.interaction[fill_water]) | cow.milk',
                 delay:0,
                 volume:0.4,
+                proxy: { range: 7 },
+                rate:2,
                 tag:'item',
             },
             'pour_water.mp3': {
                 loop:false,
                 trigger:'item[bucket].action[dump_water]', //the right click option in the inventory to dump bucket's water
                 volume:0.4,
+                proxy: { range: 7 },
                 tag:'item',
             },
         },
@@ -689,6 +1055,34 @@ const THEAYA_SOUNDS = {
     music: {
         'day_ambient_chill.mp3':         null,
         'stress_ambient_background.mp3': null,
+        'globe_ethereal.mp3':            null,
+        'lofi_lobby.mp3':                null,
+        day:{
+            'going_day.mp3': null,
+            'passive_day.mp3': null,
+            atlas:[
+                {
+                    loop:true,
+                    trigger:'time.phase[dawn, day, dusk]', //while the sun is up: 06:00 - 22:00 (SOUND_PHASES)
+                    delay:[20, 60],         //a random silence between tracks, and before the first one once the night's music has faded out
+                    fade:{ in:4, out:8 },   //seconds: every track fades in; when night comes, the one playing fades out
+                    exclusive:'music',      //one music track at a time: the night's music waits for this one to fade out
+                    method:'shuffle',       //every track once, in a random order, before any plays again
+                    volume:0.2,
+                    tag:'music'
+                }
+            ]
+        },
+        'passive_night.mp3': {
+            loop:true,
+            trigger:'time.phase[night]', //22:00 - 06:00 (SOUND_PHASES)
+            delay:[20, 60],
+            fade:{ in:4, out:8 },
+            exclusive:'music',
+            volume:0.2,
+            tag:'music'
+        },
+
         Medieval_unused: {
             'Medieval_1.mp3': null,
             'Medieval_2.mp3': null,
@@ -701,6 +1095,7 @@ const THEAYA_SOUNDS = {
             trigger:'player.place[#soil]', //instantce action
             delay:0,
             volume:1,
+            proxy: { range: 7 },
             tag:'block',
         },
         '#stone.mp3': {
@@ -708,6 +1103,7 @@ const THEAYA_SOUNDS = {
             trigger:'player.place[#stone]', //instantce action
             delay:0,
             volume:0.75,
+            proxy: { range: 7 },
             tag:'block',
         },
         '#wood.mp3': {
@@ -715,11 +1111,15 @@ const THEAYA_SOUNDS = {
             trigger:'player.place[#wood]', //instantce action
             delay:0,
             volume:0.75,
+            proxy: { range: 7 },
             tag:'block',
         },
         '#workbench.wav': null,
     },
     ui: {
+        'click_keyboardPress.mp3': null,
+        'flip_switch.mp3':         null,
+        'important_click.mp3':     null,
         'fail.mp3': null,
         // {
         //     loop:false,
@@ -747,12 +1147,13 @@ const THEAYA_SOUNDS = {
             volume:0.5,
             tag:'ui',
         },
-        'loading.mp3': {
-            loop:false,
-            trigger:'game.screen[loading]', //loading screen
-            volume:1,
-            tag:'ui',
-        },
+        'loading.mp3': null,
+        // {
+        //     loop:false,
+        //     trigger:'game.screen[loading]', //loading screen
+        //     volume:1,
+        //     tag:'ui',
+        // },
         'lofi_lobby.mp3':      null,
         'inventory_pickup.mp3': {
             loop:false,
@@ -861,11 +1262,32 @@ function _parseSoundTrigger(src){
         while(is('@')){ k++; n = { type:'at', target: n, context: compare() }; }
         return n;
     }
+    // A comparison: a value and a number either way round (time.hour >= 22, 22 <= time.hour), or a range of them
+    // (22 <= time.hour < 6, 22 > time.hour >= 6), read as each pair together (&). A range whose two bounds go the
+    // same way and are out of order wraps around: 22 <= time.hour < 6 is 22:00..06:00 (time.hour >= 22 | time.hour < 6).
+    const FLIP = { '<':'>', '>':'<', '<=':'>=', '>=':'<=', '==':'==', '!=':'!=' };
     function compare(){
-        const left = primary();
-        if(!is('cmp')) return left;
-        const op = tk[k++].v;
-        return { type:'compare', op, left, right: expect('num', `a number after '${op}'`).v };
+        const lead = is('num') && is('cmp', 1);   // (a number first: 22 <= time.hour)
+        const items = [lead ? { num: tk[k++].v, pos: tk[k - 1].pos } : { node: primary() }];
+        if(!is('cmp')) return items[0].node;
+        const ops = [];
+        while(is('cmp')){
+            ops.push(tk[k++].v);
+            items.push(is('num') ? { num: tk[k++].v, pos: tk[k - 1].pos } : { node: primary() });
+        }
+        const pairs = ops.map((op, i) => {
+            const a = items[i], b = items[i + 1];
+            if(a.node && b.node) throw new soundTriggerError(`'${op}' compares two values: one side must be a number`, src, tk[k - 1].pos);
+            if(!a.node && !b.node) throw new soundTriggerError(`'${op}' compares two numbers: one side must be a value (time.hour)`, src, b.pos);
+            return a.node ? { type:'compare', op, left: a.node, right: b.num } : { type:'compare', op: FLIP[op], left: b.node, right: a.num };
+        });
+        if(pairs.length === 1) return pairs[0];
+        if(pairs.length === 2 && !items[0].node && items[1].node && !items[2].node){
+            const up = ops.every(o => o === '<' || o === '<='), down = ops.every(o => o === '>' || o === '>=');
+            const lo = up ? items[0].num : items[2].num, hi = up ? items[2].num : items[0].num;
+            if((up || down) && lo > hi) return { type:'or', items: pairs, wraps: true };
+        }
+        return { type:'and', items: pairs };
     }
     let inFilter = 0;   // > 0 while reading a filter's items, where a bare number is allowed
     function primary(){
@@ -1024,7 +1446,7 @@ function evaluateSoundTrigger(tree, query){
         case 'and': return tree.items.every(ev);
         case 'or':  return tree.items.some(ev);
         case 'compare': {
-            const v = Number(tree.left.type === 'chain' ? query(tree.left, ev) : ev(tree.left));
+            const v = Number(tree.left.type === 'chain' ? query(tree.left, ev, true) : ev(tree.left));   // (true: asked for a number, time.hour)
             switch(tree.op){
                 case '>':  return v >  tree.right;
                 case '<':  return v <  tree.right;
@@ -1212,6 +1634,20 @@ function soundVersions(cfg, random = Math.random){
 }
 
 /**
+ * An audio object's `fade` as seconds { in, out } (0 = none). in: every play starts silent and rises to its volume over
+ * that long; out: a looping sound that stops (its `end` holds, or it gives way in its exclusive group) sinks to silence
+ * over that long instead of AUDIO_STOP_FADE's quick cut. Both run on the game's clock (TheayaAudio.ramp), so they wait
+ * while the game is paused.
+ *   soundFade({ fade:{ in:4, out:8 } }) -> { in:4, out:8 }    soundFade({ fade:3 }) -> { in:3, out:3 }    soundFade({}) -> { in:0, out:0 }
+ */
+function soundFade(cfg){
+    const f = cfg && cfg.fade, n = x => Number(x) > 0 ? Number(x) : 0;
+    if(typeof f === 'number') return { in: n(f), out: n(f) };
+    if(f && typeof f === 'object') return { in: n(f.in), out: n(f.out) };
+    return { in: 0, out: 0 };
+}
+
+/**
  * The loudest an audio object plays, 0..1: its `volume` (1 when it has none), or the highest value of a volume by
  * type, where a missing `default` counts as 1 (whatever it doesn't name plays at 1 then).
  *   soundTopVolume({ volume:0.35 }) -> 0.35      soundTopVolume({}) -> 1
@@ -1254,15 +1690,15 @@ const _soundTreeKey = tree => JSON.stringify(tree, (k, v) => k === 'pos' ? undef
 /**
  * Checks every audio object and warns in the console about problems: a trigger that can't be read (including
  * a broken `self` reference), a { start, end } trigger whose end means the same as its start once `self`
- * references are replaced (it would stop the moment it starts), and an atlas `method` that isn't 'random'
- * or 'order'. Returns [{ path, error }].
+ * references are replaced (it would stop the moment it starts), and an atlas `method` that isn't 'random',
+ * 'shuffle' or 'order'. Returns [{ path, error }].
  */
 function checkSoundTriggers(tree = THEAYA_SOUNDS){
     const problems = [];
     const warn = (path, error) => { problems.push({ path, error }); console.warn(`THEAYA_SOUNDS ${path}: ${error.message}`); };
     eachSoundConfig((cfg, path, atlas) => {
-        if(atlas && 'method' in cfg && cfg.method !== 'random' && cfg.method !== 'order')
-            warn(path, new Error(`atlas method '${cfg.method}' should be 'random' or 'order'`));
+        if(atlas && 'method' in cfg && cfg.method !== 'random' && cfg.method !== 'shuffle' && cfg.method !== 'order')
+            warn(path, new Error(`atlas method '${cfg.method}' should be 'random', 'shuffle' or 'order'`));
         if('synth' in cfg) for(const m of _synthProblems(cfg.synth)) warn(path, new Error(m));
         if(atlas && !cfg.synth && !soundAtlasFiles(path, tree).length)
             warn(path, new Error(`its atlas has no files to pick from (give them a value of null or a file name)`));
@@ -1293,6 +1729,9 @@ function checkSoundTriggers(tree = THEAYA_SOUNDS){
             warn(path, new Error(`priority should be a number (higher plays first; got ${JSON.stringify(cfg.priority)})`));
         if(cfg.exclusive != null && typeof cfg.exclusive !== 'boolean' && !(typeof cfg.exclusive === 'string' && cfg.exclusive))
             warn(path, new Error(`exclusive should be true, false or a group name (got ${JSON.stringify(cfg.exclusive)})`));
+        if(cfg.fade != null && !(typeof cfg.fade === 'number' && cfg.fade >= 0) && !(cfg.fade && typeof cfg.fade === 'object' && !Array.isArray(cfg.fade)
+                && Object.keys(cfg.fade).every(k => (k === 'in' || k === 'out') && typeof cfg.fade[k] === 'number' && cfg.fade[k] >= 0)))
+            warn(path, new Error(`fade should be { in, out } in seconds (either can be left out), or one number for both (got ${JSON.stringify(cfg.fade)})`));
         if(cfg.tag != null && (typeof cfg.tag !== 'string' || !cfg.tag))
             warn(path, new Error(`tag should be a name, like 'combat' (got ${JSON.stringify(cfg.tag)})`));
         else if(cfg.tag == null && 'trigger' in cfg)   // (Settings > Audio has a slider per tag: TheayaAudio.tags)
@@ -1355,18 +1794,18 @@ const TheayaAudio = {
             let span;
             try { span = soundTriggerSpan(cfg.trigger); } catch(e){ return; }   // checkSoundTriggers already warned about it
             if(!span || !span.start) return;
-            const folder = atlas ? path : path.split('/').slice(0, -1).join('/');
             const id = n++;
             const files = cfg.synth ? this.synthFiles(id, cfg.synth) : atlas ? this.atlasFiles(path) : [path];
             if(!files.length) return;
             const e = { id, path, cfg, atlas, files, span, order: 0, live: 0 };   // live: its states (sources it's doing something for)
             e.versions = soundVersions(cfg);   // its vary / variants: [{ pitch, rate }], one picked per play (start)
+            e.fade = soundFade(cfg);   // its fade in / out, seconds (start, stopLoop, ramp)
             e.needs = this.momentsNeeded(span.start);   // the moments it can't start without (tick), or null
-            e.owner = this.ownerOf(folder);
-            e.subject = this.primarySubject(span.start, e.owner);
+            e.subject = this.primarySubject(span.start);   // where it comes from: its trigger's first subject, never its folder
             e.gate = this.gateOf(e);   // 'break' / 'walk': only a source doing that can start it (tick), or null
             Object.assign(e, this.rankOf(span.start, e.subject));
             e.group = this.groupOf(e);
+            e.turns = typeof cfg.exclusive === 'string' && !!cfg.exclusive;   // a named group takes turns: one sound at a time (myTurn)
             e.score = (Number(cfg.priority) || 0) * 1000 + e.rank;   // `priority` first, then how specific it is
             this.checkSteps(e);
             this.checkVolume(e);
@@ -1380,22 +1819,65 @@ const TheayaAudio = {
     /**
      * Warns (once, at load) about a trigger whose subject is followed by a word that isn't something that
      * subject does or has: 'player.eats' would never be true, so it says so and lists the words it knows.
-     * Returns the problems as messages.
+     * Inside a source's '@' (boar@( ... )), each part has to start with one of that source's own steps, a
+     * subject of its own (player, a creature, block[...]) or a word of the world's (time, weather...). Also
+     * warns about a '#name' that names nothing (#slim), and about a sound with `proxy` that comes from the
+     * world as a whole (its trigger names no source, so the proxy does nothing: a creature's own sound is
+     * written <creature>@(<condition>)). Returns the problems as messages.
      */
     checkSteps(e){
         const kindsOf = { player:['player'], entity:['player', 'mob'], creature:['mob'], block:['block'], location:['camp'] };
         const problems = [];
-        for(const tree of [e.span.start, e.span.end]) for(const c of this.chainsOf(tree)){
-            const subj = this.classify(c.steps[0]), verb = c.steps[1];
-            if(!subj || !verb || verb.tag) continue;
-            const kinds = kindsOf[subj.kind] || [];
-            if(!kinds.length || kinds.some(k => ACTOR_STEPS[k] && ACTOR_STEPS[k][verb.name])) continue;
-            const known = [...new Set(kinds.flatMap(k => Object.keys(ACTOR_STEPS[k] || {})))].sort();
-            const who = subj.kind === 'creature' ? subj.type : subj.kind === 'entity' ? '#entity' : subj.kind;
-            const msg = `'${verb.name}' isn't something ${who} does or has, so this trigger is never true. Known: ${known.join(', ')}`;
-            if(!problems.includes(msg)){ problems.push(msg); console.warn(`THEAYA_SOUNDS ${e.path}: ${msg}`); }
+        const warn = msg => { if(!problems.includes(msg)){ problems.push(msg); console.warn(`THEAYA_SOUNDS ${e.path}: ${msg}`); } };
+        const who = subj => subj.kind === 'creature' ? (subj.group ? '#' : '') + subj.type : subj.kind === 'entity' ? '#entity' : subj.kind;
+        const known = kinds => [...new Set(kinds.flatMap(k => Object.keys(ACTOR_STEPS[k] || {})))].sort().join(', ');
+        const knownTag = n => n === 'entity' || n === 'creature' || !!this.evolutionsOf(n) || this.tagWidth(n) > 0 || (typeof STRUCTURES !== 'undefined' && !!STRUCTURES[n]);
+        const tagOk = step => {
+            if(!step.tag || knownTag(step.name)) return true;
+            warn(`'#${step.name}' isn't a group a trigger knows (#entity: the player and every creature; #<creature>: it and every kind it evolves into, like #slime), so that part is never true`);
+            return false;
+        };
+        for(const tree of [e.span.start, e.span.end]){
+            for(const c of this.chainsOf(tree)){
+                const [w0, w1] = c.steps;   // time.phase[...] names parts of the day SOUND_PHASES has
+                if(w0 && !w0.tag && w0.name === 'time' && w1 && w1.name === 'phase' && w1.filter)
+                    for(const it of w1.filter.items) if(!it.expr && !Object.prototype.hasOwnProperty.call(SOUND_PHASES, String(it.value)))
+                        warn(`'${it.value}' in time.phase[...] isn't a part of the day SOUND_PHASES has (${Object.keys(SOUND_PHASES).join(', ')}), so that part is never true`);
+                if(!tagOk(c.steps[0])) continue;
+                const subj = this.classify(c.steps[0]), verb = c.steps[1];
+                if(!subj || !verb || verb.tag) continue;
+                const kinds = kindsOf[subj.kind] || [];
+                if(!kinds.length || kinds.some(k => ACTOR_STEPS[k] && ACTOR_STEPS[k][verb.name])) continue;
+                warn(`'${verb.name}' isn't something ${who(subj)} does or has, so this trigger is never true. Known: ${known(kinds)}`);
+            }
+            for(const { subj, context } of this.sourceAts(tree)){
+                const kinds = this.kindsOf(subj);
+                for(const c of this.chainsOf(context)){
+                    const w = c.steps[0];
+                    if(!tagOk(w) || w.tag || kinds.some(k => ACTOR_STEPS[k] && ACTOR_STEPS[k][w.name]) || this.classify(w) || GLOBAL_STEPS[w.name]) continue;
+                    warn(`'${w.name}' in ${who(subj)}@( ... ) isn't something ${who(subj)} does or has, a subject (player, a creature, block[...]) or a word of the world's (${Object.keys(GLOBAL_STEPS).join(', ')}), so that part is never true. Known: ${known(kinds)}`);
+                }
+            }
         }
+        if(e.subject.kind === 'global' && this.rangeOf(e) != null)
+            warn(`its trigger names no source, so it comes from the world as a whole and its proxy does nothing. For a creature's own sound put the creature in front: <creature>@(<condition>), like boar@(time.random[10,15])`);
         return problems;
+    },
+    /** The '@' nodes of a tree (outside filters) whose target is a source on its own, as { subj, context }: boar@( ... ),
+     *  #slime@( ... ), player@( ... ), cooking_pot@( ... ). The context is about that source (TheayaAudio.chainValue). */
+    sourceAts(tree, out = []){
+        if(!tree) return out;
+        switch(tree.type){
+            case 'at': {
+                const t = tree.target, s = t.type === 'chain' && t.steps.length === 1 && !t.steps[0].filter ? this.classify(t.steps[0]) : null;
+                if(s && this.kindsOf(s)) out.push({ subj: s, context: tree.context });
+                this.sourceAts(t, out); this.sourceAts(tree.context, out); break;
+            }
+            case 'compare': this.sourceAts(tree.left, out); break;
+            case 'not': this.sourceAts(tree.expr, out); break;
+            case 'and': case 'or': for(const t of tree.items) this.sourceAts(t, out); break;
+        }
+        return out;
     },
     /** Warns (once, at load) about a volume-by-type key that names nothing: not 'default', 'player', a creature,
      *  a block, a camp or a '#' group (see volumeKey), as a typo like 'baer' or '#pasive' would never be used.
@@ -1404,11 +1886,11 @@ const TheayaAudio = {
         const v = e.cfg.volume;
         if(!v || typeof v !== 'object') return [];
         const behaviours = new Set(Object.values(CREATURES).map(d => d.behaviour).filter(Boolean));
-        const group = g => g === 'entity' || g === 'creature' || behaviours.has(g) || this.tagWidth(g) > 0;
+        const group = g => g === 'entity' || g === 'creature' || behaviours.has(g) || !!this.evolutionsOf(g) || this.tagWidth(g) > 0;
         const known = k => k === 'default' || k === 'player' || !!CREATURES[k] || !!Blocks.get(k) || (typeof STRUCTURES !== 'undefined' && !!STRUCTURES[k])
             || (k[0] === '#' && group(k.slice(1)));
         const bad = Object.keys(v).filter(k => !known(k));
-        if(bad.length) console.warn(`THEAYA_SOUNDS ${e.path}: volume ${bad.map(k => "'" + k + "'").join(', ')} isn't 'player', 'default', a creature, a block, a camp or a group (${[...behaviours].map(b => '#' + b).join(', ')}, #creature, #entity, a block type like #wood), so it's never used`);
+        if(bad.length) console.warn(`THEAYA_SOUNDS ${e.path}: volume ${bad.map(k => "'" + k + "'").join(', ')} isn't 'player', 'default', a creature, a block, a camp or a group (${[...behaviours].map(b => '#' + b).join(', ')}, #creature, #entity, a creature and its evolutions like #slime, a block type like #wood), so it's never used`);
         return bad;
     },
     /** A synth entry's "file": one name ('synth:3') for one MALEngine synth sound, which makes every version of the spec. */
@@ -1450,18 +1932,51 @@ const TheayaAudio = {
     },
     /** The files an atlas picks from: see soundAtlasFiles (world_of_theaya_sounds.js). */
     atlasFiles(folder){ return soundAtlasFiles(folder); },
-    /** entity/<creature>/... -> that creature; entity/player/... -> 'player'; else null. */
-    ownerOf(folder){
-        const seg = folder.split('/');
-        if(seg[0] !== 'entity' || !seg[1]) return null;
-        if(seg[1] === 'player') return 'player';
-        return CREATURES[seg[1]] ? seg[1] : null;
+    /**
+     * A creature and every kind it can evolve into, however many evolutions on (its spec's evolve.into, theirs, and so
+     * on): what '#<creature>' names in a trigger, a filter or a volume. A Set of creature ids, or null when `name` isn't
+     * a creature. Worked out once per name.
+     *   evolutionsOf('slime') -> slime, acid_slime, fire_slime, frost_slime, corrosive_slime, magma_slime, glacier_slime
+     *   evolutionsOf('ghost') -> ghost, wraith          evolutionsOf('bear') -> bear (it doesn't evolve)
+     */
+    evolutionsOf(name){
+        if(!CREATURES[name]) return null;
+        const known = this._evolutions || (this._evolutions = new Map());
+        let kinds = known.get(name);
+        if(!kinds){
+            kinds = new Set([name]);
+            for(const id of kinds){   // (a Set's loop also visits what's added during it: each new kind's own evolutions)
+                const into = CREATURES[id].evolve && CREATURES[id].evolve.into;
+                for(const to of Object.keys(into || {})) if(CREATURES[to]) kinds.add(to);
+            }
+            known.set(name, kinds);
+        }
+        return kinds;
     },
-    /** What a chain's first step names: { kind:'entity'|'player'|'creature'|'block'|'location', ... } or null. */
+    /** Does a creature type (or any name) answer to `name`: itself, or with '#' (tag) any kind `name` evolves into
+     *  (evolutionsOf: [#slime] takes an acid_slime)? */
+    creatureIs(type, name, tag = false){
+        if(type === name) return true;
+        if(!tag || type == null) return false;
+        const kinds = this.evolutionsOf(name);
+        return !!kinds && kinds.has(type);
+    },
+    /** Is a creature of type `type` one a creature subject names: its own kind, or with '#' any kind of its group? */
+    creatureFits(subj, type){ return subj.group ? subj.group.has(type) : type === subj.type; },
+    /** Do two subjects (classify) name the same sources? */
+    sameSubject(a, b){ return !!a && !!b && a.kind === b.kind && a.type === b.type && a.id === b.id && !a.group === !b.group; },
+    /**
+     * What a chain's first step names: { kind:'entity'|'player'|'creature'|'block'|'location', ... } or null.
+     * '#<creature>' is that creature and every kind it evolves into: { kind:'creature', type, group: evolutionsOf(type) }.
+     */
     classify(step){
         if(!step) return null;
         const n = step.name;
-        if(step.tag) return n === 'entity' ? { kind:'entity' } : null;
+        if(step.tag){
+            if(n === 'entity') return { kind:'entity' };
+            const group = this.evolutionsOf(n);
+            return group ? { kind:'creature', type: n, group } : null;
+        }
         if(n === 'player') return { kind:'player' };
         if(CREATURES[n]) return { kind:'creature', type: n };
         if(n === 'block') return { kind:'block', filter: step.filter };
@@ -1509,10 +2024,12 @@ const TheayaAudio = {
                 return all.size ? [...all] : null;
             }
             case 'chain': {
-                const first = tree.steps[0], subj = this.classify(first), next = tree.steps[1];
-                if(on){   // a bare chain about the source in focus (an '@' context): its first step
-                    return !subj && first && !first.tag && isMoment(on, first.name) ? [first.name] : null;
+                const first = tree.steps[0], next = tree.steps[1];
+                if(on){   // in a source's '@' context: one of its own steps (goblin@(attack)), else read as anywhere (boar@(time.hour[6]))
+                    if(first && !first.tag && on.some(k => ACTOR_STEPS[k] && ACTOR_STEPS[k][first.name])) return isMoment(on, first.name) ? [first.name] : null;
+                    return this.momentsNeeded(tree);
                 }
+                const subj = this.classify(first);
                 if(!subj){   // the world's own chains (GLOBAL_STEPS)
                     if(!first || first.tag) return null;
                     const s = next && next.name;
@@ -1534,24 +2051,22 @@ const TheayaAudio = {
     },
     /** The kinds of source a chain's subject names (ACTOR_STEPS keys), or null. */
     kindsOf(subj){ return { player:['player'], entity:['player', 'mob'], creature:['mob'], block:['block'] }[subj.kind] || null; },
-    /** Where an entry's sound comes from (see the top of this file). */
-    primarySubject(tree, owner){
-        const subs = this.chainsOf(tree).map(c => this.classify(c.steps[0])).filter(Boolean);
-        if(owner){
-            const own = subs.find(s => owner === 'player' ? s.kind === 'player' : s.kind === 'creature' && s.type === owner);
-            if(own) return own;
-        }
-        if(subs.length) return subs[0];
-        if(owner) return owner === 'player' ? { kind:'player' } : { kind:'creature', type: owner };
+    /**
+     * Where an entry's sound comes from: its trigger's first subject (in A@B, A's: boar@(time.random[10,15]) comes from
+     * each boar, #slime.attack from any slime), or { kind:'global' } (the world as a whole) when it names none. The
+     * audio object's folder doesn't count (wot_audio_commands.txt: "Trigger words").
+     */
+    primarySubject(tree){
+        for(const c of this.chainsOf(tree)){ const s = this.classify(c.steps[0]); if(s) return s; }
         return { kind:'global' };
     },
     /**
      * The entry's verb (the step after its subject: 'walk', 'break', 'attack'...) and how specific it is:
-     * a creature / the player beats '#entity', then a filter naming an id beats one naming a type (#wood).
+     * a creature / the player beats a creature's group (#slime), which beats '#entity', then a filter naming an id
+     * beats one naming a type (#wood).
      */
     rankOf(tree, subject){
-        const sameSubject = c => { const s = this.classify(c.steps[0]); return s && s.kind === subject.kind && s.type === subject.type && s.id === subject.id; };
-        const c = this.chainsOf(tree).find(sameSubject);
+        const c = this.chainsOf(tree).find(c => this.sameSubject(this.classify(c.steps[0]), subject));
         const step = c && c.steps[1];
         if(!step) return { verb: null, rank: 0 };
         const f = step.filter, items = f ? f.items.filter(it => !it.expr) : [];
@@ -1566,12 +2081,17 @@ const TheayaAudio = {
         return { verb: step.name, rank: this.subjectRank(subject) * 10 + fr };
     },
     /**
-     * How specific a subject is, for rankOf: '#entity' 1, the player or one creature 2. Blocks: a block id
-     * (cooking_pot) 3; block[...] from 2 (every block) up to 2.9 the fewer kinds of block its filter lets
+     * How specific a subject is, for rankOf: '#entity' 1, the player or one creature 2. A creature's group (#slime)
+     * from 1 up to 1.9, the fewer kinds it covers (#ghost: ghost, wraith beats #zombie for a wraith). Blocks: a block
+     * id (cooking_pot) 3; block[...] from 2 (every block) up to 2.9 the fewer kinds of block its filter lets
      * through (block[#workbench & slot.fuel] covers every station, so a cooking_pot sound beats it).
      */
     subjectRank(subject){
         if(subject.kind === 'entity') return 1;
+        if(subject.kind === 'creature' && subject.group){
+            const total = Math.max(1, Object.keys(CREATURES).length);
+            return 1 + 0.9 * (1 - Math.min(1, subject.group.size / total));
+        }
         if(subject.kind !== 'block') return 2;
         if(subject.id) return 3;
         const total = Object.keys(Blocks.defs).length, width = this.filterWidth(subject.filter);
@@ -1719,7 +2239,7 @@ const TheayaAudio = {
             case 'global': return [{ type:'actor', kind:'global', key:'g', x: this.pc.x, y: this.pc.y }];
             case 'player': return [this.actorOfPlayer()];
             case 'entity': list = [this.actorOfPlayer(), ...this.mobs()]; break;
-            case 'creature': list = this.mobs().filter(a => a.mob === s.type); break;
+            case 'creature': list = this.mobs().filter(a => this.creatureFits(s, a.mob)); break;
             case 'block': list = this.blocksNear(range ?? 12).filter(a => this.blockFits(s, a)); break;
             case 'location': list = this.camps(s.filter); break;
             default: return [];
@@ -1733,27 +2253,45 @@ const TheayaAudio = {
     /** Checks a trigger tree for one source. */
     check(tree, ctx){
         if(!tree) return false;
-        return !!evaluateSoundTrigger(tree, (node, ev) => this.query(node, ev, ctx));
+        return !!evaluateSoundTrigger(tree, (node, ev, num) => {
+            const was = ctx.number;
+            ctx.number = !!num;   // (the left side of a comparison: a chain gives its number, time.hour the clock's hour)
+            try { return this.query(node, ev, ctx); } finally { ctx.number = was; }
+        });
     },
     /** The game questions evaluateSoundTrigger asks: 'chain' and 'at' nodes. */
     query(node, ev, ctx){
         if(node.type === 'at'){
             const t = node.target.type === 'chain' ? this.chainValue(node.target, ctx) : { value: ev(node.target), actor: null };
             if(!t.value) return false;
-            // the context is about the moment the target found (damage@arrow), or else the same source (hand[bow]@attack)
-            const prev = ctx.focus;
-            ctx.focus = t.value && t.value.type === 'event' ? t.value : (t.actor || prev);
+            // the context is about the moment the target found (damage@arrow), or a source it found (the camp it stands
+            // in: goblin@(location[goblin_camp]@amount[goblin] > 2)), or else the target's own source (hand[bow]@attack,
+            // boar@(time.random[10,15]))
+            const prev = ctx.focus, v = t.value;
+            ctx.focus = v && (v.type === 'event' || v.type === 'actor') ? v : (t.actor || prev);
             try { return ev(node.context); } finally { ctx.focus = prev; }
         }
         return this.chainValue(node, ctx).value;
     },
-    /** A chain's value for this source: { value, actor } (value is falsy when it doesn't hold). */
+    /**
+     * A chain's value for this source: { value, actor } (value is falsy when it doesn't hold). Its first word is, in turn:
+     *   one of the in-focus source's own steps, after '@' on it or in a filter on it (goblin@(role[chief]),
+     *     goblin@(location[goblin_camp]): where that goblin stands, not every camp; block[#workbench & slot.fuel])
+     *   in a filter, one plain word is what the filter looks at, as [goblin] is (amount[goblin | orc])
+     *   a subject: player, a creature, #slime, block[...]... (classify)
+     *   one of the world's words, anywhere but in a filter: time, weather, ui, game, action, item (GLOBAL_STEPS), so
+     *     boar@(time.random[10,15]) is every 10 to 15 s, for each boar
+     *   else it's about what's in focus (#entity.damage@arrow, interaction[fill_water | milk])
+     */
     chainValue(node, ctx){
-        const steps = node.steps, first = steps[0], subj = this.classify(first);
-        if(!subj && !first.tag && GLOBAL_STEPS[first.name] && !ctx.focus) return { value: GLOBAL_STEPS[first.name].call(this, steps, ctx), actor: null };
+        const steps = node.steps, first = steps[0], f = ctx.focus;
+        const own = !first.tag && !!f && f.type === 'actor' && !!ACTOR_STEPS[f.kind] && !!ACTOR_STEPS[f.kind][first.name];
+        const named = !own && !!ctx.filter && steps.length === 1 && !first.filter;
+        const subj = own || named ? null : this.classify(first);
+        if(!own && !named && !subj && !first.tag && GLOBAL_STEPS[first.name] && !ctx.filter) return { value: GLOBAL_STEPS[first.name].call(this, steps, ctx), actor: null };
         let cands, rest;
         if(subj){ cands = this.subjectActors(subj, ctx); rest = steps.slice(1); }
-        else { cands = [ctx.focus || ctx.actor]; rest = steps; }   // a bare chain is about what's in focus (inside a filter / after '@')
+        else { cands = [f || ctx.actor]; rest = steps; }   // about what's in focus (inside a filter / after '@')
         for(const a of cands){
             const v = this.walk(a, rest, ctx);
             if(v) return { value: v, actor: a && a.type === 'actor' ? a : null };
@@ -1766,7 +2304,7 @@ const TheayaAudio = {
         switch(subj.kind){
             case 'player': return [this.actorOfPlayer()];
             case 'entity': return a && (a.kind === 'player' || a.kind === 'mob') ? [a] : [this.actorOfPlayer(), ...this.mobs()];
-            case 'creature': return a && a.kind === 'mob' && a.mob === subj.type ? [a] : this.mobs().filter(m => m.mob === subj.type);
+            case 'creature': return a && a.kind === 'mob' && this.creatureFits(subj, a.mob) ? [a] : this.mobs().filter(m => this.creatureFits(subj, m.mob));
             case 'block': return a && a.kind === 'block' && this.blockFits(subj, a) ? [a] : this.blocksNear(12).filter(b => this.blockFits(subj, b));
             case 'location': return a && a.kind === 'camp' && this.matchFilter(subj.filter, a.camp) ? [a] : this.camps(subj.filter);
         }
@@ -1801,21 +2339,24 @@ const TheayaAudio = {
     },
     matchItem(it, thing){
         if(it.expr){
-            const ctx = { focus: thing, actor: null, entry: null, dt: 0 };
+            const ctx = { focus: thing, actor: null, entry: null, dt: 0, filter: true };
             return this.check(it.expr, ctx);
         }
         const r = typeof it.value === 'number' ? thing === it.value : this.isA(thing, it.value, it.tag);
         return it.not ? !r : r;
     },
-    /** Is this value / thing a `name`? (block ids and types, item ids and tags, surfaces, creature types, strings...) */
-    isA(t, name){
+    /**
+     * Is this value / thing a `name`? (block ids and types, item ids and tags, surfaces, creature types, strings...)
+     * With '#' (tag), a creature's name also takes every kind it evolves into: amount[#goblin] counts hobgoblins too.
+     */
+    isA(t, name, tag = false){
         if(t == null || t === false) return false;
-        if(typeof t === 'string') return t === name;
+        if(typeof t === 'string') return this.creatureIs(t, name, tag);
         if(typeof t !== 'object') return false;
         switch(t.type){
             case 'actor':
                 if(t.kind === 'block') return t.id === name || this.blockIs(t.def, t.ref, name);
-                if(t.kind === 'mob') return t.mob === name || name === 'entity' || name === 'creature';
+                if(t.kind === 'mob') return this.creatureIs(t.mob, name, tag) || name === 'entity' || name === 'creature';
                 if(t.kind === 'player') return name === 'player' || name === 'entity';
                 if(t.kind === 'camp') return t.camp === name;
                 return false;
@@ -1823,11 +2364,12 @@ const TheayaAudio = {
             case 'item': return this.itemIs(t.item, name);
             case 'box': for(let i = 0; i < t.box.size; i++) if(this.itemIs(t.box.getSlot(i), name)) return true; return false;
             case 'surface': return t.names.has(name);
-            case 'event': { const d = t.ev.data || {}; return d.kind === name || d.how === name || (d.tags || []).includes(name); }
+            case 'event': { const d = t.ev.data || {}; return this.creatureIs(d.kind, name, tag) || d.how === name || (d.tags || []).includes(name); }
         }
         return false;
     },
-    /** Block types for '#' filters: #wood, #stone (stone, ores, stone-tagged stations), #soil, #crop, #torch, #workbench, #glass. */
+    /** Block types for '#' filters: #wood, #stone (stone, ores, stone-tagged stations), #soil, #crop, #torch, #workbench, #glass.
+     *  Any other name: the block's id, type, kind or station, or one of its spec's plain tags (#campfire: the goblin and kobold fires). */
     blockIs(d, b, name){
         if(!d) return false;
         switch(name){
@@ -1840,7 +2382,7 @@ const TheayaAudio = {
             case 'glass': return d.kind === 'glass' || d.tag === 'glass';
             case 'chest': case 'container': return !!(b && b.box);
         }
-        return d.id === name || d.tag === name || d.kind === name || d.station === name;
+        return d.id === name || d.tag === name || d.kind === name || d.station === name || !!(d.tags && d.tags.includes(name));
     },
     /** Item ids and tags, plus: weapon (anything you fight with), sword, bow, drink (drinks and canteens), water (holds water). */
     itemIs(item, name){
@@ -1863,6 +2405,7 @@ const TheayaAudio = {
         if(a.kind === 'player'){
             const j = Act.job;
             if(j && j.id) at = { x: j.x, y: j.y, id: j.id };
+            else if(j && j.floor) at = { x: j.x, y: j.y, id: j.floor };   // digging a floor that counts as a block: a cave's is stone (FLOOR_DIGS breaks)
             else { const ev = this.eventsOf('break', player)[0]; if(ev) at = ev.data; }   // an instant break (a torch) or a harvest
         } else if(a.kind === 'mob' && a.ref.breaking) at = a.ref.breaking;
         if(!at) return null;
@@ -1912,7 +2455,7 @@ const TheayaAudio = {
             : t.type === 'at' && t.target.type === 'chain' ? [t.target] : [];
         for(const c of chains){
             const subj = this.classify(c.steps[0]), verb = c.steps[1];
-            if(!subj || subj.kind !== s.kind || subj.type !== s.type || !verb || verb.tag) continue;
+            if(!this.sameSubject(subj, s) || !verb || verb.tag) continue;
             if(verb.name === 'break' || verb.name === 'walk') return verb.name;
         }
         return null;
@@ -1993,6 +2536,15 @@ const TheayaAudio = {
     pick(e){
         if(e.files.length === 1) return e.files[0];
         if(e.cfg.method === 'order') return e.files[e.order++ % e.files.length];
+        if(e.cfg.method === 'shuffle'){   // every file once, in a random order, then a new round: never the same one twice in a row
+            if(!e.bag || !e.bag.length){
+                e.bag = e.files.slice();
+                for(let i = e.bag.length - 1; i > 0; i--){ const j = Math.floor(Math.random() * (i + 1)); [e.bag[i], e.bag[j]] = [e.bag[j], e.bag[i]]; }
+                const n = e.bag.length - 1;   // (picks come off the end: the new round doesn't start with the last one played)
+                if(n > 0 && e.bag[n] === e.lastPick) [e.bag[0], e.bag[n]] = [e.bag[n], e.bag[0]];
+            }
+            return (e.lastPick = e.bag.pop());
+        }
         return e.files[Math.floor(Math.random() * e.files.length)];
     },
     playing(st){ return !!(st && st.voice && st.voice.state !== 'ended'); },
@@ -2015,13 +2567,51 @@ const TheayaAudio = {
         if(!snd) return null;
         const dir = st.dir || { pan: 0, rear: 0 }, vs = e.versions, ver = vs && vs.length > 1 ? vs[Math.floor(Math.random() * vs.length)] : null;
         const rate = (Number(e.cfg.rate) > 0 ? Number(e.cfg.rate) : 1) * (ver ? ver.rate : 1);
-        const voice = snd.play({ volume: Math.min(1, vol * this.volume), rate, pitch: ver ? ver.pitch : 1, pan: dir.pan, rear: dir.rear });
+        const fadeIn = e.fade ? e.fade.in : 0, g0 = fadeIn > 0 ? 0 : 1;   // `fade.in`: it starts silent and rises (ramp)
+        const voice = snd.play({ volume: Math.min(1, vol * g0 * this.volume), rate, pitch: ver ? ver.pitch : 1, pan: dir.pan, rear: dir.rear });
         if(voice){
             // the one before may still be sounding (footsteps overlap): keep it, so pausing the game pauses it too
-            if(this.playing(st)) (st.older = (st.older || []).filter(v => v.state !== 'ended')).push(st.voice);
-            st.voice = voice; st.fading = false;
+            if(this.playing(st)){
+                // (one still fading out, fade.out: it finishes its fade on its own)
+                if(st.outro){ try { st.voice.fadeTo(0, st.gainRate > 0 ? st.gain / st.gainRate : AUDIO_STOP_FADE, true); } catch(err){ st.voice.stop(); } }
+                (st.older = (st.older || []).filter(v => v.state !== 'ended')).push(st.voice);
+            }
+            st.voice = voice; st.fading = false; st.outro = false;
+            st.gain = g0; st.gainTo = 1; st.gainRate = fadeIn > 0 ? 1 / fadeIn : 0; st.rampAt = this.clock;
         }
         return voice || null;
+    },
+    /**
+     * Moves a sound's fade (`fade`; st.gain, 0..1, a share of its volume) toward where it's heading (st.gainTo) by the
+     * game time since it last moved; a fade out (st.outro) that reaches silence stops the sound. Every tick, from apply
+     * (and from tick for a sound whose source is gone).
+     */
+    ramp(st){
+        if(st.gain == null) return;
+        const dt = Math.max(0, this.clock - (st.rampAt ?? this.clock));
+        st.rampAt = this.clock;
+        if(st.gain !== st.gainTo) st.gain = !(st.gainRate > 0) ? st.gainTo
+            : st.gainTo > st.gain ? Math.min(st.gainTo, st.gain + st.gainRate * dt) : Math.max(st.gainTo, st.gain - st.gainRate * dt);
+        if(st.outro && st.gain <= 0){ st.outro = false; if(this.playing(st)) st.voice.stop(); }
+    },
+    /**
+     * A named exclusive group (exclusive:'music') takes turns: one sound at a time for a source. A looping sound of
+     * one, whose start holds, waits while another sound of its group still sounds there (fading out); and when it takes
+     * over from one (another of its group has played for this source before), it then waits its `delay` too: the music
+     * fades out, a pause, the next. With nothing before it (the game just started) it starts at once. True: start now.
+     */
+    myTurn(e, st, actor){
+        if(!e.turns) return true;
+        const others = [];
+        for(const o of this.states.values()) if(o !== st && o.e && o.e !== e && o.e.group === e.group && o.actor && o.actor.key === actor.key) others.push(o);
+        if(!st.waiting){ st.waiting = true; st.handover = others.some(o => o.last > -1e9); st.nextAt = null; }
+        if(others.some(o => this.playing(o))){ st.nextAt = null; return false; }
+        if(st.handover){
+            if(st.nextAt == null) st.nextAt = this.clock + this.delaySeconds(e.cfg.delay);
+            if(this.clock < st.nextAt) return false;
+        }
+        st.waiting = false; st.handover = false; st.nextAt = null;
+        return true;
     },
     /** Where a source is in the world, in px, as it moves (the player, a creature); null for what doesn't walk. */
     posOf(a){
@@ -2092,7 +2682,8 @@ const TheayaAudio = {
     /**
      * Which key of a volume by type ({ player:0.35, '#passive':0.35, default:0.45 }) a source gets: its own type
      * (typeOf) when the volume names it, else the most specific '#' group it's in, else null (it gets `default`).
-     * The groups: a creature's behaviour (#passive, #hostile, #neutral), then #creature (any creature), then
+     * The groups: a creature and its evolutions (#slime; the fewest kinds first, so #ghost before #zombie for a
+     * wraith), then a creature's behaviour (#passive, #hostile, #neutral), then #creature (any creature), then
      * #entity (any creature, or the player); a block's types as a trigger reads them (#wood, #stone, #soil...),
      * where the one covering the fewest kinds of block wins.
      */
@@ -2112,15 +2703,18 @@ const TheayaAudio = {
     /** Is a source in a volume's '#' group (see volumeKey)? */
     inGroup(a, g){
         if(a.kind === 'player') return g === 'entity';
-        if(a.kind === 'mob') return g === 'entity' || g === 'creature' || (a.ref.def && a.ref.def.behaviour) === g;
+        if(a.kind === 'mob') return g === 'entity' || g === 'creature' || (a.ref.def && a.ref.def.behaviour) === g || this.creatureIs(a.mob, g, true);
         if(a.kind === 'block') return this.blockIs(a.def, a.ref, g);
         return false;
     },
-    /** How narrow a group is for a source (lowest wins): a behaviour, then #creature, then #entity; a block type by
-     *  how many kinds of block it covers. */
+    /** How narrow a group is for a source (lowest wins): a creature's evolutions (the fewer kinds the narrower), then
+     *  a behaviour, then #creature, then #entity; a block type by how many kinds of block it covers. */
     groupRank(a, g){
         if(a.kind === 'block') return this.tagWidth(g);
-        return g === 'entity' ? 2 : g === 'creature' ? 1 : 0;
+        if(g === 'entity') return 2;
+        if(g === 'creature') return 1;
+        const kinds = this.evolutionsOf(g);
+        return kinds ? -1 / kinds.size : 0;
     },
     /**
      * loop: { number, per:'cell' }: while the trigger holds, the plays follow the walking, by the distance the
@@ -2234,11 +2828,14 @@ const TheayaAudio = {
         const [lo, hi = lo] = [].concat(loop.number ?? 1).map(Number);
         return Math.max(0, Math.round(lo + Math.random() * Math.max(0, hi - lo)));
     },
-    /** Stops a looping sound now (its `end` holds, or its source is gone), with a short fade so it doesn't click. */
+    /** Stops a looping sound now (its `end` holds, or its source is gone), with a short fade so it doesn't click; with
+     *  `fade.out`, it sinks to silence over that long instead (ramp, on the game's clock) and then stops. */
     stopLoop(st){
         st.active = false; st.nextAt = null;
         if(!this.playing(st) || st.fading) return;
         st.fading = true;
+        const out = st.e && st.e.fade ? st.e.fade.out : 0;
+        if(out > 0){ st.outro = true; if(st.gain == null) st.gain = 1; st.gainTo = 0; st.gainRate = 1 / out; st.rampAt = this.clock; return; }
         try { st.voice.fadeTo(0, AUDIO_STOP_FADE, true); } catch(e){ st.voice.stop(); }
     },
     /** One source's sound this tick: start / repeat / stop by its loop and delay. */
@@ -2249,8 +2846,10 @@ const TheayaAudio = {
         st.seen = this.tickNo; st.actor = actor; st.e = e;
         // its `volume` (for what makes it), moved by its tag's slider in Settings > Audio, faded by `proxy` with distance
         const vol = soundVolume(cfg, this.distance(actor), this.volumeKey(cfg, actor), this.tagShift(cfg));
+        st.base = vol;   // (a fade out goes on with it after its source is gone: tick)
         st.dir = this.directionOf(cfg, actor);   // and heard from where it is, seen from the camera
-        if(this.playing(st) && !st.fading) st.voice.adjust({ volume: Math.min(1, vol * this.volume), pan: st.dir.pan, rear: st.dir.rear });
+        this.ramp(st);   // its fade in / out (`fade`)
+        if(this.playing(st) && (!st.fading || st.outro)) st.voice.adjust({ volume: Math.min(1, vol * (st.gain ?? 1) * this.volume), pan: st.dir.pan, rear: st.dir.rear });
         const edge = w.start && !st.was;
         st.was = w.start;
         if(loop === false){
@@ -2267,7 +2866,8 @@ const TheayaAudio = {
                 if(this.clock >= st.nextAt){ st.repeats--; st.nextAt = null; this.start(e, st, vol); }
             }
         } else {   // looping: from start until end; `delay` = the pause between plays
-            if(!st.active && w.start){ st.active = true; st.nextAt = null; st.since = this.tickNo; this.start(e, st, vol); }
+            if(!w.start && st.waiting){ st.waiting = false; st.handover = false; st.nextAt = null; }   // (it was waiting its turn: myTurn)
+            if(!st.active && w.start){ if(this.myTurn(e, st, actor)){ st.active = true; st.nextAt = null; st.since = this.tickNo; this.start(e, st, vol); } }
             else if(st.active && w.end){
                 // stops right away (chopping ends: so does the sound); a start that held for only one tick (an
                 // instant break, like a torch) lets its one play finish instead of cutting it off
@@ -2344,6 +2944,10 @@ const TheayaAudio = {
         for(const [key, st] of this.states){
             if(st.seen === this.tickNo) continue;
             if(st.active) this.stopLoop(st);
+            if(st.outro){   // a fade out (fade.out) goes on after its source is gone
+                this.ramp(st);
+                if(this.playing(st)) st.voice.adjust({ volume: Math.min(1, (st.base || 0) * (st.gain ?? 0) * this.volume) });
+            }
             st.was = false; st.repeats = 0; st.stepping = false; st.left = 0;
             if(!this.playing(st) && this.tickNo - st.seen > 50){ this.states.delete(key); if(st.e) st.e.live--; }
         }
@@ -2396,15 +3000,21 @@ const AUDIO_MOMENTS = {
     reel:        { who:'player' },                 // the line comes back: [caught] | [junk] | [escaped] | [full] | [empty]
     boat:        { who:'player' },                 // gets into (.open, [in]) or out of (.exit, [out]) a boat
     door:        { who:'player', on:'block' },     // walks into a door
-    pick:        { who:'player' },                 // picks at a level-up: [skill] | [upgrade] | its id ([hunter])
+    newskill:    { who:'player' },                 // picks and confirms a skill / upgrade at a level-up: [skill] | [upgrade] | its id ([hunter])
     respawn:     { who:'player' },                 // comes back after dying ([heart]: at the heart stone, else [camp])
+    afflict:     { who:'player' },                 // a creature's special gives you an affliction: [bleed] | [burn] | [chill] | [stun] | [root] | [poison] | [weaken] | [corrode]
     // ----- creatures
     spawn:       { who:'mob' },                    // a creature appears
     lay:         { who:'mob', on:'block' },        // lays a block where it stands (a chicken: [egg])
+    milk:        { who:'mob' },                    // it's milked (a cow; a creature action with moment:'milk'): [bucket] | [bottle], what the milk went into
     call:        { who:'mob' },                    // a group creature calls friends into the fight (only when it brings some in)
+    evolve:      { who:'mob' },                    // it evolves (A Growing Danger): [ghoul] = what it became (data.from: what it was)
+    special:     { who:'mob' },                    // it uses a special attack: its name ([slam], [rend], [warcry]...), its kind ([cone], [bolt]...) or what it does to you ([stun], [bleed]...)
     // ----- blocks (block[...] / a block id as the subject)
     done:        { who:'block', on:'item' },       // a machine finishes an item (forge, cooking pot, drying rack...)
-    grow:        { who:'block' },                  // a crop on it reaches a new stage ([wheat] the crop, [growing] | [ripe] | [rotten])
+    open:        { who:'block' },                  // a door swings open (the player steps into it)
+    close:       { who:'block' },                  // a door swings shut (the player steps out of it)
+    grow:        { who:'block' },                // a crop on it reaches a new stage ([wheat] the crop, [growing] | [ripe] | [rotten])
 };
 const _momentThing = {
     item:  ev => ({ type:'item', item: ev.data.item }),
@@ -2474,7 +3084,12 @@ const THING_STEPS = {
  * Chains that start with something other than a source: the clock, the weather, the menus, the screen, the
  * player's actions.
  *   time.random[a, b]   every a..b seconds          time.hour[0]   the clock turns that hour
+ *   time.wait[n]        every n seconds             time.hour >= 22, 6 <= time.hour < 22, 22 <= time.hour < 6
+ *                                                   the hour now (with its minutes); a range out of order wraps
+ *                                                   around midnight (22:00..06:00)
  *   time.dawn           the sun comes up            time.dusk      the sun goes down
+ *   time.phase[night]   while it's that part of the day (SOUND_PHASES: dawn, day, dusk, night); time.phase[dawn, day]
+ *                       = either of them, time.phase![night] = not night, plain time.phase = any part SOUND_PHASES has
  *   weather[rain]       while it rains (a state: a loop:false sound plays when it starts); [clear] = no weather,
  *                       [snow] / [hail] / [shade] also match, and [lightning] = a weather that can strike (the whole
  *                       storm, not each strike); plain `weather` = any but clear
@@ -2487,7 +3102,15 @@ const GLOBAL_STEPS = {
         const s = steps[1], nums = s && s.filter ? s.filter.items.map(it => it.value).filter(v => typeof v === 'number') : [];
         if(!s) return false;
         if(s.name === 'random') return this.randomTimer(ctx, nums[0] ?? 10, nums[1] ?? nums[0] ?? 10);
+        if(s.name === 'wait') return this.randomTimer(ctx, nums[0] ?? 10, nums[0] ?? 10);   // every n seconds, the same as time.random[n, n]
+        if(s.name === 'hour' && ctx.number && !s.filter) return Clock.hour;   // in a comparison: the hour now, 0..24 with its minutes (21.5 = 21:30)
         if(s.name === 'hour') return this.eventsOf('hour').some(ev => !nums.length || nums.includes(ev.data.hour));
+        if(s.name === 'phase'){   // a part of the day (SOUND_PHASES), a state: true for as long as the clock is in it
+            const h = Clock.hour, holds = name => soundPhaseHolds(name, h);
+            if(!s.filter) return Object.keys(SOUND_PHASES).some(holds);
+            const any = s.filter.items.some(it => !it.expr && holds(String(it.value)) !== !!it.not);
+            return s.filter.negate ? !any : any;
+        }
         if(s.name === 'dawn' || s.name === 'dusk') return this.eventsOf(s.name).length > 0;
         return false;
     },

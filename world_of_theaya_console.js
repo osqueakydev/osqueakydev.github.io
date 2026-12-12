@@ -45,6 +45,8 @@ const WOT_GAMERULES = {
         animals: true,     // animals are topped up to their numbers as they're hunted
         max: 250,          // creatures in the world at once, every kind together: nothing spawns on its own past this
         caps: {},          // one creature type's or behaviour's own limit: { zombie: 30, deer: 20, '#hostile': 12 }
+        evolution: 1,      // how fast enemies gather experience toward their next evolution (EVOLVE; 0 = they never evolve)
+        scaling: 1,        // how much stronger enemies get as you level up (DANGER; 0 = they stay as they are)
     },
     survival: {
         hunger: 1,         // how fast hunger drains (0 = never)
@@ -72,6 +74,8 @@ const GAMERULE_LIMITS = {
     'time.speed':      { min: 0, max: 100 },
     'entity.max':      { min: 0, max: 1000, int: true },
     'entity.caps':     { min: 0, max: 1000, int: true },   // each limit in it
+    'entity.evolution':{ min: 0, max: 100 },
+    'entity.scaling':  { min: 0, max: 10 },
     'survival.hunger': { min: 0, max: 20 },
     'survival.thirst': { min: 0, max: 20 },
     'survival.regen':  { min: 0, max: 100 },
@@ -199,7 +203,7 @@ const WOT_GAME_NUMBERS = {
     items:   { crafted: 0, eaten: 0, used: 0, dropped: 0 },   // used: eaten, drunk or used on yourself (bandages)
     farming: { tilled: 0, planted: 0, watered: 0, harvested: 0 },
     fishing: { casts: 0, caught: 0, junk: 0 },
-    world:   { weathers: 0, lightning: 0 },  // weathers that came, lightning strikes
+    world:   { weathers: 0, lightning: 0, evolutions: 0 },  // weathers that came, lightning strikes, creatures that evolved
     console: { commands: 0 },               // admin console commands run in this world
 };
 
@@ -260,6 +264,7 @@ const GameNumbers = {
             case 'cast':    this.add('fishing.casts'); break;
             case 'catch':   this.add((data.tags || []).includes('junk') ? 'fishing.junk' : 'fishing.caught'); break;
             case 'lightning': this.add('world.lightning'); break;
+            case 'evolve':    this.add('world.evolutions'); break;
         }
     },
     /** Every game tick that the world runs (gameTick): play time, and the days going by. */
@@ -462,7 +467,7 @@ function _cbool(v, what){
 }
 const _cchoice = (v, list, what) => list.includes(v) ? v : _cfail('console.err.noChoice', { value: _cfmt(v), what, known: list.join(', ') });
 const TIME_NAMES = ['dawn', 'noon', 'dusk', 'midnight'];
-const BLOCK_TYPES = ['wood', 'stone', 'soil', 'crop', 'torch', 'workbench', 'glass', 'chest', 'container'];   // '#' types (TheayaAudio.blockIs)
+const BLOCK_TYPES = ['wood', 'stone', 'soil', 'crop', 'torch', 'workbench', 'glass', 'chest', 'container', 'campfire'];   // '#' types (TheayaAudio.blockIs; #campfire: a block's plain tag)
 
 /**
  * What a command's argument can be: read(value, name) checks it and turns it into what the command uses (or fails),
@@ -483,7 +488,8 @@ const CONSOLE_ARGS = {
     mobFilter:  { label:'type|behaviour|ai|role', read: v => String(v), options: () => _cmobWords() },
     weather:    { label:'weather', read: (v, w) => _cchoice(v, ['clear', ...Object.keys(_weatherControl)], w), options: () => ['clear', ...Object.keys(_weatherControl)] },
     skill:      { label:'skill', read: (v, w) => _cchoice(v, Object.keys(Skills.defs), w), options: () => Object.keys(Skills.defs) },
-    difficulty: { label:'difficulty', read: (v, w) => _cchoice(v, Object.keys(DIFFICULTY), w), options: () => Object.keys(DIFFICULTY) },
+    // (the levels the setting can be: Despair is only a new world's, from the New Game screen)
+    difficulty: { label:'difficulty', read: (v, w) => _cchoice(v, Difficulty.levels, w), options: () => Difficulty.levels },
     armorSet:   { label:'set', read: (v, w) => _cchoice(v, Object.keys(ARMOR_SETS), w), options: () => Object.keys(ARMOR_SETS) },
     hour:       { label:'hour|dawn|noon|dusk|midnight', options: () => TIME_NAMES,
                   read: (v, w) => typeof v === 'number' ? (v >= 0 && v <= 24 ? v : _cfail('console.err.range', { what: w, min: 0, max: 24 })) : _cchoice(v, TIME_NAMES, w) },
@@ -674,7 +680,7 @@ function _ccellText(c){
         nameOf(Theaya.biome[i]), `${Math.round(temperatureAt(c.x, c.y))}°C`];
     if(isWaterCell(i)) parts.push(T('console.cell.water', { n: _cfmt(Theaya.water[i] ?? 0), max: WATER_UNITS }));
     if(Theaya.foundations.has(i)) parts.push(T('console.cell.foundation', { kind: Theaya.foundations.get(i) }));
-    if(m) parts.push(T('console.cell.creature', { name: nameOf(m.type), hp: _cfmt(m.hp), max: m.def.hp }));
+    if(m) parts.push(T('console.cell.creature', { name: Mobs.nameOf(m), hp: _cfmt(m.hp), max: _cfmt(Mobs.maxHp(m)) }));
     return parts.join(' · ');
 }
 /** Block cells near the '@' place (default: the player) within its range (default r), whose block fits the filter. */
@@ -859,7 +865,7 @@ const CONSOLE_COMMANDS = {
             list: _cverb([], (a, ctx, sel) => {
                 const list = _cmobs(sel, ctx), pc = playerCell(), MAX = 40;
                 ctx.say(T('console.mobs.count', { what: _cmobsName(sel), n: list.length, all: Mobs.list.length }), CC.head);
-                for(const m of list.slice(0, MAX)) ctx.say('  ' + T('console.mobs.line', { name: nameOf(m.type), id: m.id, x: m.x, y: m.y, hp: _cfmt(m.hp), max: m.def.hp,
+                for(const m of list.slice(0, MAX)) ctx.say('  ' + T('console.mobs.line', { name: Mobs.nameOf(m), id: m.id, x: m.x, y: m.y, hp: _cfmt(m.hp), max: _cfmt(Mobs.maxHp(m)),
                     ai: m.ai, role: m.role ? ' · ' + m.role : '', dist: pc ? hexDist(m, pc) : '?' }), CC.info);
                 if(list.length > MAX) ctx.say('  ' + T('console.mobs.more', { n: list.length - MAX }), CC.dim);
                 return list.length;
@@ -878,9 +884,22 @@ const CONSOLE_COMMANDS = {
             }),
             heal: _cverb([], (a, ctx, sel) => {
                 const list = _cmobs(sel, ctx);
-                for(const m of list) m.hp = m.def.hp;
+                for(const m of list) m.hp = Mobs.maxHp(m);
                 ctx.say(T('console.mobs.healed', { n: list.length, what: _cmobsName(sel) }), list.length ? CC.ok : CC.warn);
                 return list.length;
+            }),
+            // A Growing Danger: evolve them now, as they would or into a kind of your choice (zombie.evolve, zombie.evolve[ghoul])
+            evolve: _cverb([['into', 'creature', null]], ([into], ctx, sel) => {
+                let n = 0;
+                for(const m of _cmobs(sel, ctx)){
+                    const opts = m.def.evolve ? Object.keys(m.def.evolve.into || {}) : [];
+                    if(into ? !opts.includes(into) : !opts.length) continue;
+                    const fit = Evolve.options(m).map(([id]) => id);
+                    if(Evolve.into(m, into || fit[Math.floor(Math.random() * fit.length)] || opts[Math.floor(Math.random() * opts.length)])) n++;
+                }
+                if(!n) _cfail('console.err.cantEvolve', { what: _cmobsName(sel) });
+                ctx.say(T('console.mobs.evolved', { n, what: _cmobsName(sel) }), CC.ok);
+                return n;
             }),
             spawn: _cverb([['count', 'count', 1]], ([n], ctx, sel) => {
                 const type = sel.head.tag ? null : sel.head.name;
@@ -1065,7 +1084,8 @@ const CONSOLE_COMMANDS = {
                     : T('console.game.cloudFailed', { why: SaveSlots.why(res) }), res === true ? CC.ok : CC.warn));
                 return true;
             }),
-            difficulty: _cval(() => Difficulty.id, v => Difficulty.set(v), 'difficulty'),
+            // (a Despair world's can't be changed, not even here: Difficulty.locked)
+            difficulty: _cval(() => Difficulty.id, v => { if(Difficulty.locked) _cfail('console.err.difficultyLocked'); Difficulty.set(v); }, 'difficulty'),
             version:    _cval(() => `${GAME_VERSION} "${GAME_VERSION_NAME}"`, null, 'text'),
             seed:       _cval(() => LAUNCH.seed, null, 'int'),
         },

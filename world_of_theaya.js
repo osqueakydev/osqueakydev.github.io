@@ -89,9 +89,11 @@ const Settings = {
     storageKey: 'theaya.settings',
     // doubleClickMs: see DoubleClick (0 = off); cursorSpeed: see Pad; difficulty: see Difficulty; padCursor / snapSpeed: see PadSnap; padDeadzone: see Pad.dead;
     // audioVolumes: Settings > Audio, sound tag -> its slider's % (see audioLevel; only the sliders that were moved); uiScale: see UiScale
+    // masterVolume: Settings > Audio's Master volume, % (see masterVolume)
     // autoPath: combat walks you into range of a creature you click (tickCombat); pathPreview: dots along the path you're walking (worldOverlay)
-    data: { language: null, doubleClickMs: 130, cursorSpeed: 900, difficulty: 'normal', padCursor: 'free', snapSpeed: 18, padDeadzone: 0.15, audioVolumes: {}, uiScale: 1,
-            autoPath: true, pathPreview: true },
+    // evolveBars: every enemy's evolution bar shows, not just the one you point at (drawMob); damageBars: see damageBars
+    data: { language: null, doubleClickMs: 130, cursorSpeed: 100, difficulty: 'normal', padCursor: 'snap', snapSpeed: 20, padDeadzone: 0.15, audioVolumes: {}, uiScale: 1,
+            masterVolume: 100, autoPath: true, pathPreview: true, evolveBars: false, damageBars: 'heart' },
     uiScaleRange: { min: 0.5, max: 2, step: 0.05, padStep: 0.1 },   // the HUD and menus' size (1 = 100%; the controller's D-pad: 10% a press)
     doubleClickRange: { min: 0, max: 500, step: 10 },
     cursorSpeedRange: { min: 200, max: 2000, step: 50 },   // the controller's cursor at full tilt, px per second
@@ -106,6 +108,12 @@ const Settings = {
     uiScale(){ return this.ranged('uiScale', this.uiScaleRange, 1); },
     autoPath(){ return this.data.autoPath !== false; },
     pathPreview(){ return this.data.pathPreview !== false; },
+    evolveBars(){ return this.data.evolveBars === true; },
+    /** The cracked blocks' damage bars (drawHeartDamage): 'off', 'heart' (inside a heart stone's repair radius) or 'always' (every cracked block). */
+    damageBarModes: ['off', 'heart', 'always'],
+    damageBars(){ return this.damageBarModes.includes(this.data.damageBars) ? this.data.damageBars : 'heart'; },
+    /** Sets a setting and saves it. */
+    set(key, v){ this.data[key] = v; this.save(); },
     /** Flips an on / off setting (on unless it's false) and saves it. */
     toggle(key){ this.data[key] = this.data[key] === false; this.save(); },
     /**
@@ -124,6 +132,17 @@ const Settings = {
         if(!a || typeof a !== 'object' || Array.isArray(a)) this.data.audioVolumes = {};
         this.data.audioVolumes[tag] = Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
     },
+    /**
+     * Settings > Audio's Master volume, 0..100 %: the loudest the game gets. Every sound is played at its own level
+     * (its tag's slider, its distance...) times this, on the same curve as the tag sliders (soundGain: 50% sounds
+     * about half as loud), through TheayaAudio.volume, so sounds already playing follow it too.
+     */
+    masterVolume(){ return this.ranged('masterVolume', this.audioRange, 100); },
+    setMasterVolume(v){
+        this.data.masterVolume = Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+        this.applyMasterVolume();
+    },
+    applyMasterVolume(){ TheayaAudio.volume = soundGain(this.masterVolume() / 100); },
     load(){ try{ Object.assign(this.data, JSON.parse(localStorage.getItem(this.storageKey) || '{}')); } catch(e){ /* private mode / file:// without storage */ } },
     save(){ try{ localStorage.setItem(this.storageKey, JSON.stringify(this.data)); } catch(e){} },
     setLanguage(id){
@@ -134,9 +153,10 @@ const Settings = {
     },
 };
 Settings.load();
+Settings.applyMasterVolume();
 
 /**
- * Difficulty (pause menu > Settings > Difficulty, saved as Settings.data.difficulty and in every save game).
+ * Difficulty (pause menu > Settings > General, or New Game; saved as Settings.data.difficulty and in every save game).
  * Lower levels soften the bad sides of the game and make the good ones more likely; higher ones do the opposite.
  * Each level is a table of multipliers (1 = normal):
  *   hunger, thirst   how fast they drain (tickSurvival)
@@ -151,17 +171,29 @@ Settings.load();
  *   camps            how many hostile structures (spec `hostile: true`, goblin camps) a new world gets
  *   enemyRespawn     how long hostile structures and their creatures take to come back (x days / seconds)
  *   outings          how long a camp waits between sending out parties to scout for you or hunt (x seconds, see OUTINGS)
+ *   danger           how much stronger enemies get as you level up (x DANGER's `per`)
+ *   evolve           how fast enemies gather experience toward their next evolution (x EVOLVE's gains)
  * The difficulty can be changed at any time; creatures already in the world keep the AI they were born with.
+ * Except Despair: Brutal's numbers and ONE life (see Despair below). It's picked only on the New Game screen, for that
+ * world, and is never the setting: a Despair world's difficulty can't be changed (the menus show it locked, and
+ * Difficulty.set refuses), and no other world can be made Despair afterwards.
  */
 const DIFFICULTY = {
-    easy:   { hunger: 0.6,  thirst: 0.6,  damage: 0.6,  regen: 1.4, spawns: 0.6, aiShift: -0.5, luck: 1.6, bad: 0.5,  camps: 0.6, enemyRespawn: 1.6,  outings: 1.5 },
-    normal: { hunger: 1,    thirst: 1,    damage: 1,    regen: 1,   spawns: 1,   aiShift: 0,    luck: 1,   bad: 1,    camps: 1,   enemyRespawn: 1,    outings: 1 },
-    hard:   { hunger: 1.25, thirst: 1.25, damage: 1.3,  regen: 0.8, spawns: 1.3, aiShift: 0.3,  luck: 0.8, bad: 1.3,  camps: 1.3, enemyRespawn: 0.75, outings: 0.8 },
-    brutal: { hunger: 1.5,  thirst: 1.5,  damage: 1.6,  regen: 0.6, spawns: 1.6, aiShift: 0.5,  luck: 0.65, bad: 1.6, camps: 1.6, enemyRespawn: 0.5,  outings: 0.6 },
+    easy:   { hunger: 0.6,  thirst: 0.6,  damage: 0.6,  regen: 1.4, spawns: 0.6, aiShift: -0.5, luck: 1.6, bad: 0.5,  camps: 0.6, enemyRespawn: 1.6,  outings: 1.5, danger: 0.7, evolve: 0.375 },
+    normal: { hunger: 1,    thirst: 1,    damage: 1,    regen: 1,   spawns: 1,   aiShift: 0,    luck: 1,   bad: 1,    camps: 1,   enemyRespawn: 1,    outings: 1,   danger: 1,   evolve: 0.625 },
+    hard:   { hunger: 1.25, thirst: 1.25, damage: 1.3,  regen: 0.8, spawns: 1.3, aiShift: 0.3,  luck: 0.8, bad: 1.3,  camps: 1.3, enemyRespawn: 0.75, outings: 0.8, danger: 1.2, evolve: 0.8125 },
+    brutal: { hunger: 1.5,  thirst: 1.5,  damage: 1.6,  regen: 0.6, spawns: 1.6, aiShift: 0.5,  luck: 0.65, bad: 1.6, camps: 1.6, enemyRespawn: 0.5,  outings: 0.6, danger: 1.4, evolve: 1 },
 };
+DIFFICULTY.despair = Object.assign({}, DIFFICULTY.brutal);   // the same as Brutal; what sets it apart is the one life (Despair)
 const Difficulty = {
-    levels: Object.keys(DIFFICULTY),
-    get id(){ const d = Settings.data.difficulty; return DIFFICULTY[d] ? d : 'normal'; },
+    levels: Object.keys(DIFFICULTY).filter(d => d !== 'despair'),   // the levels the setting can be (Despair is a new world's, see above)
+    get id(){
+        if(Despair.on) return 'despair';
+        const d = Settings.data.difficulty;
+        return DIFFICULTY[d] && d !== 'despair' ? d : 'normal';
+    },
+    /** A Despair world: its difficulty can't be changed. */
+    get locked(){ return Despair.on; },
     /** A multiplier of the current level (see DIFFICULTY). */
     mult(key){ const v = DIFFICULTY[this.id][key]; return Number.isFinite(v) ? v : (key === 'aiShift' ? 0 : 1); },
     /** A good chance (0..1) at this difficulty. */
@@ -175,13 +207,136 @@ const Difficulty = {
         if(s > 0) for(let k = 0; k < w.length - 1; k++){ const mv = w[k] * s; out[k] -= mv; out[k + 1] += mv; }
         return Object.fromEntries(levels.map((k, i) => [k, out[i]]));
     },
-    /** Pick a level (save = remember it between visits; a loaded save sets its own without a message). */
+    /** Pick a level (save = remember it between visits; a loaded save sets its own without a message). False when it
+     *  can't be: Despair (only a new world's), or anything in a Despair world. */
     set(id, save = true, quiet = false){
-        if(!DIFFICULTY[id]) return;
+        if(!this.levels.includes(id) || this.locked) return false;
         const was = this.id;
         Settings.data.difficulty = id;
         if(save) Settings.save();
         if(!quiet && was !== id && typeof notify === 'function') notify(T('notify.difficulty', { name: T('difficulty.' + id) }), '#ffd75e');
+        return true;
+    },
+};
+/**
+ * A Despair world (the difficulty above): Brutal, with one life. It's made from the New Game screen (the start link
+ * '#seed=<n>&despair', LAUNCH) or loaded from its save (data.difficulty 'despair', data.despair = { id, fallen }); begin()
+ * switches it on for this page before the world is generated. Every Despair world gets an id of its own, so its copies
+ * are known for the same world. When its player dies (tickSurvival -> die() instead of respawn) the world has fallen:
+ * the game ends on the game over screen (drawGameOver), the save is written once more with `fallen` in it and kept
+ * (the save lists show "Fell on day N"), and the id goes in Fallen, so any copy of it (a file downloaded earlier, an
+ * online slot or browser save from before) is refused (saveProblem / SaveSlots.problem). Nothing saves it after that.
+ */
+const Despair = {
+    on: false,       // this world is Despair
+    id: null,        // the world's own id
+    fallen: null,    // { day, by (who killed you: a creature's name, or null), at (ISO time) } once its one life is spent
+    over: false,     // the game over screen is up (the fallen save is written): the world stands still, nothing saves
+    overAt: 0,       // performance.now() when it went up (drawGameOver fades in)
+    saving: null,    // the fallen save's online copies (a promise, at most AutoSave.LEAVE_WAIT_MS), which Main Menu waits for
+    /** At load (after LAUNCH): a new Despair world, a Despair save being loaded, or neither. */
+    begin(launch){
+        if(launch.mode === 'new' && launch.despair) this.load({ id: this.newId() });
+        else if(launch.mode === 'load' && launch.save && launch.save.difficulty === 'despair') this.load(launch.save.despair);
+    },
+    /** Switch on from a save's `despair` ({ id, fallen }). */
+    load(d){
+        d = d && typeof d === 'object' ? d : {};
+        this.on = true;
+        this.id = typeof d.id === 'string' && d.id ? d.id : this.newId();
+        this.fallen = d.fallen && typeof d.fallen === 'object' ? d.fallen : null;
+    },
+    newId(){
+        const b = new Uint8Array(9);
+        try { crypto.getRandomValues(b); } catch(e){ for(let k = 0; k < b.length; k++) b[k] = Math.floor(Math.random() * 256); }
+        return Array.from(b, v => v.toString(16).padStart(2, '0')).join('');
+    },
+    /** What the save holds about it (SaveGame.capture), or undefined in any other world. */
+    capture(){ return this.on ? { id: this.id, fallen: this.fallen } : undefined; },
+    /** The player's one life is spent (tickSurvival): the world has fallen. */
+    die(){
+        if(!this.on || this.over) return;
+        const killer = typeof Mobs !== 'undefined' ? Afflict.killer() : null;
+        if(killer) Evolve.gain(killer, EVOLVE.killPlayer);
+        TheayaAudio.emit('die', 'player');
+        Act.job = null; Act.combat = null;
+        reelIn(true);
+        closeMenus();
+        GameUI.skillsOpen = false;
+        AdminConsole.hide();
+        player.health = 0;
+        this.fallen = { day: Math.max(1, Clock.dayIndex - Clock.startDay + 1), by: killer ? Mobs.nameOf(killer) : null, at: new Date().toISOString() };
+        const told = Fallen.add(this.id);   // (this browser at once, the account in the background)
+        // the save, once more, as it fell: kept in the save lists, but it can't be played again
+        const r = AutoSave.save(), copies = [told, r && r.cloud].filter(Boolean);
+        if(copies.length){
+            const done = Promise.race([Promise.all(copies), new Promise(res => setTimeout(res, AutoSave.LEAVE_WAIT_MS))]).catch(() => {});
+            this.saving = done;
+            done.then(() => { if(this.saving === done) this.saving = null; });
+        }
+        this.over = true;   // (from here on nothing saves it: AutoSave.can)
+        this.overAt = performance.now();
+        theayaScene.pause = true;
+        // reloading the page goes to the start menu now, not into a fresh copy of this world
+        try { history.replaceState(null, '', location.pathname + location.search); } catch(e){}
+    },
+    /** The account says this world has fallen already (on another device or copy; Fallen.sync): it ends here too. */
+    fallenElsewhere(){
+        if(!this.on || this.over || !Theaya.ready) return;
+        this.fallen = this.fallen || { day: null, by: null, at: null, elsewhere: true };
+        this.over = true;
+        this.overAt = performance.now();
+        theayaScene.pause = true;
+        closeMenus();
+        if(GameUI.paused) setPaused(false);
+        try { history.replaceState(null, '', location.pathname + location.search); } catch(e){}
+    },
+};
+/**
+ * The Despair worlds that have fallen: their ids, in this browser (localStorage KEY, shared by every copy of the game it
+ * runs) and, when signed in, on the account (its game settings, a key 'fallen.<id>' each, so two devices adding at once
+ * don't write over each other). The account's are copied in here when it's read (sync, after signing in), so the checks
+ * (has) need no request.
+ */
+const Fallen = {
+    KEY: 'theaya.fallen',
+    _ids: null,
+    ids(){
+        if(this._ids) return this._ids;
+        let list = [];
+        try { list = JSON.parse(localStorage.getItem(this.KEY) || '[]'); } catch(e){}
+        return this._ids = new Set(Array.isArray(list) ? list.filter(s => typeof s === 'string') : []);
+    },
+    has(id){ return typeof id === 'string' && !!id && this.ids().has(id); },
+    /** Note a fallen world here, and on the account. Returns the account's promise, or null. */
+    add(id){
+        if(!id) return null;
+        this.remember([id]);
+        const c = typeof TheayaOnline !== 'undefined' && TheayaOnline.client;
+        if(!c || !c.signedIn) return null;
+        return c.settings.setGame({ ['fallen.' + id]: this.fallen(id) })
+            .catch(e => console.warn("Despair: the account didn't take the fallen world:", e));
+    },
+    /** What the account keeps about a fallen world: the day it fell. */
+    fallen(id){ return id === Despair.id && Despair.fallen ? Despair.fallen.day || 1 : 1; },
+    remember(ids){
+        const set = this.ids();
+        let added = false;
+        for(const id of ids) if(typeof id === 'string' && id && !set.has(id)){ set.add(id); added = true; }
+        if(added) try { localStorage.setItem(this.KEY, JSON.stringify([...set])); } catch(e){}
+    },
+    /** Signed in: read the account's fallen worlds into this browser, and send it the ones only this browser knows. A
+     *  Despair world being played that the account knows has fallen ends (Despair.fallenElsewhere). */
+    async sync(){
+        const c = TheayaOnline.client;
+        if(!c || !c.signedIn) return;
+        let data = {};
+        try { data = await c.settings.getGame() || {}; } catch(e){ console.warn("Despair: the account's fallen worlds couldn't be read:", e); return; }
+        const there = Object.keys(data).filter(k => k.startsWith('fallen.')).map(k => k.slice(7));
+        this.remember(there);
+        const missing = [...this.ids()].filter(id => !there.includes(id));
+        if(missing.length) c.settings.setGame(Object.fromEntries(missing.map(id => ['fallen.' + id, 1]))).catch(() => {});
+        if(Despair.on && !Despair.fallen && this.has(Despair.id)) Despair.fallenElsewhere();
     },
 };
 
@@ -423,7 +578,7 @@ const _weatherControl = {
         lightning:0.5,       //strikes per minute (near the player)
         lightningDamage:3,   //health lost when it hits the player's cell
         intensity:1,
-        darkness:0.25,       //extra darkness while it storms
+        darkness:0.25,       //extra darkness while it storms (eased in and out over Weather.darkFade game minutes: Weather.darkness())
         shade:true,
     },
     hail:{
@@ -814,7 +969,7 @@ ItemComponent.register(Regeneration);
  */
 class Bandage extends ItemComponent {
     static id = 'bandage';
-    constructor(heal = 15, cooldown = 8){ super(); Object.assign(this, { heal, cooldown }); }
+    constructor(heal = 25, cooldown = 8){ super(); Object.assign(this, { heal, cooldown }); }
 }
 ItemComponent.register(Bandage);
 
@@ -1958,12 +2113,15 @@ function setGround(x, y, ground){
     if(groundTypes[ground].water){ Theaya.water[i] = Theaya.water[i] || 1; Theaya.mud.delete(i); Theaya.puddles.delete(i); Theaya.snow.delete(i); }
     syncCell(x, y);
 }
+/** No creature comes into the world in cell (x, y) on its own (spawns, packs, camps, summons, hatching): farmland. */
+function noSpawnAt(x, y){ const d = blockDefAt(x, y); return !!d && d.kind === 'farmland'; }
 /** The block in a cell is a container that still holds items. */
 function containerBusy(b){
     if(!b) return false;
     if(b.box) return !b.box.isEmpty;
     if(b.cask) return !(b.cask.isEmpty && b.tap.isEmpty && b.bottles.isEmpty);   // fermentation barrel: empty it first
     if(b.intake) return !b.intake.isEmpty;   // farmland: take the bucket out first (its seeds drop when it's dug up)
+    if(b.anvil) return !b.anvil.isEmpty;     // anvil: take the items out first
     if(b.input) return !(b.input.isEmpty && b.fuel.isEmpty && b.output.isEmpty);
     return false;
 }
@@ -2079,6 +2237,7 @@ const SURVIVAL = {
     thirstRate: 0.06,     // per second
     regenRate:  0.2,      // health per second while well fed and watered
     regenAbove: 70,       // hunger and thirst must both be at least this to regenerate
+    regenCalm:  10,       // ...and no health lost for this many seconds (any loss: hits, bleeding, poison, starving; tickSurvival)
     saturationMax: 20,
     sip: 15,              // thirst restored per canteen sip
     hotAbove: 30,         // above this temperature thirst drains faster...
@@ -2136,9 +2295,31 @@ const DEATH = {
     perLevel: 0.1,
     perSkillLoss: 1,
     maxSkillLoss: 5,
+    levelOneChance: 0.03,  // the odds that a skill loss takes a level-1 skill away altogether (else it lowers one above level 1, or spares you)
+    shield: 5,             // seconds you can't be hurt or seen after respawning with an enemy within shieldNear cells (SpawnShield)
+    shieldNear: 12,
     hunger: [45, 60],      // hunger and thirst you wake up with (random in [min, max])
     thirst: [40, 55],
     lossToastMs: 9000,     // the "skills weakened" toast stays this long
+};
+/**
+ * A Despair world's health bar (drawStats; Despair in section 1): darker red, and below `shakeBelow` of your max health
+ * it trembles, `shakeMin` px at that point growing to `shakeMax` px near 0.
+ * Below `flashBelow` the screen's edges pulse red (DespairFlash, under the HUD): each pulse takes flashPeriod[0] s at that
+ * point down to flashPeriod[1] s near 0, and its strength (the red's opacity at the edge) grows from flashAlpha[0] to
+ * flashAlpha[1]. The red starts `flashInner` of the way from the middle of the screen to its edge.
+ */
+const DESPAIR_HUD = {
+    health: '#8e1c1c',     // the bar's colour (in any other world '#e05555')
+    shakeBelow: 0.45,
+    shakeMin: 0.7,
+    shakeMax: 2,
+    shakeSpeed: 16,        // how fast it trembles
+    flashBelow: 0.35,
+    flashPeriod: [1.4, 0.7],
+    flashAlpha: [0.3, 0.6],
+    flashInner: 0.68,
+    flashColor: [190, 12, 12],
 };
 /**
  * Fishing (see "Fishing" in section 7). A fishing rod's stats come from the tier of the metal its hook is made of
@@ -2196,9 +2377,10 @@ const FLOOR_STOCK = {
     regenDays: 1,    // in game days for a dug cell to regrow 1 resource
 };
 const FLOOR_DIGS = {
-    cave:   { item:'stone', tool:'pickaxe', tag:'stone', byHand:false, scale:1,   what:'stone' },
-    desert: { item:'sand',  tool:'shovel',  tag:'sand',  byHand:true,  scale:0.6, what:'sand' },
-    other:  { item:'dirt',  tool:'shovel',  tag:'dirt',  byHand:true,  scale:0.6, what:'dirt' },
+    // name: the floor is called that block (groundName); breaks: digging it sounds like breaking that block (#entity.break[#stone])
+    cave:   { item:'stone', tool:'pickaxe', tag:'stone', byHand:false, scale:1,   what:'stone', name:'stone', breaks:'stone' },
+    desert: { item:'sand',  tool:'shovel',  tag:'sand',  byHand:true,  scale:0.6, what:'sand', name:'sand', breaks:'sand' },
+    other:  { item:'dirt',  tool:'shovel',  tag:'dirt',  byHand:true,  scale:0.6, what:'dirt', name:'dirt', breaks:'dirt' },
 };
 
 /** Laying a foundation (see "Foundations" in section 7): what it takes, and its kinds. */
@@ -2327,7 +2509,7 @@ const HEART_STONE = {
 /** How many eggs one pile (the 'egg' block chickens lay on: Mobs.layTick) holds. A full pile takes no more until you pick it up. */
 const EGGS = { perCell: 9 };
 
-const BANDAGE = { heal: 15, cooldown: 8 };   // health restored, seconds before the next bandage can be used
+const BANDAGE = { heal: 25, cooldown: 8 };   // health restored, seconds before the next bandage can be used
 
 /**
  * Fermentation barrel (1.1.6 "Food for the Journey"): ages food, one stack per slot, each slot on its own timer.
@@ -2376,7 +2558,7 @@ const SALT = { chance: 0.06 };
  */
 const STACK = { resource: 100, food: 25, building: 50 };
 const BUILDING_KINDS = ['station', 'door', 'torch', 'lamp', 'boat'];   // everything else placeable (walls, glass, planks, saplings, soil...) is a resource
-const STACK_OF = {};   // single items that differ from their category: filled by the specs' `stack` and ELEMENT_EDITS (glass 16, bottles 16, bandages 16...)
+const STACK_OF = {};   // single items that differ from their category: filled by the specs' `stack` and ELEMENT_EDITS 
 
 const BUILT_KINDS = ['station', 'wall', 'door', 'fence', 'glass', 'planks', 'torch', 'lamp', 'farmland', 'boat'];   // kinds that count as "built by the player" (see `built`)
 
@@ -2825,14 +3007,15 @@ const SIEGE = {
 };
 
 /**
- * Hostile spawning: caps, seconds between spawn tries, min / max cells from the player, light
- * level that counts as dark, sun damage. `memory` = seconds a hostile keeps chasing after it
- * loses sight of you, `giveUp` = it stops when you're further than this many cells.
- * Orcs: `orcChance` per spawn try in daylight (every spawnEvery s), at most `maxOrcs` at once.
+ * Hostile spawning: seconds between spawn tries, min / max cells from the player, light level that counts as dark, sun
+ * damage (x a dark creature's own `sunBurn`). `memory` = seconds a hostile keeps chasing after it loses sight of you,
+ * `giveUp` = it stops when you're further than this many cells.
+ * Which hostiles come, where, when and how many is each creature spec's `biomes` and `spawn` (zombies at night and in
+ * caves, rare orcs by day, slimes, spiders in caves, wolf packs in forests, kobolds in the cold; see Mobs.spawnHostiles).
  * Nothing hostile spawns near a torch (TORCH.safe cells) or a lit forge (3 cells).
  */
-const HOSTILE = { maxNight: 10, maxCave: 5, spawnEvery: 4, minDist: 8, maxDist: 16, darkLight: 0.35, sunBurn: 4,
-                  memory: 30, giveUp: 6, orcChance: 0.006, maxOrcs: 5,
+const HOSTILE = { spawnEvery: 4, minDist: 8, maxDist: 16, darkLight: 0.35, sunBurn: 4,
+                  memory: 30, giveUp: 6,
                   regenDelay: 10,    // every enemy (hostile / neutral) heals after this many seconds without taking damage (hits or sunburn)...
                   regenRate: 0.05 }; // ...this share of their max hp per second (sunburn stops it too)
 /**
@@ -2861,7 +3044,9 @@ const MOB_AI = {
     fleeWithin: 4,       // smart: backs off when its damage per second would kill it within this many seconds,
     fleeHits: 2,         // ...or when this many hits like your last one would kill it (it backs off with a hit to spare;
                          //    group creatures fall back at this too, see GROUP.retreatAt)...
-    hurtWary: 7,         // smart: while it's hurt and backing off it keeps at least this many cells from you (more than its sight:
+    evolveCaution: 2,    // ...both x this when it's one payout from evolving (Evolve.close): it has its evolution to lose
+                         //    (a genius then keeps away from you altogether, see geniusDecide)
+    hurtWary: 7,        // smart: while it's hurt and backing off it keeps at least this many cells from you (more than its sight:
                          //    it doesn't wait for you to walk up to it)
     escapeSpeed: 1.3,    // smart+: while getting away from you it sprints at least this share of your walking speed,
                          //    so a creature that runs isn't simply caught and cut down (cornered, it still fights)
@@ -2898,8 +3083,12 @@ const MOB_AI = {
  *            Once it's `safeDist` cells from you (and out of your bow's range or behind cover) it waits there,
  *            watching you, until it's back to FULL health (HOSTILE.regenDelay / regenRate); only then does it
  *            hunt you again, waiting for an opening first. While it gets away it sprints (MOB_AI.escapeSpeed).
- *            It hits back only when it's cornered next to you (`caughtHits` hits without letting up for
- *            `shakeOff` seconds with no way out, or simply no step away).
+ *            It hits back when it's cornered next to you (`caughtHits` hits without letting up for
+ *            `shakeOff` seconds with no way out, or simply no step away). While you come after it (Mobs.huntedBy:
+ *            you set out to attack it, or walk toward it) it never stands and waits: in your weapon's reach of it
+ *            (next to you; anywhere you could shoot it with a bow) it turns on you, else it keeps backing off, and
+ *            with nowhere left to go it comes at you (Mobs.huntedThink). So does a smart one backing off to heal
+ *            (selfPreserve) and a genius group one that fell back (groupThink).
  */
 const GENIUS = {
     reaction: [0.2, 0.4],
@@ -2907,6 +3096,18 @@ const GENIUS = {
     patience: [5, 12], stalkDist: 3, weakAt: 0.5, busyRange: 2,
     safeDist: 5, caveRange: 12, caughtHits: 2, shakeOff: 2.5,
 };
+/**
+ * Taking cover from your arrows (Mobs.coverThink): a smart or genius hostile hit by one of your arrows (or a water
+ * balloon) gets out of your line of fire. m.shotAt (Mobs.now) marks it. It makes for the nearest cell (within `search`
+ * cells' walk) where a block stops your arrows (hasLineOfSight) or that's past your bow's range + 1, keeping more than
+ * `close` cells from you, waits there facing you, and comes back for you once you put the bow away (anything that
+ * isn't ranged in your hand), come within `close` cells, or it loses track of you (while it takes cover it keeps track of
+ * you `keep` cells further than HOSTILE.giveUp, so out of your bow's range isn't out of its mind). Never: dumb ones, relentless ones
+ * (wraiths), archers and casters (they shoot back), and one already falling back to heal (its own plans cover that).
+ * A group creature (GROUP) with a friend of its group after you too charges you instead (it musters no longer and runs
+ * at you, MOB_AI's running speed, for `charge` s); a lone one takes cover like the others.
+ */
+const COVER = { close: 3, search: 8, limit: 220, recheck: 1, charge: 6, keep: 4 };
 /**
  * Group tactics: creatures with teamwork:'group' (goblins, orcs; see Mobs.groupThink). They replace a creature's
  * own self-preservation (MOB_AI's backing off); its AI level still decides how well it finds its way.
@@ -2966,6 +3167,17 @@ const ARMED = {
  *             pass through each other (Mobs.canEnter). A dumb creature plans straight through anyone and only steps
  *             around one it can't pass when it bumps into it (Mobs.canRoute).
  */
+/**
+ * The honorable rule (a creature spec's `honorable`: liches; Mobs.honorJoins / interrupted). Rivals (`rivals`) settle
+ * things between themselves, never in someone else's fight:
+ *   joining in    one that sees a rival already fighting someone else (you, or another creature) doesn't go for that
+ *                 rival: it joins the rival against whoever it's fighting. Against you it keeps track of you `reach`
+ *                 cells past HOSTILE.giveUp for HUNT.memory s (Mobs.hunting), so it comes from as far as it saw the fight.
+ *   interrupted   two rivals fighting each other that you (Mobs.hurt) or another creature (Mobs.injure) hurt stop fighting
+ *                 each other, and both turn on the one who interrupted them.
+ * Once that fight is over (you're gone, the creature is dead or forgotten) they go back to their rivalry.
+ */
+const HONOR = { reach: 6 };
 const HUNT = {
     near: 3, lookEvery: 0.5, memory: 8, giveUp: 12,
     partyRange: 4, odds: 1.5,
@@ -3014,12 +3226,15 @@ const OUTINGS = {
  *             action's `cooldown`: milking a cow; the time between eggs: a chicken's `lays.every`) is as it's written at
  *             0 happiness (a wild one) and shrinks evenly to `harvestAtFull` of that at 100 (0.4: 2.5 times as often).
  *             It counts from the last harvest with the happiness it has now, so feeding it shortens the wait at once.
+ *   healing   at `regenAt` happiness (100) a cow or chicken heals as an enemy does (HOSTILE.regenDelay / regenRate:
+ *             5% of its health a second, 10 s after it was last hurt). A boar, neutral, heals that way at any happiness.
  */
 const LIVESTOCK = {
     perFeed: 20, feedEvery: 45, tameAt: 100, wildAt: 25,
     follow: 6, followDist: 2,
     hitLoss: 25, witness: 3, witnessShare: 0.4, killLoss: 60,
     harvestAtFull: 0.4,
+    regenAt: 100,   // livestock this happy heals like an enemy does (HOSTILE.regenDelay / regenRate); a boar, neutral, always does
 };
 
 /**
@@ -3028,6 +3243,179 @@ const LIVESTOCK = {
  * check alone (inAttackRange) would let you keep hitting one that is already running away from the cell next to you.
  */
 const MELEE_REACH = HEX_W * 1.15;
+
+
+/* ----- A Growing Danger (1.1.7): enemies that grow with you ----- */
+/**
+ * Enemies grow stronger as you level up (Danger, section 7). Every hostile creature has a level of its own, m.lv: your
+ * level when it came into the world. It catches up with yours every `catchUp` s while it isn't fighting, keeping its
+ * share of health. Its max health, its damage and the xp it gives you are its spec's values x
+ *     1 + per x (lv - 1)^curve      (at most `max`)
+ * where per = the row's `per` x the difficulty's `danger` x the gamerule entity.scaling (0 = they never grow). A curve
+ * below 1 makes them grow slower than you do. Health: x1.31 at level 10, x1.75 at level 30, x2.11 at level 50 (and you
+ * get health, skills and better gear on the way). Passive and neutral animals don't grow.
+ */
+const DANGER = {
+    hp:     { per: 0.06, curve: 0.75, max: 3 },
+    damage: { per: 0.04, curve: 0.75, max: 2.5 },
+    xp:     { per: 0.04, curve: 0.75, max: 2.5 },
+    catchUp: 20,
+};
+/**
+ * Enemy experience and evolutions (Evolve, section 7). A hostile creature whose spec has `evolve: { xp, into }` gathers
+ * experience (m.exp: the purple bar under its health) and, once it has `xp` of it, evolves into one of `into` (see the
+ * creature template, __customDefine). An evolution never spawns on its own: it has to grow out of another creature.
+ * It gains:
+ *   perMinute    for every minute it lives
+ *   hitSurvived  once it has gone `hitWait` s without a hit from you after living through your hits (one payout however
+ *                many hits came before), and `escaped` when it heals back to full after you hurt it. One payout away from
+ *                evolving (Evolve.close), a smart one backs off from you sooner (MOB_AI.evolveCaution) and a genius keeps
+ *                away from you until it has evolved
+ *   killPlayer   when it kills you (it hurt you within `killWindow` s of your death; bleeding or burning it gave you counts)
+ *   killPrey     when it kills another creature, + `preyShare` x that creature's own xp (goblins, wolves, slimes and
+ *                vampires hunt animals; liches fight liches)
+ *   plant        for every plant a slime eats
+ * All of it x the difficulty's `evolve` x the gamerule entity.evolution (0 = they never evolve).
+ *   minLevel     your level before anything can evolve into tier 1 / 2 / 3 (index = the tier it becomes). Until then it
+ *                waits, its bar full
+ *   notice       you're told when one evolves within this many cells of you, in sight
+ *   rise         a spec with `rises: { from, chance }` (the wraith) rises this many seconds after one of `from` died
+ */
+const EVOLVE = {
+    perMinute: 1, hitSurvived: 25, hitWait: 5, escaped: 15,
+    killPlayer: 60, killWindow: 4,
+    killPrey: 15, preyShare: 0.25,
+    plant: 4,
+    minLevel: [0, 8, 15, 20],
+    notice: 12,
+    rise: 3,
+};
+/**
+ * Afflictions: what creatures' special attacks do to you (player.effects, see Afflict in section 7). Your stats panel
+ * lists them while they last.
+ *   bleed    `dps` health a second until a bandage stops it (or `max` s go by)
+ *   burn     `dps` for `secs`; water puts it out (rain, or standing in a boat / next to water)
+ *   chill    you walk at `slow` x your speed for `secs`
+ *   stun     you walk at `slow` x your speed for `secs` (dazed by a blow: the orcs' slam, 0.25 = 75% slower)
+ *   true_stun  you can't attack at all for `secs` (melee, bows, water balloons, bucket splashes; walking is untouched).
+ *            The orc, berserker and warlord's slam gives it with stun (`effect: ['stun', 'true_stun']`); a big banner
+ *            in the middle of the screen says so while it lasts (drawStunBanner)
+ *   root     you can't walk for `secs` (webs, ice)
+ *   poison   the poison bad food gives (player.poison): `dps` for `secs` (another dose adds time, not damage)
+ *   weaken   your hits do `mult` x their damage for `secs`
+ *   corrode  every piece of armor you wear loses `wear` more durability
+ * A special's `effect` names one ('bleed'), or changes its numbers for that attack: { kind:'bleed', dps: 0.8 }, or is a
+ * list of them, all given together (['stun', 'true_stun']).
+ */
+const AFFLICTIONS = {
+    bleed:   { dps: 0.6, /*max: 120*/ },
+    burn:    { dps: 2, secs: 5 },
+    chill:   { slow: 0.6, secs: 4 },
+    stun:    { slow: 0.25, secs: 4 },
+    true_stun: { secs: 2 },
+    root:    { secs: 2 },
+    poison:  { dps: 1.5, secs: 8 },
+    weaken:  { mult: 0.75, secs: 8 },
+    corrode: { wear: 6 },
+};
+/**
+ * Special attacks: a creature spec's `specials`, a list of { kind, cooldown, when, ... } (MobSkills, section 7). Every
+ * evolved creature has at least one, and the orc has its Slam. One is used when its cooldown is over and its `when`
+ * holds (a trigger, or a list of them: any one will do):
+ *   'near'        you're within its `range` (cells, or [min, max])           'fight'   it's after you
+ *   'flee'        you're running from it, within its range + 2 (you move away faster than MOB_AI.awaySpeed of its speed)
+ *   'burst'       it lost `burst` of its max health within the last MOB_AI.dpsWindow seconds
+ *   'healthy'     your health is at least `healthy` of your max            'untargeted'  you aren't attacking it
+ *   'hurt'        its own health is below the special's `below` (a share)   'escape'      it's getting away from you
+ *   'ally'        a friend of its within its range is below the special's `below`
+ * `kinds` holds every kind's defaults (a spec only writes what it changes):
+ *   cone      an area attack in front of it: every cell within `range` cells and `angle` degrees of where it faces
+ *             (180: all around it). It shows where it lands for `windup` s (time to get out), then hits for `damage` x
+ *             its own hit, with `effect` (an AFFLICTIONS kind, or { kind, ...its numbers })
+ *   bolt      shoots at you from `range` [min, max] cells with a clear line: `damage` x its hit and `effect`, missing
+ *             `miss` of the time. `caster: true` makes the bolt its weapon: it keeps its distance like an archer
+ *   strike    its next hit does `damage` x and carries `effect` (`pierce`: straight through your armor)
+ *   charge    from `range` [min, max] cells it rushes at you at `speed` x its own and hits for `damage` x when it gets there
+ *   heal      heals the most hurt of itself and its friends within `range` cells by `amount` of their max health
+ *   selfheal  below `below` of its health: heals `amount` of it at once and `regen` health a second for `for` s
+ *   rage      (always on, no cooldown) below `below` of its health: `damage` x its hits, `speed` x as fast a swing, and it
+ *             takes `taken` x the damage
+ *   warcry    its friends within `range` cells come for you, hitting `damage` x as hard for `for` s
+ *   summon    `count` of `type` climb out of the ground next to it (at most `max` alive at once); they crumble after `life` s
+ *   blink     it vanishes and comes back `range` cells away: `behind` you, or away from you
+ *   transform it turns into its `form` for `for` s while it gets away (a vampire's bat: flies over everything at `speed` x
+ *             its own, can't bite)
+ */
+const SPECIALS = {
+    burst: 0.3, healthy: 0.7, boltMs: 240,
+    kinds: {
+        cone:      { when:'near',   cooldown: 7,  range: 3, angle: 35, damage: 1.3, windup: 0.6 },
+        bolt:      { when:'near',   cooldown: 4,  range: [2, 6], damage: 1, miss: 0.15, color:'#c9a0ff' },
+        strike:    { when:'fight',  cooldown: 8,  damage: 1 },
+        charge:    { when:'near',   cooldown: 9,  range: [2, 4], speed: 2.4, damage: 1.5 },
+        heal:      { when:'ally',   cooldown: 9,  range: 5, amount: 0.25, below: 0.6 },
+        selfheal:  { when:'hurt',   cooldown: 30, below: 0.2, amount: 0.35, regen: 5, for: 30 },
+        rage:      { below: 0.5, damage: 1.5, speed: 1.4, taken: 1.25 },
+        warcry:    { when:'fight',  cooldown: 25, range: 7, damage: 1.3, for: 12 },
+        summon:    { when:'fight',  cooldown: 35, type:'zombie', count: 2, max: 4, life: 90 },
+        blink:     { when:'hurt',   cooldown: 15, range: 4, below: 0.5, behind: false },
+        transform: { when:'escape', cooldown: 20, form:'bat', for: 8, speed: 1.8 },
+    },
+};
+/**
+ * Factions: creatures that fight on the same side (a spec's `faction`). Group creatures (teamwork:'group') call, muster
+ * and cover for every friend of their faction, not just their own kind: an orc near a goblin camp joins its goblins.
+ * Without a faction a creature's friends are its own kind. A spec's `group: { callRange, musterSize }` changes GROUP's
+ * numbers for it (skeletons keep to small groups).
+ * Taming: a creature whose spec has `tamedBy` (wolves: 'goblin') can be tamed by that kind (or one evolved from it): a
+ * wild one within `range` cells of one that lives in a camp, neither of them fighting, joins that camp at `chance` a
+ * second, at most `max` per camp. From then on it fights for its new friends (m.tamer, m.home), and hunts nothing on its
+ * own: it joins what they fight (Mobs.preys, helpFriend). While a camp has room for another, its creatures don't hunt
+ * the ones they could tame (Mobs.canTame), and a scouting party that sees one walks up to it to tame it (outingThink).
+ * You're told within `notice` cells.
+ */
+const TAMING = { range: 3, chance: 0.08, max: 3, notice: 16 };
+/**
+ * Structures placed `near` a biome (the kobold fort by a cave mouth, see the structure template): the relative odds that
+ * the next spot tried is at the nearest distance there is, one cell further, two cells further (and anything further).
+ * 4 : 2 : 1.5 = right outside about half the time, a cell further out a quarter, two cells the rest (Structures.byDistance).
+ */
+const NEAR_BANDS = [4, 2, 1.5];
+/**
+ * Queens (spider nests, see the 'spider_nest' structure and Queens in section 7). A creatures entry with `queen: true`
+ * makes one of its creatures the queen (m.queen): only one per nest, and she stays queen when she evolves. Her numbers
+ * are her kind's x these (Queens.mult): health, damage, speed, the cooldowns of her specials, how fast she heals and how
+ * long she waits before healing, how big she's drawn (with a crown).
+ *   guard       she comes after you when you fight a spider of her nest within this many cells of her
+ *   layDays     she lays an egg sac (`sac`, a block) on her nest every this many game days (a month)
+ *   hatchDays   a sac hatches after this many game days into `brood` [min, max] spiders of her family's first kind
+ *   queenChance the odds that one of a sac's hatchlings is a new queen (0.05%): she leaves to found a nest at least
+ *               `foundDist` cells away; with no spot for one anywhere (after `foundTries` looks, `foundTime` creature-
+ *               seconds of walking each) she becomes a Matriarch instead
+ *   matriarch   a queen with no nest: no more sacs, her numbers x these on top of a queen's, and the `bolt` special
+ *               (a web that roots you); she roams the caves
+ *   sacXp       experience for breaking a sac: [at 0%, at 100%] of the way to hatching
+ */
+const QUEEN = {
+    hp: 2, damage: 1.25, speed: 0.8, cooldown: 0.5, regenRate: 1.5, regenDelay: 0.75, size: 1.3,
+    guard: 6, layDays: 28, hatchDays: 5, brood: [2, 4], queenChance: 0.0005, foundDist: 12, foundTries: 3, foundTime: 300,
+    sac: 'spider_egg_sac', sacXp: [4, 30], nest: 'spider_nest',
+    matriarch: { hp: 2, damage: 1.5,
+                 bolt: { kind:'bolt', name:'web', key:'matriarch_web', range:[2, 5], damage:0.4, effect:'root', cooldown:10, color:'#f0f0f0' } },
+};
+/**
+ * The anvil (Anvil, section 7): repairs tools, weapons and armor. With the material the item is made of (the input its
+ * recipe takes most of, sticks aside: ingots, planks, leather, thread), each unit restores 1 / (how many of it the recipe
+ * takes) of the item's first max durability; or with a second one of the same item, whose durability (+ combineBonus of
+ * the first max) is added. Like worn gear in Rust, every repair wears the item for good: `wear` of what it restored comes
+ * off its max durability (shown red on its bar), never below `minMax` of its first max.
+ */
+const ANVIL = { wear: 0.2, combineBonus: 0.05, minMax: 0.1 };
+/** Fertilizer on a farmland cell (fertilize): its seedlings grow `mult` as fast for `days` game days (b.fertUntil, the game
+ *  clock). Using another while it's on starts the time over; it doesn't add up. */
+const FERTILIZER = { mult: 1.25, days: 1 };
+/** How much a cobweb slows whoever goes through it (the player, and every creature but a spider: `webWalker`). */
+const WEB_SLOW = 0.4;
 
 
 
@@ -3091,7 +3479,9 @@ const __customDefine = {
     stack:100,      //stack size. Leave it out: the category rule decides (STACK: resources 100, food 25, building blocks 50).
                     //  Tools, weapons, armor, canteens and buckets never stack. An item made in a loop (a table family,
                     //  a crop's produce or seeds) gets its own through ELEMENT_EDITS (below this template)
-    tags:[],        //the item's tags. A recipe input '#tag' accepts any item with that tag ('#planks', '#cooked_meat'...)
+    tags:[],        //the item's tags. A recipe input '#tag' accepts any item with that tag ('#planks', '#cooked_meat'...).
+                    //  A block answers to its plain tags too, in sound triggers and console commands, even one with no item
+                    //  (item:false): tags:['campfire', '#dirt'] -> block[#campfire]
                     //  special tags: 'drink' (food is drunk, not eaten), 'fine_food', 'fuel', 'light'...
                     //  An entry written with '#' is the BLOCK's type instead of an item tag (one per block): tags:['wall', '#stone']
                     //  = an item tagged 'wall' that places a stone-type block. The type is what tools work on (a tool's
@@ -3273,6 +3663,8 @@ const __customDefine = {
             */
         ],
         dropsFor: null,     //b => drop list from the block's state (an egg clutch gives b.count eggs). Overrides `drop`
+        xpFor: null,        //b => experience for breaking it, from its state (a spider's egg sac: more the closer it was to hatching)
+        slow: null,         //0..1: walking through it goes at this share of the speed (a cobweb: WEB_SLOW; not a creature with webWalker)
         grow: null,         //{ into:'<block id>', seconds }: turns into another block over time (saplings)
         init: null,         //b => {...}: fills in a new block's state
         placeState: null,   //() => state given to the block when the player places it
@@ -3347,7 +3739,25 @@ const __customDefine = {
         cooldown:1.8,       //seconds between hits
         skittish:0,         //passive: runs when you come within this many cells (sneaking shortens it)
         dark:false,         //true = a creature of the dark: burns in the sun, keeps to caves in daylight
-        biomes:['forest'],  //where it spawns
+        sunBurn:1,          //dark ones: x the sun's damage (HOSTILE.sunBurn). 0.5 = it takes half, 0 = it doesn't burn (it still
+                            //  keeps to caves in daylight: spiders), 50 = the sun is the end of it (ghosts)
+        sunShy:false,       //dark ones: true = it never steps out of a cave into the sun, not even after you (ghosts): it waits
+                            //  at the cave's edge while the sun is out, and one caught out in the sun gives up the chase
+        climbs:false,       //true = it climbs over natural terrain (stone, ore, trees, soil: isNaturalBlock), never over what's built (spiders)
+        webWalker:false,    //true = cobwebs don't slow it (WEB_SLOW; spiders)
+        relentless:false,   //true = it never backs off from you, however hurt it is and whatever its AI (wraiths): no falling
+                            //  back to heal, no waiting for an opening. A dark one still turns back from the sun as a smart one does
+        biomes:['forest'],  //where it spawns. An evolution (tier 1+) never spawns: its biomes are where a creature can evolve into it
+        spawn:{             //hostiles: how it comes into the world on its own (see Mobs.spawnHostiles), every HOSTILE.spawnEvery s
+            when:'dark',    //'dark' (on the surface at night, any time in a cave) | 'night' | 'day' | 'any'
+            cap:{ surface:10, cave:5 }, //at most this many of its family (it and everything evolved from it) there at once, x the
+                            //  difficulty's `spawns` (a plain number counts them everywhere)
+            chance:1,       //chance per try
+            pack:[1,1],     //how many come together: [min, max]. A pack comes whole (never fewer than min): it waits until the
+                            //  cap and the gamerules leave room for min of them and there are enough free cells for it
+            cold:null,      //a temperature (°C): only where it's this cold or colder (kobolds come with the winter)
+            notice:'',      //text key said when one comes ('combat.orcNear')
+        },
         count:4,            //how many a world keeps of it (animals are topped back up to this)
         xp:60,              //xp for killing it
         ai:'dumb',          //'dumb' | 'smart' | 'genius', or odds per level rolled for each one: { dumb:70, smart:25, genius:5 } (see MOB_AI)
@@ -3386,8 +3796,54 @@ const __customDefine = {
                 },
                 result:{ item:'milk_bucket', count:1 }, //what the player gets
                 cooldown:60,        //seconds before the same creature can be used again (livestock: fewer the happier it is)
+                moment:'milk',      //an AUDIO_MOMENTS step it reports on the creature (sound triggers: cow.milk[bucket])
             },
         },
+        //enemies (1.1.7 "A Growing Danger": they grow with your level, see DANGER, and evolve, see EVOLVE)
+        tier:0,             //its place in its evolution tree: 0 = it spawns, 1..3 = it evolved (shown as stars over it)
+        evolve:{            //what it can become once it has `xp` experience (m.exp)
+            xp:100,
+            into:{          //each option: its weight, or { weight, ai:['smart','genius'] (only a creature of that AI level),
+                            //  cold / hot: °C (only where it's at most / at least that warm) }. Only options whose `biomes`
+                            //  hold where it stands count; with none, it waits
+                ghoul:1, skeleton:1,
+            },
+        },
+        keepAi:true,        //an evolution keeps the AI the creature had (when its `ai` odds allow it); false = it rolls a new one
+        names:{ genius:'ghast' }, //another name for one of an AI level (a ghoul with the genius AI is a Ghast: THEAYA_NAMES.ghast)
+        faction:'',         //who it fights alongside (see TAMING / factions): 'greenskin' = orcs and goblins together
+        group:{ callRange:5, musterSize:2 }, //group creatures: its own GROUP numbers
+        undead:false,       //true = undead (a lich raises them, a wraith may rise where one dies)
+        specials:[          //its special attacks (see SPECIALS: every kind, its defaults and the triggers)
+            { kind:'cone', name:'slam', range:3, angle:35, damage:1.4, effect:['stun', 'true_stun'], cooldown:7, when:['flee', 'burst'] },
+            { kind:'strike', name:'bleed', effect:'bleed', cooldown:12, when:['healthy', 'untargeted'] },
+        ],
+        nightSight:1,       //x its sight at night
+        stealth:0,          //cells: from further than this it's hard to see (drawn faint)
+        phase:false,        //true = it passes through every block (ghosts), but never into water
+        immune:{ physical:0, except:'cobalt', weak:1 }, //your hits do `physical` x damage, unless your weapon / arrow is made of
+                            //  `except` (then `weak` x: a cobalt sword hurts a ghost)
+        water:{ splash:0.5, cell:1 }, //water hurts it: a bucket thrown on it takes `splash` of its max health, and standing in
+                            //  water `cell` of it a second (it keeps out of water)
+        blood:{ max:100, start:60, drain:0.5, feed:1, starve:1.5, hungry:40 }, //a vampire's blood: it drains `drain` a second,
+                            //  its bites give `feed` x their damage; at 0 it loses `starve` health a second. Below `hungry` it hunts
+        lifesteal:0,        //its bites heal it by this share of their damage
+        eatsPlants:{ every:[8, 16] }, //slimes: now and then it eats a plant next to it (wild plants, ferns, saplings, crops)
+        hunts:['rabbit'],   //(see above) its prey
+        rivals:[],          //creature types it always fights on sight, whatever the odds (a lich, other liches)
+        honorable:false,    //the honorable rule (HONOR): a rival already fighting someone isn't attacked, it's helped against them;
+                            //and two rivals fighting each other turn together on whoever interrupts them (you, or a creature)
+        tamedBy:'',         //who can tame it (see TAMING): wolves are tamed by goblins
+        rises:{ from:'undead', chance:0.04 }, //it may rise where one of these died: 'undead' (any undead), a type, or a faction
+        noWeapon:false,     //true = it never holds a weapon (a lich, shamans): evolving into it drops its weapon
+        noGear:false,       //true = it carries nothing at all (ghosts): evolving into it drops its weapon and armor
+        corrodes:0,         //your weapon loses this much more durability every time you hit it (corrosive slimes)
+        colors:{ '#7fd66a':3, '#ff8fc8':1 }, //each one gets one of these colors when it comes (weights; a plain list = even
+                            //  odds), kept in m.color: slimes come in several. An evolution into a kind without colors takes
+                            //  that kind's `color`
+        look:'orc',         //how it's drawn (drawMob): another creature's body ('orc', 'goblin'), or its own (its id)
+        marks:['crown'],    //what it wears / carries over its body: crown, horns, cape, staff, paint, mask, feathers, shield, spear, wings
+        accent:'#c0392b',   //its marks' color
 
 
     // =====================================================================================================
@@ -3464,12 +3920,24 @@ const __customDefine = {
     //    Something built into the world when it's generated (the goblin camp). See Structures, in section 6 of this file.
     // =====================================================================================================
         biomes:['forest'],  //every cell it covers must be one of these
+        near:{ biome:'cave', dist:6, open:true }, //its center must be within `dist` cells of that biome; spots are tried by how
+                            //  far they are, the nearest at the best odds (NEAR_BANDS): right outside it about half of the time,
+                            //  else a cell or two further out. `open`:
+                            //  measured to a way into it (a cave mouth: open cave floor you can walk into from outside), and
+                            //  only when no spot fits that way, to any of it. A ring part with `face:'near'` points its first gap
+                            //  there (the kobold fort's door faces the cave)
         count:[1,1],        //[min, max] per world
         radius:2,           //cells it covers
+        fill:1,             //the share of its cells that must fit (open floor) for a spot to do, its center always: 1 = all of them.
+                            //  Below 1 (a spider nest, in cave tunnels) it's built only on the cells that fit; the rest stay as they are
         minDist:10,         //cells from the player's starting camp
         spacing:10,         //cells between two structures
+        apart:0,            //cells from another structure of the same type (0 = just spacing). A hostile one's is divided by the
+                            //  difficulty's `camps` (more of them, closer together): goblin camps' 15 is 25 / 15 / 12 / 9
         hostile:false,      //true = an enemy base: the difficulty scales its count and how fast it / its creatures come back
         heart:'',           //block id: while it stands its creatures come back; break it and the structure is abandoned
+        keepsWhile:null,    //instead of a heart: { creatures:true, blocks:['<id>'] } = it stands while any of its creatures lives or
+                            //  any of those blocks is on its cells (a spider nest: its spiders and egg sacs)
         notice:'',          //text key said the first time you come within `noticeDist` cells
         noticeDist:10,
         abandonedNotice:'', //text key said when its heart breaks
@@ -3483,7 +3951,9 @@ const __customDefine = {
         ],
         creatures:[         //who lives there (see Structures.tick)
             { id:'', count:[3,5], respawn:240, respawnDist:14,      //respawn = seconds, respawnDist = cells from you
-              outings:{ stay:['chief'] } },                         //parties go out to scout for you / hunt: true, or OUTINGS values to change
+              outings:{ stay:['chief'] },                           //parties go out to scout for you / hunt: true, or OUTINGS values to change
+              queen:false,                                          //true = one of them is its queen (QUEEN: stronger, lays egg sacs)
+              refill:true },                                        //false = none come back on a timer (a spider nest grows only from its sacs)
         ],
 };
 
@@ -3880,7 +4350,8 @@ const Textures = {
  *               lays:{ block, every:[min, max] s, nest } (lays that block on a pile within `nest` cells or where it stands,
  *               chickens -> 'egg'; see Mobs.layTick),
  *               actions:{ key:{ display:'Milk @', require:{ item:'bucket', empty:true }, result:{ item:'milk_bucket', count:1 }, cooldown:30 } }
- *               (@ = the creature; require.empty = only an empty bucket / canteen counts; require.consume:false = keep it)
+ *               (@ = the creature; require.empty = only an empty bucket / canteen counts; require.consume:false = keep it;
+ *               moment:'milk' = reports that AUDIO_MOMENTS moment on the creature, cow.milk)
  *   workbench   workbenchTag (recipe station key, default: id), recipes:[{ input:{}, output:{ id: n, ... }, chance, time, recipeId }]
  *   container   (what the station makes; a second output is a byproduct given with `chance`),
  *               slots: n (a chest; upgrades:[{ slots, cost:{ id: n } }] = its bigger levels, see BoxUpgrade)  or  { input, output, fuel } (a machine: slots, one recipe at a time; no `fuel` = needs no fuel; no slots = craft menu),
@@ -3890,7 +4361,8 @@ const Textures = {
  *   skill       max, desc: level => text, onPick(level), onLose(level)  (onLose undoes onPick when dying costs a level; upgrade = a stat pick; both appear in the level-up choices)
  *   structure   something built into the world when it's generated (a goblin camp), see Structures:
  *               biomes (every cell it covers must be one of these), count:[min, max] per world, radius (cells it covers),
- *               minDist (cells from the player's camp), spacing (cells between two structures),
+ *               minDist (cells from the player's camp), spacing (cells between two structures), apart (cells from another
+ *               of the same type; hostile: / the difficulty's camps),
  *               parts:[{ at:[q, r] | ring:n | scatter:n | [min, max], block, ring:n | [min, max] (scatter: which rings), gaps, gapWidth,
  *               chance, apart, loot:[drop rows] }] (q / r = hex offsets from the center, r = rows down),
  *               heart (block id: while it stands its creatures come back; break it and the structure is abandoned),
@@ -4071,7 +4543,7 @@ const BEHAVIOR = {   // cellBehavior -> Blocks fields
 /** Block fields a block spec hands on as they are. */
 const BLOCK_FIELDS = ['accent', 'siege', 'solid', 'passableFor', 'replaceable', 'grow', 'init', 'placeState', 'onPlace', 'safe', 'built',
                       'dropsFor', 'biome', 'draw', 'tree', 'conifer', 'material', 'crop', 'station', 'useColorMapping', 'colorMapMode',
-                      'fence', 'gate'];
+                      'fence', 'gate', 'xpFor', 'slow'];
 ELEMENT_TYPES.block = (o, type) => {
     const tool = o.tool ?? null;
     const def = {
@@ -4086,6 +4558,7 @@ ELEMENT_TYPES.block = (o, type) => {
     if(type === 'terrain') def.natural = true;   // creatures can dig through it (see siegeSeconds)
     if(o.emitLight) def.light = o.emitLight;
     for(const k of BLOCK_FIELDS) if(o[k] !== undefined) def[k] = o[k];
+    if(o.tags && o.tags.length) def.tags = [...o.tags];   // its plain tags name the block too (sound triggers, console: block[#campfire])
     if(o.block) Object.assign(def, o.block);   // any other block fields
     Blocks.define(o.id, def);
     // a block with a menu of its own (farmland): its title follows the language like a station's
@@ -4142,8 +4615,36 @@ ELEMENT_TYPES.creature = o => {
         const f = rest.livestock.foods, foods = Array.isArray(f) ? Object.fromEntries(f.map(k => [k, LIVESTOCK.perFeed])) : Object.assign({}, f);
         if(Object.keys(foods).length) rest.livestock = Object.assign({}, rest.livestock, { foods }); else delete rest.livestock;
     }
+    // 1.1.7: its special attacks get their kind's defaults (SPECIALS.kinds) and a key for their cooldown (m.skillAt); a
+    // `caster` bolt is its weapon (Mobs.weaponOf). Its own GROUP numbers. Its tier (0 = it spawns, 1+ = it evolved).
+    if(rest.specials != null) rest.specials = [].concat(rest.specials).filter(Boolean).map((s, k) => {
+        if(!SPECIALS.kinds[s.kind]) console.warn(`defineElement('${o.id}'): unknown special '${s.kind}' (use ${Object.keys(SPECIALS.kinds).join(', ')}).`);
+        return Object.assign({ key: `${s.name || s.kind}#${k}` }, SPECIALS.kinds[s.kind], s, { weapon: !!(s.caster && s.kind === 'bolt') });
+    });
+    rest.groupCfg = Object.assign({}, GROUP, rest.group);
+    rest.tier = Number(rest.tier) || 0;
+    if(rest.colors != null){   // a list (even odds) or { color: weight }: kept as [[color, weight]]
+        const list = Array.isArray(rest.colors) ? rest.colors.map(c => [c, 1]) : Object.entries(rest.colors);
+        rest.colors = list.filter(([c, w]) => typeof c === 'string' && Number(w) > 0).map(([c, w]) => [c, Number(w)]);
+        if(!rest.colors.length) delete rest.colors;
+    }
+    if(rest.evolve && !(rest.evolve.xp > 0)) console.warn(`defineElement('${o.id}'): its evolve needs xp (> 0).`);
     CREATURES[o.id] = translatedName(Object.assign({ name: prettify(o.id), teamwork: 'selfish' }, rest, { hp: hp ?? health ?? 10, drops: (drops ?? []).map(d => Array.isArray(d) ? d : Object.assign({}, d)) }), o.id);
 };
+/**
+ * Once every creature is defined (after the creature lists, section 5): which kinds evolve into each one (def.evolvesFrom)
+ * and its family (def.family: the kind its tree starts from, a vampire's is the zombie). Spawn caps count a whole family,
+ * so evolved ones take the place of the kind they came from. Warns about an `evolve.into` that names no creature.
+ */
+function linkEvolutions(){
+    for(const def of Object.values(CREATURES)){ def.evolvesFrom = []; def.family = null; }
+    for(const [id, def] of Object.entries(CREATURES)) for(const to of Object.keys((def.evolve && def.evolve.into) || {})){
+        if(!CREATURES[to]){ console.warn(`Creature '${id}' evolves into '${to}', which isn't a creature.`); continue; }
+        if(!CREATURES[to].evolvesFrom.includes(id)) CREATURES[to].evolvesFrom.push(id);
+    }
+    const root = (id, seen) => { const d = CREATURES[id]; if(!d.evolvesFrom.length || seen.has(id)) return id; seen.add(id); return root(d.evolvesFrom[0], seen); };
+    for(const [id, def] of Object.entries(CREATURES)) def.family = root(id, new Set());
+}
 
 /** Structure types (defineElement type:'structure'), built into the world by Structures.generate. */
 const STRUCTURES = {};
@@ -4156,7 +4657,7 @@ ELEMENT_TYPES.workbench = (o, type) => {
     const station = o.workbenchTag || o.id, name = o.name ?? prettify(o.id), slots = o.slots, m = o.machine ?? {};
     Items.define(o.id, i => tagged(new BlockItem(i, o.id, 16), o), lookOf({ color: o.color, icon: o.icon ?? o.id, accent: o.accent }));
     const def = Object.assign({
-        name, kind:'station', station, tag: o.tag ?? 'wood', color: o.color ?? '#9b6b3d',
+        name, kind:'station', station, tag: o.tag ?? 'wood', color: o.color ?? '#9b6b3d', accent: o.accent,   // (a custom draw reads def.accent: the heart stone's crystal)
         hardness: o.hardness ?? 0.6, tool: o.tool ?? 'axe', passableFor: o.passableFor ?? ['zombie'],
     }, o.block);
     // the title follows the language: a custom `title` is used as is, otherwise the station's name (nameOf)
@@ -4467,6 +4968,12 @@ defineElements([
     { id:'leather',     type:'item', tier:1, tags:['leather'], color:'#b07a45', icon:'hide' },
     { id:'rubber',      type:'item', tier:1, tags:['rubber'],  color:'#3f3f46', icon:'rubber' },
 
+    // Slime jelly (1.1.7): what every slime leaves behind. It has no use yet.
+    { id:'slime_jelly', type:'item', tier:1, tags:['slime'], color:'#8fe06a', icon:'jelly' },
+    // thrown at a creature (balloonAction): it bursts on its cell, and water hurts the ghosts there (BALLOON)
+    { id:'water_balloon', type:'item', tier:1, tags:['balloon', 'throwable'], color:'#5fb0f0', icon:'balloon',
+      recipe:{ at:'hand', input:{ rubber:3, slime_jelly:1 }, count:4 } },
+
     // Dried meat (drying rack): each is food, no poison risk.
     //   jerky = pork + beef dried together,  venison / bear / beef alone give their own kind
     { id:'jerky',         type:'food', hunger:22, satruation:9, tags:['meat', 'dried_meat'], color:'#7a4632', icon:'meat', accent:'#a8604a' },
@@ -4614,7 +5121,7 @@ defineElements([
  */
 defineElements([
     // containers and ingredients
-    { id:'bottle', type:'item', tier:2, tags:['bottle'], stack:16, color:'#bfe3ea', accent:'#8a6a42', icon:'chunk',
+    { id:'bottle', type:'item', tier:2, tags:['bottle'], stack:20, color:'#bfe3ea', accent:'#8a6a42', icon:'chunk',
       recipe:{ input:{ glass:2, ash_planks:1 }, count:2 } },
     { id:'salt',          type:'item', tier:1, tags:['salt', 'ingredient'],  color:'#f4f1ea', accent:'#c9c4b8', icon:'chunk' },
     { id:'noodles',       type:'item', tier:1, tags:['ingredient'],          color:'#f0dca0', accent:'#c9a860', icon:'chunk' },
@@ -4635,6 +5142,9 @@ defineElements([
     { id:'cheese',      type:'food', hunger:14, satruation:7, instantHealth:2, tags:['dairy'], color:'#f0c850', accent:'#d8a830' },
     // what's left of anything forgotten in the barrel
     { id:'spoiled_food', type:'food', hunger:2, satruation:0, poison:{ chance:1 }, color:'#7a7a4a', accent:'#5a6a3a' },
+    // spread on farmland (fertilize): its seedlings grow FERTILIZER.mult as fast for FERTILIZER.days game days
+    { id:'fertilizer', type:'item', tier:1, tags:['fertilizer'], color:'#6b5a3a', accent:'#8fbf4a', icon:'fertilizer',
+      recipe:{ at:'workbench', input:{ spoiled_food:2, rotten_flesh:3, dirt:1 }, count:2 } },
 
     // raw and plain
     { id:'dried_berries', type:'food', hunger:8, satruation:4, color:'#7a2a3a', accent:'#a84a5a' },   // drying rack
@@ -4706,8 +5216,8 @@ defineElements([
     // Biotics: hemp + rotten flesh brewed in the cooking pot. Not food, it's what bandages are made with.
     { id:'biotics', type:'item', tier:2, tags:['biotic'], color:'#7fae5a', icon:'grease', accent:'#3f6a3a' },
     // Bandage (loom): heals 15 at once. One cooldown is shared by every bandage, so you can't chain them.
-    { id:'bandage', type:'item', stack:16, tags:['bandage'], color:'#efe6d0', accent:'#c0402a', icon:'bandage',
-      build: id => new Material(id, 16, 2).package(new Bandage(BANDAGE.heal, BANDAGE.cooldown)) },
+    { id:'bandage', type:'item', stack:20, tags:['bandage'], color:'#efe6d0', accent:'#c0402a', icon:'bandage',
+      build: id => new Material(id, 20, 2).package(new Bandage(BANDAGE.heal, BANDAGE.cooldown)) },
 ]);
 
 /* ----- Weapons and arrows (crafted at the workbench) ----- */
@@ -4822,6 +5332,7 @@ defineElements([
             { input:{ flour:2, egg:1, '@water':1 },                output:{ noodles:2 } },
             { input:{ flour:3, yeast:1, '@water':1 },              output:{ pizza_dough:1 } },        // for pizza (the pot only holds 4 kinds)
             { input:{ wheat:2, rotten_flesh:1 },                   output:{ yeast_starter:2 } },
+            { input:{ wheat:2, spoiled_food:1 },                   output:{ yeast_starter:2 }, recipeId:'kitchen:yeast_starter_spoiled' },   // spoiled food does as well
             { input:{ wheat:2, salt:1 },                           output:{ soy_mash:2 } },
             { input:{ rice:2, yeast:1 },                           output:{ miso_mash:2 } },
             // salads and cold plates
@@ -5012,6 +5523,21 @@ defineElements([
         },
         recipe:{ input:{ iron_ingot:3, ash_planks:16 } },
     },
+    {   // repairs tools, weapons and armor (see ANVIL and Anvil): the item, and its material or a second one of it
+        id:'anvil', type:'workbench', tags:['#stone'], icon:'anvil', color:'#5d636d', hardness:1.5, tool:'pickaxe',
+        block:{ passableFor:[] },
+        panel:{ w:470, h:350, slots:true, draw: (s, b, L) => drawAnvilPanel(s, b, L) },
+        init(b){ if(!b.anvil) b.anvil = new Box(2, it => Anvil.repairable(it)); },
+        draw(g, def, b, c){   // a dark iron anvil on a wooden stump
+            g.noStroke(); g.fill(0, 0, 0, 45); g.ellipse(c.x + 2, c.y + 12, 30, 8);
+            g.stroke('#4a3420'); g.strokeWeight(1.2); g.fill('#7a5532'); g.rect(c.x - 7, c.y + 1, 14, 11, 2);
+            g.stroke(shade(def.color, -0.5)); g.fill(def.color);
+            g.beginShape(); g.vertex(c.x - 15, c.y - 9); g.vertex(c.x + 9, c.y - 9); g.vertex(c.x + 16, c.y - 6); g.vertex(c.x + 9, c.y - 3);
+            g.vertex(c.x + 5, c.y - 3); g.vertex(c.x + 5, c.y + 2); g.vertex(c.x - 7, c.y + 2); g.vertex(c.x - 7, c.y - 3); g.vertex(c.x - 13, c.y - 4); g.endShape(CLOSE);
+            g.noStroke(); g.fill(255, 255, 255, 45); g.rect(c.x - 13, c.y - 8.5, 20, 2, 1);
+        },
+        recipe:{ input:{ galvanized_steel_ingot:8, titanium_ingot:5 } },
+    },
     { id:'chest', type:'container', tags:['#wood'], icon:'chest', color:'#a0703a', slots: CHEST_SLOTS, upgrades: CHEST_UPGRADES, recipe:{ input:{ '#planks':8 } } },
     {   // spawn point + slow repairs around it (see HEART_STONE, tickHeartStones, drawHeartStonePanel)
         id:'heart_stone', type:'workbench', tags:['#stone'], icon:'heart_stone', color:'#7d7a86', accent:'#e0506e', hardness:1.2, tool:'pickaxe',
@@ -5062,7 +5588,7 @@ defineElements([
       color:'#93683c',
       draw(g, def, b, c, poly, i){ drawFence(g, def, c, i, true); },
       recipe:{ input:{ '#planks':2, stick:3 } } },
-    { id:'glass', type:'block', kind:'glass', tags:['#stone'], siege:'glass', hardness:0.3, color:'#bfe3ea', icon:'glass', stack:16,
+    { id:'glass', type:'block', kind:'glass', tags:['#stone'], siege:'glass', hardness:0.3, color:'#bfe3ea', icon:'glass', stack:50,
       recipe:{ at:'forge', input:{ sand:1 }, time:8 } },
 
     // ----- lights -----
@@ -5107,7 +5633,7 @@ defineElements([
           g.fill(def.accent); g.circle(c.x + 4, c.y - 10, 6);
           g.fill('#e8dcc0'); g.ellipse(c.x - 6, c.y - 20, 9, 4);
       } },
-    { id:'goblin_campfire', type:'block', kind:'campfire', tags:['#dirt'], tool:'shovel', hardness:0.4, cellBehavior:'blocked', built:false, item:false,
+    { id:'goblin_campfire', type:'block', kind:'campfire', tags:['campfire', '#dirt'], tool:'shovel', hardness:0.4, cellBehavior:'blocked', built:false, item:false,
       emitLight: 170, color:'#8d8a85', drop:[ { id:'coal', amount:[1, 2] }, { id:'stick', amount:1, chance:0.5 } ],
       draw(g, def, b, c){   // a ring of stones around crossed logs (the flames are drawn live, see worldOverlay)
           g.noStroke(); g.fill(0, 0, 0, 50); g.ellipse(c.x + 2, c.y + 6, 32, 14);
@@ -5136,6 +5662,7 @@ defineElements([
 defineElements([
     {   // goblins live here (see the 'goblin' creature): only in forests, a few per world, away from your camp
         id:'goblin_camp', type:'structure', biomes:['forest'], count:[2, 3], radius:4, minDist:14, spacing:14,
+        apart:15,                              // cells from another goblin camp on normal (easy 25, hard 12, brutal 9: / the difficulty's camps)
         hostile:true,                          // the difficulty sets how many there are and how fast they come back
         heart:'goblin_banner',
         notice:'camp.near', noticeDist:10,     // said once, the first time you come this close
@@ -5154,6 +5681,120 @@ defineElements([
         ],
         // now and then a party of 2-3 goes out to scout for you or to hunt (see OUTINGS); the chief stays with the camp
         creatures:[ { id:'goblin', count:[3, 5], respawn:240, respawnDist:14, outings:{ stay:['chief'] } } ],
+    },
+]);
+
+/* ----- The kobold fort (1.1.7): a small hut of stone and wood by a cave mouth, where kobolds live ----- */
+defineElements([
+    // its walls: stone laid with timber. Monsters break them like stone; it's the kobolds', so it doesn't count as built by you
+    // (its stone blocks need a pickaxe to break, like natural stone and stone walls: tier 1 = any pickaxe)
+    { id:'kobold_wall', type:'block', kind:'wall', tags:['#stone'], tool:'pickaxe', tier:1, siege:'stone', hardness:1.2, cellBehavior:'blocked', built:false, item:false,
+      color:'#8d8478', accent:'#7a5532', drop:[ { id:'stone', amount:[1, 2] }, { id:'stick', chance:0.5 } ],
+      draw(g, def, b, c){   // rough stones in rows, a timber beam across
+          g.noStroke(); g.fill(0, 0, 0, 50); g.ellipse(c.x + 2, c.y + 12, 34, 9);
+          g.stroke(shade(def.color, -0.45)); g.strokeWeight(1.2);
+          for(let row = 0; row < 3; row++) for(let k = 0; k < 3; k++){
+              const x0 = c.x - 15 + k * 10 + (row & 1 ? 5 : 0), y0 = c.y - 13 + row * 8.5;
+              g.fill(row & 1 ? shade(def.color, -0.1) : def.color); g.rect(x0, y0, k === 2 && (row & 1) ? 7 : 10, 8, 2);
+          }
+          g.stroke(shade(def.accent, -0.35)); g.fill(def.accent); g.rect(c.x - 16, c.y - 1, 32, 4, 1);
+      } },
+    // its fire: a stone bowl of embers (the flames are drawn live, like a campfire)
+    { id:'kobold_brazier', type:'block', kind:'campfire', tags:['campfire', '#stone'], tool:'pickaxe', tier:1, hardness:0.6, cellBehavior:'blocked', built:false, item:false,
+      emitLight:150, color:'#6e655c', drop:[ { id:'coal', amount:[1, 2] }, { id:'stone', chance:0.5 } ],
+      draw(g, def, b, c){
+          g.noStroke(); g.fill(0, 0, 0, 50); g.ellipse(c.x + 2, c.y + 8, 28, 10);
+          g.stroke(shade(def.color, -0.45)); g.strokeWeight(1.2); g.fill(def.color);
+          g.rect(c.x - 3, c.y + 1, 6, 8, 1); g.ellipse(c.x, c.y, 26, 12);
+          g.noStroke(); g.fill('#2b2420'); g.ellipse(c.x, c.y - 1, 20, 8);
+          g.fill('#c0501a'); g.ellipse(c.x, c.y - 1, 12, 4);
+      } },
+    // its heart: a dragon idol. While it stands kobolds keep coming back; break it and the fort is abandoned
+    { id:'kobold_totem', type:'block', kind:'banner', tags:['#stone'], tool:'pickaxe', tier:1, hardness:1, cellBehavior:'blocked', built:false, item:false,
+      color:'#7a7468', accent:'#d94a2a', drop:[ { id:'stone', amount:[2, 3] }, { id:'gold_ingot', chance:0.25 } ],
+      draw(g, def, b, c){   // a carved stone dragon head on a pillar, red eyes
+          g.noStroke(); g.fill(0, 0, 0, 45); g.ellipse(c.x + 2, c.y + 12, 18, 6);
+          g.stroke(shade(def.color, -0.45)); g.strokeWeight(1.2); g.fill(def.color);
+          g.rect(c.x - 4, c.y - 6, 8, 18, 1);
+          g.beginShape(); g.vertex(c.x - 9, c.y - 6); g.vertex(c.x - 6, c.y - 16); g.vertex(c.x, c.y - 21); g.vertex(c.x + 6, c.y - 16); g.vertex(c.x + 9, c.y - 6); g.endShape(CLOSE);
+          g.line(c.x - 6, c.y - 16, c.x - 10, c.y - 23); g.line(c.x + 6, c.y - 16, c.x + 10, c.y - 23);   // horns
+          g.noStroke(); g.fill(def.accent); g.circle(c.x - 3, c.y - 13, 3); g.circle(c.x + 3, c.y - 13, 3);
+      } },
+    // the fort's loot (filled when the world is made)
+    { id:'kobold_stash', type:'container', tags:['#wood'], icon:'chest', color:'#5e4a36', slots: 6 },
+]);
+defineElements([
+    {   // kobolds live here: in the plains, forests or desert, by a cave mouth, away from your camp
+        // right outside a cave mouth when one fits (its clearing touching the way in), else near one (6 cells out at most)
+        id:'kobold_fort', type:'structure', biomes:['plains', 'forest', 'desert'], near:{ biome:'cave', dist:6, open:true }, count:[1, 2], radius:3, minDist:16, spacing:14,
+        apart:15,                              // cells from another kobold fort on normal (easy 25, hard 12, brutal 9: / the difficulty's camps)
+        hostile:true,
+        heart:'kobold_totem',
+        notice:'fort.near', noticeDist:10,
+        abandonedNotice:'fort.abandoned',
+        respawn:{ days:7, count:1, dist:24 },  // a world without one (or an older save) gets one after 7 game days
+        respawnNotice:'fort.returned',
+        parts:[
+            { at:[0, 0], block:'kobold_brazier' },
+            { ring:2, block:'kobold_wall', gaps:2, gapWidth:1, chance:0.9, face:'near' },   // two ways in, one facing the cave
+            { scatter:1, block:'kobold_totem', ring:1 },
+            { scatter:1, block:'kobold_stash', ring:1, loot:[
+                { choose: ingotsUpToTier(4), amount:[2, 5] }, { id:'coal', amount:[2, 5] },
+                { id:'salt', amount:[1, 3], chance:0.6 }, { id:'gold_ingot', chance:0.15 },
+            ] },
+        ],
+        creatures:[ { id:'kobold', count:[3, 5], respawn:300, respawnDist:14, outings:true } ],
+    },
+]);
+
+/* ----- Spider nests: webs in the caves, a queen and her spiders, and her egg sacs (see QUEEN and Queens) ----- */
+defineElements([
+    // a cobweb: you (and every creature but a spider) go through it at WEB_SLOW of your speed. Breaks quickly by hand for a
+    // thread; a nest's own (b.wild) sometimes gives silk. Made from 3 thread and placed like any block
+    { id:'cobweb', type:'block', kind:'web', tags:['web', '#plant'], hardness:0.25, cellBehavior:'passable', slow: WEB_SLOW, color:'#eef0f4',
+      dropsFor: b => b && b.wild ? [['thread', 1], ['silk', 1, 1, 0.1]] : [['thread', 1]],
+      recipe:{ at:'hand', input:{ thread:3 } },
+      draw(g, def, b, c, poly, i){   // threads out from the middle and a few rings across them, a little different in every cell
+          const r = 17, spin = (i * 0.618) % 1 * Math.PI;
+          g.noFill(); g.stroke(238, 240, 244, 150); g.strokeWeight(0.8);
+          for(let k = 0; k < 6; k++){ const a = spin + k * Math.PI / 3; g.line(c.x, c.y, c.x + Math.cos(a) * r, c.y + Math.sin(a) * r * 0.85); }
+          for(const f of [0.35, 0.62, 0.9]){
+              g.beginShape();
+              for(let k = 0; k <= 6; k++){ const a = spin + k * Math.PI / 3; g.vertex(c.x + Math.cos(a) * r * f, c.y + Math.sin(a) * r * f * 0.85); }
+              g.endShape();
+          }
+      } },
+    // a queen's egg sac (Queens.layTick): it hatches QUEEN.hatchDays game days after it was laid (b.laidAt) into her brood.
+    // Break it first for silk and experience (more the closer it was to hatching). b.nest = the nest it was laid on
+    { id:'spider_egg_sac', type:'block', kind:'sac', tags:['#plant'], hardness:0.5, cellBehavior:'blocked', built:false, item:false, color:'#e9e4d6',
+      dropsFor: () => [['silk', 1, 2]],
+      xpFor: b => { const k = Queens.sacProgress(b); return QUEEN.sacXp[0] + (QUEEN.sacXp[1] - QUEEN.sacXp[0]) * k; },
+      init(b){ if(b.laidAt == null) b.laidAt = Clock.elapsed; },
+      draw(g, def, b, c){   // a lumpy silk bag in a few threads, swelling as it grows, the eggs showing through near the end
+          const k = Queens.sacProgress(b), w = 14 + 8 * k, h = 16 + 8 * k;
+          g.noStroke(); g.fill(0, 0, 0, 45); g.ellipse(c.x + 2, c.y + h * 0.45, w * 1.3, 7);
+          g.stroke(238, 240, 244, 140); g.strokeWeight(0.8);
+          g.line(c.x - w * 0.4, c.y - h * 0.3, c.x - 15, c.y - 16); g.line(c.x + w * 0.4, c.y - h * 0.3, c.x + 15, c.y - 15); g.line(c.x, c.y - h * 0.5, c.x + 2, c.y - 19);
+          g.stroke(shade(def.color, -0.3)); g.strokeWeight(1.1); g.fill(def.color);
+          g.ellipse(c.x, c.y, w, h);
+          g.noStroke(); g.fill(255, 255, 255, 120); g.ellipse(c.x - w * 0.18, c.y - h * 0.2, w * 0.3, h * 0.3);
+          if(k > 0.6){ g.fill(70, 55, 50, 160 * (k - 0.6) / 0.4); for(const [dx, dy] of [[-3, 1], [2, -2], [3, 4], [-1, 6]]) g.circle(c.x + dx, c.y + dy, 2.6); }
+      } },
+]);
+defineElements([
+    {   // spiders live here: in cave tunnels (built on the open floor of its cells, the rock left as it is), webs all around,
+        // a queen and her spiders. None come back on a timer: the nest grows only from the sacs she lays. It stands while
+        // any of its spiders lives or a sac is left; when none of them has stood for 7 game days, a new one comes
+        id:'spider_nest', type:'structure', biomes:['cave'], count:[2, 4], radius:3, fill:0.45, minDist:18, spacing:16,
+        apart:9,                               // cells from another spider nest on normal (easy 15, hard 7, brutal 6 -> 7: two nests' areas never touch)
+        hostile:true,
+        keepsWhile:{ creatures:true, blocks:['spider_egg_sac'] },
+        notice:'nest.near', noticeDist:8,
+        abandonedNotice:'nest.abandoned',
+        respawn:{ days:7, count:1, dist:24 },
+        respawnNotice:'nest.returned',
+        parts:[ { scatter:[12, 18], block:'cobweb', ring:[0, 3], state:{ wild:true } } ],   // (wild: a nest's web, it can give silk)
+        creatures:[ { id:'spider', count:[4, 7], queen:true, refill:false } ],                 // the queen and 3-6 spiders
     },
 ]);
 
@@ -5198,12 +5839,13 @@ const Skills = {
         if(d.onPick) d.onPick(this.levels[id]);
         return true;
     },
-    /** Lower a skill one level (never below 1). `onLose(level)` undoes what onPick did. */
-    lose(id){
+    /** Lower a skill one level (never below 1; with `orGone`, a level-1 one goes altogether). `onLose(level)` undoes what onPick did. */
+    lose(id, orGone = false){
         const d = this.defs[id];
-        if(!d || this.level(id) <= 1) return false;
+        if(!d || this.level(id) < (orGone ? 1 : 2)) return false;
         this.levels[id]--;
         if(d.onLose) d.onLose(this.levels[id]);
+        if(!this.levels[id]) delete this.levels[id];   // (gone: it can come back in a later level-up's picks)
         return true;
     },
     /** Up to n random picks that aren't maxed. */
@@ -5288,22 +5930,33 @@ defineElements([
  */
 const CREATURES = {};   // filled by the defineElements list below (type:'creature')
 defineElements([
+    // at night on the surface and any time in caves; burns in the sun. Evolves into a ghoul or a skeleton (A Growing Danger)
     { id:'zombie', type:'creature', hp:30, speed:2, size:15, mover:'zombie', behaviour:'hostile', teamwork:'selfish', sight:4, damage:5, cooldown:1.2, color:'#5d7a4c', dark:true, xp:30,
-      ai:{ dumb:70, smart:25, genius:5 },
+      ai:{ dumb:70, smart:25, genius:5 }, undead:true,
+      biomes:['plains', 'forest', 'desert', 'cave'], spawn:{ when:'dark', cap:{ surface:10, cave:5 } },
+      evolve:{ xp:100, into:{ ghoul:1, skeleton:1 } },
       breaks:{ wood:15, stone:60, glass:10, natural:30 }, drops:[ { id:'rotten_flesh', chance:1, amount:[0, 2] } ] },
-    // rare, daytime only (HOSTILE.orcChance): slower than a zombie, hits much harder but slowly.
+    // rare, daytime only (its spawn chance): slower than a zombie, hits much harder but slowly.
     // It swings a club (an orc-only item, never dropped): damage 19 + the club's 20 x ARMED.weaponScale = 25 a hit.
+    // Slam: run from it, or hurt it too fast, and it smashes the ground in front of it (3 cells, a cone): a hit stuns you,
+    // 75% slower for a moment (AFFLICTIONS.stun). It fights
+    // alongside goblins (faction 'greenskin'). Evolves into a berserker or an orc shaman.
     { id:'orc', type:'creature', hp:250, speed:1.8, size:19, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:8, damage:19, cooldown:1.7, color:'#56733a', xp:120,
-      ai:{ smart:20, genius:80 },
+      ai:{ smart:20, genius:80 }, faction:'greenskin',
+      biomes:['plains', 'forest', 'desert'], spawn:{ when:'day', cap:5, chance:0.006, notice:'combat.orcNear' },
+      evolve:{ xp:100, into:{ berserker:1, orc_shaman:1 } },
+      specials:[ { kind:'cone', name:'slam', range:3, angle:35, damage:1.4, effect:['stun', 'true_stun'], cooldown:7, when:['flee', 'burst'], color:'#ffb070' } ],
       roles:{ brute:{ weapon:{ club:1 } } }, gearDrop:0,
       breaks:{ wood:7, stone:35, glass:5, natural:18 },
       drops:[ { id:'tin_ingot', chance:0.5, amount:[3, 5] }, { id:'coal', amount:[1, 3] }, { id:'flint', chance:0.5, amount:[1, 2] } ] },
     // lives in forest camps (the goblin_camp structure: that's the only place goblins come from) and fights as a group,
     // in armor, with swords and bows (see roles, GROUP, ARMED). `damage` = a punch; a sword adds to it.
-    // It hunts every animal but birds (HUNT), in hunting parties its camp sends out (the camp's `outings`).
+    // It hunts every animal but birds (HUNT), in hunting parties its camp sends out (the camp's `outings`), and tames the
+    // wolves it meets (TAMING). Evolves into a hobgoblin or a goblin shaman.
     { id:'goblin', type:'creature', hp:30, speed:2, size:13, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:7, damage:5, cooldown:1.7,
       color:'#7fa53f', biomes:['forest'], xp:40, hunts:['#animal[!bird]'],
-      ai:{ smart:65, genius:35 },
+      ai:{ smart:65, genius:35 }, faction:'greenskin',
+      evolve:{ xp:100, into:{ hobgoblin:1, goblin_shaman:1 } },
       breaks:{ wood:18, glass:6 },   // they hack through wooden walls / doors, never stone or rock
       roles:{
           chief:   { count:1,    weapon:{ copper_sword:3, zinc_sword:4, tin_sword:2 }, armor:{ copper:3, zinc:4, tin:2 }, pieces:0.9 },
@@ -5324,8 +5977,8 @@ defineElements([
       livestock:{ foods:{ wheat:25, corn:20, lettuce:15, carrot:15 } },
       drops:[ { id:'raw_beef', amount:[2, 4] }, { id:'raw_leather', amount:[1, 2] } ],
       actions:{
-          milk:   { display:'Milk @', require:{ item:'bucket', empty:true }, result:{ item:'milk_bucket', count:1 }, cooldown:60 },
-          bottle: { display:'Bottle milk from @', require:{ item:'bottle' }, result:{ item:'milk_bottle', count:1 }, cooldown:30 },   // 1.1.6: a bottle of milk (the barrel ages it)
+          milk:   { display:'Milk @', require:{ item:'bucket', empty:true }, result:{ item:'milk_bucket', count:1 }, cooldown:60, moment:'milk' },
+          bottle: { display:'Bottle milk from @', require:{ item:'bottle' }, result:{ item:'milk_bottle', count:1 }, cooldown:30, moment:'milk' },   // 1.1.6: a bottle of milk (the barrel ages it)
       } },
     // neutral like the bear: tusks for when you start a fight. Livestock too: it eats nearly anything
     { id:'boar', type:'creature', hp:22, speed:2.1, size:14, mover:'animal', behaviour:'neutral', sight:4, damage:6, cooldown:1.4, color:'#6b4a33', biomes:['plains', 'forest'], count:6, xp:8,
@@ -5340,6 +5993,415 @@ defineElements([
     { id:'bird', type:'creature', hp:4, speed:3.6, size:7, mover:'bird', behaviour:'passive', skittish:3, color:'#3f5a8a', biomes:['plains', 'forest', 'desert'], count:8,
       drops:[ { id:'raw_bird_meat' } ] },
 ]);
+
+
+/* ----- 1.1.7 "A Growing Danger": new enemies and their evolutions -----
+ * Every enemy grows with your level (DANGER) and gathers experience toward its next evolution (EVOLVE). Tier 0 kinds
+ * spawn (`biomes` + `spawn`, or a structure); tier 1+ kinds only ever evolve out of another creature, in their `biomes`.
+ * Their special attacks are in `specials` (SPECIALS), what they do to you in AFFLICTIONS.
+ *
+ *   UNDEAD    zombie -> ghoul (Ghast when genius) -> vampire | ghost -> wraith
+ *                    -> skeleton -> lich | ghost                (a wraith may also rise where an undead died)
+ *   ORCS      orc -> berserker -> orc warlord;   orc -> orc shaman -> orc warlock
+ *   GOBLINS   goblin -> hobgoblin -> goblin warlord;   goblin -> goblin shaman -> goblin witch doctor
+ *   KOBOLDS   kobold -> kobold warrior -> drakeguard;   kobold -> kobold mage -> draconic adept   (the cold, kobold forts)
+ *   SLIMES    slime -> acid slime -> corrosive slime;   -> fire slime -> magma slime;   -> frost slime -> glacier slime
+ *   SPIDERS   spider -> poison spider -> venomous spider;   -> cave spider -> abyssal spider;   -> web spider -> broodmother
+ *   WOLVES    wolf -> dire wolf -> shadow wolf   (goblins tame them)
+ */
+const LAND_BIOMES = ['plains', 'forest', 'desert', 'cave'];
+const SURFACE_BIOMES = ['plains', 'forest', 'desert'];
+defineElements([
+    /* ----- undead (tier 1+ evolve from the zombie) ----- */
+    // hunched and clawed, it keeps out of sight (stealth), sees further at night and hunts in packs of its own kind; the
+    // sun hurts it half as much as a zombie. Rend: a bleeding cut (stop it with a bandage) when you're healthy or not
+    // fighting it. A genius one is a Ghast.
+    { id:'ghoul', type:'creature', tier:1, hp:55, speed:2.4, size:15, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:5, nightSight:1.5,
+      damage:8, cooldown:1.1, color:'#7d8c6a', look:'ghoul', dark:true, sunBurn:0.5, stealth:3, undead:true, xp:80,
+      ai:{ dumb:40, smart:45, genius:15 }, names:{ genius:'ghast' },
+      biomes: LAND_BIOMES,
+      evolve:{ xp:240, into:{ vampire:{ weight:1, ai:['smart', 'genius'] }, ghost:1 } },
+      specials:[ { kind:'strike', name:'rend', effect:'bleed', damage:0.6, cooldown:12, when:['healthy', 'untargeted'] } ],
+      breaks:{ wood:12, stone:50, glass:8, natural:25 },
+      drops:[ { id:'rotten_flesh', amount:[1, 3] }, { id:'leather', chance:0.3 } ] },
+    // bones that don't mind the sun: it carries weapons and armor (bows too), sees far, and keeps to small groups of its
+    // own kind. Bone throw from a few cells away.
+    { id:'skeleton', type:'creature', tier:1, hp:45, speed:2.2, size:15, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:7,
+      damage:6, cooldown:1.3, color:'#e8e2d0', look:'skeleton', undead:true, xp:80,
+      ai:{ smart:70, genius:30 }, group:{ callRange:5, musterSize:2 },
+      biomes: LAND_BIOMES,
+      evolve:{ xp:240, into:{ lich:{ weight:1, ai:['smart', 'genius'] }, ghost:1 } },
+      specials:[ { kind:'bolt', name:'bone', range:[2, 4], damage:0.9, cooldown:8, color:'#e8e2d0' } ],
+      roles:{
+          archer:  { share:0.4, weapon:{ bow:5, crossbow:2 }, armor:{ cloth:3, tin:3, zinc:1 }, pieces:0.4 },
+          warrior: {            weapon:{ tin_sword:3, zinc_sword:3, copper_sword:2, iron_sword:1 }, armor:{ tin:3, zinc:3, copper:2, iron:1 }, pieces:0.5 },
+      },
+      gearDrop:0.12,
+      breaks:{ wood:14, glass:8 },
+      drops:[ { id:'flint_arrow', chance:0.6, amount:[1, 4] }, { id:'stick', amount:[1, 3] }, { id:'flint', chance:0.3 } ] },
+    // always a genius, it hunts animals for blood (m.blood: it drains, bites fill it; at none it wastes away) and heals from
+    // its bites. The sun burns it three times over: hurt, it turns into a bat and flies off over everything.
+    { id:'vampire', type:'creature', tier:2, hp:120, speed:2.6, size:16, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:7, nightSight:1.3,
+      damage:13, cooldown:1.1, color:'#3a2030', accent:'#a01830', look:'vampire', marks:['cape'], dark:true, sunBurn:3, undead:true, xp:200,
+      ai:'genius', hunts:['#animal[!bird]'], lifesteal:0.4,
+      blood:{ max:100, start:70, drain:0.25, feed:1.2, starve:2, hungry:50 },
+      biomes: LAND_BIOMES,
+      specials:[
+          { kind:'strike', name:'drain', damage:1.4, lifesteal:1, cooldown:10 },
+          { kind:'transform', form:'bat', for:8, speed:1.8, cooldown:20 },
+      ],
+      breaks:{ wood:10, stone:40, glass:6, natural:25 },
+      drops:[ { choose: ingotsUpToTier(5), amount:[1, 3] }, { id:'silk', chance:0.5 } ] },
+    // very fast and almost always dumb, it drifts through every block but never into water: water hurts it (throw a bucket
+    // of water on it) and the sun is the end of it, so it never follows you out into the sun (sunShy: it waits at the cave's
+    // edge). Only cobalt weapons touch it. Wail: a chilling cry all around it.
+    { id:'ghost', type:'creature', tier:2, hp:40, speed:3.4, size:15, mover:'zombie', behaviour:'hostile', teamwork:'selfish', sight:6,
+      damage:6, cooldown:1.2, color:'#e8f0ff', look:'ghost', dark:true, sunBurn:50, sunShy:true, phase:true, undead:true, xp:150,
+      ai:{ dumb:85, smart:15 }, keepAi:false, noGear:true,
+      immune:{ physical:0, except:'cobalt', weak:1 }, water:{ splash:0.6, cell:1 },
+      biomes: LAND_BIOMES,
+      evolve:{ xp:420, into:{ wraith:1 } },
+      specials:[ { kind:'cone', name:'wail', angle:180, range:2, damage:0.5, effect:'chill', windup:0.5, cooldown:10, color:'#bfe0ff' } ],
+      drops:[ { id:'salt', amount:[1, 2] }, { id:'silk', chance:0.3 } ] },
+    // always a genius and always alone (it fights other liches on sight), it never holds a weapon: it keeps its distance and
+    // casts soulfire, raises the dead to fight for it, and blinks away when it's hurt. Other enemies are its shield.
+    { id:'lich', type:'creature', tier:2, hp:140, speed:1.9, size:16, mover:'zombie', behaviour:'hostile', teamwork:'selfish', sight:8,
+      damage:6, cooldown:1.4, color:'#5a3a7a', accent:'#7cf2c8', look:'lich', marks:['crown', 'staff'], undead:true, xp:260,
+      ai:'genius', rivals:['lich'], honorable:true, noWeapon:true,
+      biomes: LAND_BIOMES,
+      specials:[
+          { kind:'bolt', name:'soulfire', caster:true, range:[2, 6], damage:2.2, cooldown:2.6, color:'#7cf2c8', effect:{ kind:'chill', secs:2 } },
+          { kind:'summon', name:'raise', type:'zombie', count:2, max:4, life:90, cooldown:30 },
+          { kind:'blink', range:5, below:0.5, cooldown:15 },
+      ],
+      breaks:{ wood:20, glass:10 },
+      drops:[ { choose: ingotsUpToTier(6), amount:[2, 4] }, { id:'gold_ingot', chance:0.4 }, { id:'silk', chance:0.6, amount:[1, 2] } ] },
+    // a ghost grown old: faster still, hard to see, it passes through blocks, cobalt hurts it twice over and anything else
+    // barely, water only partly. Soul rend: a chilling hit straight through your armor. One may rise where an undead died.
+    // Relentless: once it has seen you it comes for you and never backs off (only the sun turns it back, as a smart zombie).
+    { id:'wraith', type:'creature', tier:3, hp:35, speed:4, size:14, mover:'zombie', behaviour:'hostile', teamwork:'selfish', sight:7,
+      damage:9, cooldown:1, color:'#2a2a3a', accent:'#7ab8ff', look:'wraith', dark:true, sunBurn:10, phase:true, stealth:2, undead:true, xp:160,
+      relentless:true,
+      ai:{ dumb:40, smart:50, genius:10 }, noGear:true,
+      immune:{ physical:0, except:'cobalt', weak:2 }, water:{ splash:0.4, cell:1 },
+      rises:{ from:'undead', chance:0.005 },
+      biomes: LAND_BIOMES,
+      specials:[ { kind:'strike', name:'soul', pierce:true, damage:1.6, effect:'chill', cooldown:9 } ],
+      drops:[ { id:'salt', amount:[1, 3] }, { id:'silk', chance:0.5 } ] },
+
+    /* ----- orcs (faction 'greenskin': they fight alongside goblins) ----- */
+    // below half its health it flies into a rage: harder, faster hits, and it takes more. It slams like any orc.
+    { id:'berserker', type:'creature', tier:1, hp:290, speed:2, size:20, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:8,
+      damage:21, cooldown:1.6, color:'#6a7a3a', accent:'#c0392b', look:'orc', marks:['paint'], faction:'greenskin', xp:170,
+      ai:{ smart:20, genius:80 },
+      biomes: SURFACE_BIOMES,
+      evolve:{ xp:240, into:{ orc_warlord:1 } },
+      specials:[
+          { kind:'cone', name:'slam', range:3, angle:35, damage:1.4, effect:['stun', 'true_stun'], cooldown:7, when:['flee', 'burst'], color:'#ffb070' },
+          { kind:'rage', below:0.5, damage:1.6, speed:1.5, taken:1.3 },
+      ],
+      roles:{ brute:{ weapon:{ club:1 } } }, gearDrop:0,
+      breaks:{ wood:6, stone:30, glass:4, natural:16 },
+      drops:[ { choose: ingotsUpToTier(4), amount:[2, 5] }, { id:'coal', amount:[1, 3] }, { id:'flint', chance:0.5, amount:[1, 2] } ] },
+    // leads the orcs and goblins around it: its war cry calls them in and makes them hit harder; they wait for more of
+    // each other before closing in (its group numbers)
+    { id:'orc_warlord', type:'creature', tier:2, hp:360, speed:1.9, size:22, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:9,
+      damage:24, cooldown:1.6, color:'#4a6a30', accent:'#8a1f1f', look:'orc', marks:['horns', 'cape'], faction:'greenskin', xp:300,
+      ai:'genius', group:{ callRange:12, musterSize:4 },
+      biomes: SURFACE_BIOMES,
+      specials:[
+          { kind:'cone', name:'slam', range:3, angle:40, damage:1.5, effect:['stun', 'true_stun'], cooldown:7, when:['flee', 'burst'], color:'#ffb070' },
+          { kind:'warcry', range:8, damage:1.3, for:12, cooldown:25 },
+      ],
+      roles:{ brute:{ weapon:{ club:1 } } }, gearDrop:0,
+      breaks:{ wood:6, stone:30, glass:4, natural:16 },
+      drops:[ { choose: ingotsUpToTier(5), amount:[3, 6] }, { id:'coal', amount:[2, 4] } ] },
+    // less health and no club, more skills: it throws fire from a distance and heals the orcs and goblins around it
+    { id:'orc_shaman', type:'creature', tier:1, hp:180, speed:1.8, size:18, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:9,
+      damage:12, cooldown:1.7, color:'#5a7a4a', accent:'#ffb347', look:'orc', marks:['staff', 'feathers'], faction:'greenskin', xp:160,
+      ai:{ smart:30, genius:70 }, noWeapon:true,
+      biomes: SURFACE_BIOMES,
+      evolve:{ xp:240, into:{ orc_warlock:1 } },
+      specials:[
+          { kind:'bolt', name:'firebolt', caster:true, range:[2, 6], damage:1.1, cooldown:3.2, color:'#ff8a3a', effect:{ kind:'burn', secs:3 } },
+          { kind:'heal', range:6, amount:0.18, below:0.7, cooldown:11 },
+      ],
+      breaks:{ wood:8, glass:5 },
+      drops:[ { id:'coal', amount:[1, 3] }, { id:'grease', chance:0.6 }, { id:'sulfer', chance:0.3 }, { choose: ingotsUpToTier(4), amount:[1, 2] } ] },
+    // dark magic: stronger fire, heals its friends, and once badly hurt it heals itself (35% at once, then 5 a second for 30 s)
+    { id:'orc_warlock', type:'creature', tier:2, hp:220, speed:1.8, size:19, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:9,
+      damage:14, cooldown:1.7, color:'#3f5a3a', accent:'#9a5cff', look:'orc', marks:['staff', 'cape', 'horns'], faction:'greenskin', xp:280,
+      ai:'genius', noWeapon:true,
+      biomes: SURFACE_BIOMES,
+      specials:[
+          { kind:'bolt', name:'hellfire', caster:true, range:[2, 6], damage:1.3, cooldown:3, color:'#b060ff', effect:{ kind:'burn', secs:4 } },
+          { kind:'selfheal', below:0.2, amount:0.35, regen:5, for:30, cooldown:30 },
+          { kind:'heal', range:6, amount:0.2, below:0.7, cooldown:10 },
+      ],
+      breaks:{ wood:8, glass:5 },
+      drops:[ { choose: ingotsUpToTier(5), amount:[2, 4] }, { id:'sulfer', chance:0.5, amount:[1, 2] } ] },
+
+    /* ----- goblins (they live in the goblin camps; evolved ones stay there) ----- */
+    // a bigger, tougher goblin with better gear: it charges in from a few cells away
+    { id:'hobgoblin', type:'creature', tier:1, hp:60, speed:2.1, size:15, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:7,
+      damage:8, cooldown:1.5, color:'#5f8a35', look:'goblin', faction:'greenskin', xp:90, hunts:['#animal[!bird]'],
+      ai:{ smart:50, genius:50 },
+      biomes:['forest'],
+      evolve:{ xp:240, into:{ goblin_warlord:1 } },
+      specials:[ { kind:'charge', range:[2, 4], speed:2.2, damage:1.5, cooldown:9 } ],
+      roles:{
+          chief:   { count:1,    weapon:{ copper_sword:2, iron_sword:3 }, armor:{ copper:2, iron:3 }, pieces:0.9 },
+          archer:  { share:0.35, weapon:{ bow:4, crossbow:3 }, armor:{ tin:3, zinc:2 }, pieces:0.5 },
+          warrior: {             weapon:{ tin_sword:2, zinc_sword:3, copper_sword:3, iron_sword:1 }, armor:{ tin:2, zinc:3, copper:2 }, pieces:0.65 },
+      },
+      gearDrop:0.15,
+      breaks:{ wood:14, glass:5 },
+      drops:[ { id:'leather', amount:[1, 3] }, { choose: ingotsUpToTier(4), amount:[1, 4] } ] },
+    // the leader of every goblin around it: war cries, a charge, the best gear in the camp
+    { id:'goblin_warlord', type:'creature', tier:2, hp:120, speed:2, size:17, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:8,
+      damage:11, cooldown:1.4, color:'#4f7a2a', accent:'#d8452f', look:'goblin', marks:['crown', 'cape'], faction:'greenskin', xp:200, hunts:['#animal[!bird]'],
+      ai:'genius', group:{ callRange:12, musterSize:4 },
+      biomes:['forest'],
+      specials:[
+          { kind:'warcry', range:10, damage:1.35, for:12, cooldown:22 },
+          { kind:'charge', range:[2, 4], speed:2.2, damage:1.6, cooldown:9 },
+      ],
+      roles:{ chief:{ weapon:{ iron_sword:3, bronze_sword:2, steel_sword:1 }, armor:{ iron:3, bronze:2, steel:1 }, pieces:0.95 } },
+      gearDrop:0.15,
+      breaks:{ wood:12, glass:5 },
+      drops:[ { choose: ingotsUpToTier(5), amount:[2, 5] }, { id:'leather', amount:[2, 3] } ] },
+    // no weapon and little armor, more skills: a weakening hex from a distance, and it heals its friends
+    { id:'goblin_shaman', type:'creature', tier:1, hp:40, speed:2, size:14, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:8,
+      damage:5, cooldown:1.7, color:'#8aa84a', accent:'#9be86a', look:'goblin', marks:['staff', 'feathers'], faction:'greenskin', xp:80,
+      ai:{ smart:40, genius:60 }, noWeapon:true,
+      biomes:['forest'],
+      evolve:{ xp:240, into:{ goblin_witch_doctor:1 } },
+      specials:[
+          { kind:'bolt', name:'hex', caster:true, range:[2, 6], damage:1.4, cooldown:3, color:'#9be86a', effect:'weaken' },
+          { kind:'heal', range:5, amount:0.2, below:0.6, cooldown:10 },
+      ],
+      roles:{ shaman:{ armor:{ cloth:1 }, pieces:0.3 } },
+      breaks:{ wood:18, glass:6 },
+      drops:[ { id:'thread', amount:[1, 2] }, { id:'grease', chance:0.5 }, { id:'bandage', chance:0.3 } ] },
+    // heals every friend around it at once, wards them (they hit harder) and curses you with a chilling bolt
+    { id:'goblin_witch_doctor', type:'creature', tier:2, hp:60, speed:2, size:14, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:8,
+      damage:6, cooldown:1.7, color:'#6f8a3a', accent:'#c46aff', look:'goblin', marks:['mask', 'staff', 'feathers'], faction:'greenskin', xp:150,
+      ai:'genius', noWeapon:true,
+      biomes:['forest'],
+      specials:[
+          { kind:'heal', range:7, amount:0.2, below:0.7, cooldown:8, all:true },
+          { kind:'warcry', name:'ward', range:6, damage:1.2, for:10, cooldown:20 },
+          { kind:'bolt', name:'curse', caster:true, range:[2, 6], damage:1.2, cooldown:3.2, color:'#c46aff', effect:'chill' },
+      ],
+      roles:{ shaman:{ armor:{ cloth:2, silk:1 }, pieces:0.4 } },
+      breaks:{ wood:18, glass:6 },
+      drops:[ { id:'bandage', amount:[1, 2] }, { id:'thread', amount:[1, 3] }, { id:'silk', chance:0.3 } ] },
+
+    /* ----- kobolds (faction 'kobold'): they come with the cold (winter, cold nights) and live in kobold forts ----- */
+    { id:'kobold', type:'creature', tier:0, hp:70, speed:2.3, size:12, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:6,
+      damage:4, cooldown:1.2, color:'#c0763a', look:'kobold', faction:'kobold', xp:25,
+      ai:{ dumb:50, smart:40, genius:10 },
+      biomes: LAND_BIOMES, spawn:{ when:'any', cold:5, cap:6, chance:0.06, pack:[2, 3] },
+      evolve:{ xp:100, into:{ kobold_warrior:1, kobold_mage:1 } },
+      breaks:{ wood:16, glass:8 },
+      drops:[ { choose: ingotsUpToTier(3), amount:[0, 2] }, { id:'coal', chance:0.5 }, { id:'flint', chance:0.4 } ] },
+    // a spear and a shield: it rushes you with the spear from a few cells away
+    { id:'kobold_warrior', type:'creature', tier:1, hp:48, speed:2.3, size:13, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:6,
+      damage:7, cooldown:1.2, color:'#b0662a', accent:'#9a9aa8', look:'kobold', marks:['spear', 'shield'], faction:'kobold', xp:55,
+      ai:{ dumb:20, smart:55, genius:25 },
+      biomes: LAND_BIOMES,
+      evolve:{ xp:240, into:{ drakeguard:1 } },
+      specials:[ { kind:'charge', name:'spear', range:[2, 3], speed:2.6, damage:1.6, cooldown:8 } ],
+      breaks:{ wood:14, glass:8 },
+      drops:[ { choose: ingotsUpToTier(3), amount:[1, 2] }, { id:'leather', chance:0.5 } ] },
+    // a dragon's guard: scaled armor, a spear rush, and a breath of fire in front of it (it burns)
+    { id:'drakeguard', type:'creature', tier:2, hp:95, speed:2.2, size:15, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:7,
+      damage:11, cooldown:1.2, color:'#9a4a2a', accent:'#d94a2a', look:'kobold', marks:['spear', 'shield', 'horns'], faction:'kobold', xp:120,
+      ai:{ smart:50, genius:50 },
+      biomes: LAND_BIOMES,
+      specials:[
+          { kind:'cone', name:'breath', range:3, angle:30, damage:1.2, effect:'burn', windup:0.7, cooldown:9, color:'#ff7a2a' },
+          { kind:'charge', name:'spear', range:[2, 3], speed:2.6, damage:1.6, cooldown:8 },
+      ],
+      breaks:{ wood:12, stone:50, glass:6 },
+      drops:[ { choose: ingotsUpToTier(5), amount:[1, 3] }, { id:'coal', amount:[1, 2] } ] },
+    // keeps its distance and throws frost (you're slowed)
+    { id:'kobold_mage', type:'creature', tier:1, hp:30, speed:2.2, size:12, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:7,
+      damage:4, cooldown:1.2, color:'#c98a4a', accent:'#8fd8ff', look:'kobold', marks:['staff', 'hood'], faction:'kobold', xp:55,
+      ai:{ smart:60, genius:40 }, noWeapon:true,
+      biomes: LAND_BIOMES,
+      evolve:{ xp:240, into:{ draconic_adept:1 } },
+      specials:[ { kind:'bolt', name:'frost', caster:true, range:[2, 6], damage:1.8, cooldown:3, color:'#8fd8ff', effect:'chill' } ],
+      breaks:{ wood:16, glass:8 },
+      drops:[ { id:'salt', amount:[1, 2] }, { id:'coal', chance:0.5 }, { id:'thread', chance:0.5 } ] },
+    // dragon magic: fire bolts from afar, a breath of fire up close, and it heals itself when it's in trouble
+    { id:'draconic_adept', type:'creature', tier:2, hp:60, speed:2.2, size:13, mover:'zombie', behaviour:'hostile', teamwork:'group', sight:8,
+      damage:5, cooldown:1.2, color:'#a85a2a', accent:'#ff7a2a', look:'kobold', marks:['staff', 'wings'], faction:'kobold', xp:130,
+      ai:'genius', noWeapon:true,
+      biomes: LAND_BIOMES,
+      specials:[
+          { kind:'bolt', name:'firebolt', caster:true, range:[2, 6], damage:2.4, cooldown:2.8, color:'#ff7a2a', effect:'burn' },
+          { kind:'cone', name:'breath', range:3, angle:30, damage:1.6, effect:'burn', windup:0.7, cooldown:10, color:'#ff7a2a' },
+          { kind:'selfheal', below:0.25, amount:0.3, regen:3, for:15, cooldown:40 },
+      ],
+      breaks:{ wood:16, glass:8 },
+      drops:[ { choose: ingotsUpToTier(6), amount:[1, 3] }, { id:'sulfer', chance:0.4 } ] },
+
+    /* ----- slimes: weak, anywhere; they eat plants (your crops too) and small animals ----- */
+    // grows into an acid slime, or a fire slime where it's hot, or a frost slime where it's cold
+    { id:'slime', type:'creature', tier:0, hp:14, speed:1.5, size:12, mover:'zombie', behaviour:'hostile', teamwork:'selfish', sight:4,
+      damage:3, cooldown:1.4, color:'#7fd66a', look:'slime', xp:12,
+      // each one comes in one of these colors (green the most often); its evolutions take their own (acid, fire, frost)
+      colors:{ '#7fd66a':3, '#4fd1c5':1, '#5b8cff':1, '#b48cff':1, '#ff8fc8':1, '#ffd84a':1 },
+      ai:{ dumb:80, smart:20 }, hunts:['rabbit', 'chicken'], eatsPlants:{ every:[10, 20] },
+      biomes: LAND_BIOMES, spawn:{ when:'any', cap:5, chance:0.05 },
+      evolve:{ xp:100, into:{ acid_slime:1, fire_slime:{ weight:1, hot:22 }, frost_slime:{ weight:1, cold:8 } } },
+      drops:[ { id:'slime_jelly', amount:[1, 2] }, { id:'grease', chance:0.5 } ] },
+    // its touch eats into your armor; it spits acid too
+    { id:'acid_slime', type:'creature', tier:1, hp:30, speed:1.5, size:13, mover:'zombie', behaviour:'hostile', teamwork:'selfish', sight:4,
+      damage:5, cooldown:1.4, color:'#b6e83a', look:'slime', xp:30,
+      ai:{ dumb:60, smart:40 }, hunts:['rabbit', 'chicken'], eatsPlants:{ every:[10, 20] },
+      biomes: LAND_BIOMES,
+      evolve:{ xp:240, into:{ corrosive_slime:1 } },
+      specials:[
+          { kind:'strike', name:'acid', effect:'corrode', cooldown:6 },
+          { kind:'bolt', name:'spit', range:[2, 3], damage:0.8, effect:'corrode', cooldown:6, color:'#c8ff3a' },
+      ],
+      drops:[ { id:'slime_jelly', amount:[1, 3] }, { id:'grease', amount:[0, 1] }, { id:'salt', chance:0.3 } ] },
+    // eats into your armor, and into the weapon you hit it with
+    { id:'corrosive_slime', type:'creature', tier:2, hp:55, speed:1.5, size:15, mover:'zombie', behaviour:'hostile', teamwork:'selfish', sight:4,
+      damage:7, cooldown:1.4, color:'#8ac81a', look:'slime', xp:60, corrodes:3,
+      ai:{ dumb:50, smart:50 }, hunts:['rabbit', 'chicken'], eatsPlants:{ every:[10, 20] },
+      biomes: LAND_BIOMES,
+      specials:[
+          { kind:'strike', name:'acid', effect:{ kind:'corrode', wear:10 }, cooldown:6 },
+          { kind:'bolt', name:'spit', range:[2, 3], damage:0.8, effect:'corrode', cooldown:6, color:'#c8ff3a' },
+      ],
+      drops:[ { id:'slime_jelly', amount:[2, 4] }, { id:'grease', amount:[1, 2] }, { id:'salt', chance:0.4 } ] },
+    { id:'fire_slime', type:'creature', tier:1, hp:28, speed:1.6, size:13, mover:'zombie', behaviour:'hostile', teamwork:'selfish', sight:4,
+      damage:5, cooldown:1.4, color:'#ff8a3a', look:'slime', xp:30,
+      ai:{ dumb:60, smart:40 }, hunts:['rabbit', 'chicken'], eatsPlants:{ every:[10, 20] },
+      biomes: LAND_BIOMES,
+      evolve:{ xp:240, into:{ magma_slime:1 } },
+      specials:[ { kind:'strike', name:'scorch', effect:'burn', cooldown:7 } ],
+      drops:[ { id:'slime_jelly', amount:[1, 3] }, { id:'coal', chance:0.5 }, { id:'grease', chance:0.4 } ] },
+    // erupts: a burst of fire all around it (it glows first: step away)
+    { id:'magma_slime', type:'creature', tier:2, hp:60, speed:1.5, size:16, mover:'zombie', behaviour:'hostile', teamwork:'selfish', sight:4,
+      damage:8, cooldown:1.4, color:'#e0482a', look:'slime', xp:65,
+      ai:{ dumb:50, smart:50 }, hunts:['rabbit', 'chicken'], eatsPlants:{ every:[10, 20] },
+      biomes: LAND_BIOMES,
+      specials:[
+          { kind:'cone', name:'eruption', angle:180, range:1, damage:1.4, effect:'burn', windup:0.8, cooldown:8, color:'#ff6a2a' },
+          { kind:'strike', name:'scorch', effect:'burn', cooldown:7 },
+      ],
+      drops:[ { id:'slime_jelly', amount:[2, 4] }, { id:'coal', amount:[1, 2] }, { id:'sulfer', chance:0.3 } ] },
+    { id:'frost_slime', type:'creature', tier:1, hp:30, speed:1.5, size:13, mover:'zombie', behaviour:'hostile', teamwork:'selfish', sight:4,
+      damage:4, cooldown:1.4, color:'#8fd8ff', look:'slime', xp:30,
+      ai:{ dumb:60, smart:40 }, hunts:['rabbit', 'chicken'], eatsPlants:{ every:[10, 20] },
+      biomes: LAND_BIOMES,
+      evolve:{ xp:240, into:{ glacier_slime:1 } },
+      specials:[ { kind:'strike', name:'frost', effect:'chill', cooldown:6 } ],
+      drops:[ { id:'slime_jelly', amount:[1, 3] }, { id:'salt', chance:0.5 } ] },
+    // freezes you where you stand from a few cells away
+    { id:'glacier_slime', type:'creature', tier:2, hp:65, speed:1.4, size:16, mover:'zombie', behaviour:'hostile', teamwork:'selfish', sight:4,
+      damage:7, cooldown:1.4, color:'#6ab8e8', look:'slime', xp:65,
+      ai:{ dumb:50, smart:50 }, hunts:['rabbit', 'chicken'], eatsPlants:{ every:[10, 20] },
+      biomes: LAND_BIOMES,
+      specials:[
+          { kind:'bolt', name:'freeze', range:[2, 4], damage:0.6, effect:'root', cooldown:9, color:'#bfeaff' },
+          { kind:'strike', name:'frost', effect:'chill', cooldown:6 },
+      ],
+      drops:[ { id:'slime_jelly', amount:[2, 4] }, { id:'salt', amount:[1, 2] } ] },
+
+    /* ----- spiders: they live in caves (the sun doesn't hurt them, but they keep to the dark) ----- */
+    { id:'spider', type:'creature', tier:0, hp:18, speed:2.6, size:12, mover:'zombie', behaviour:'hostile', teamwork:'selfish', sight:5,
+      damage:4, cooldown:1, color:'#3a3030', look:'spider', climbs:true, webWalker:true, dark:true, sunBurn:0, xp:20,
+      ai:{ dumb:60, smart:35, genius:5 },
+      biomes:['cave'], spawn:{ when:'any', cap:8, chance:0.15, pack:[3, 6] },   // in groups of 3-6 (and from their nests: 'spider_nest')
+      evolve:{ xp:100, into:{ poison_spider:1, cave_spider:1, web_spider:1 } },
+      drops:[ { id:'thread', amount:[1, 2] } ] },
+    { id:'poison_spider', type:'creature', tier:1, hp:30, speed:2.6, size:13, mover:'zombie', behaviour:'hostile', teamwork:'selfish', sight:5,
+      damage:5, cooldown:1, color:'#4a6a2a', accent:'#a8ff3a', look:'spider', climbs:true, webWalker:true, dark:true, sunBurn:0, xp:40,
+      ai:{ dumb:50, smart:40, genius:10 },
+      biomes:['cave'],
+      evolve:{ xp:240, into:{ venomous_spider:1 } },
+      specials:[ { kind:'strike', name:'venom', effect:'poison', cooldown:8 } ],
+      drops:[ { id:'thread', amount:[1, 2] } ] },
+    { id:'venomous_spider', type:'creature', tier:2, hp:55, speed:2.6, size:15, mover:'zombie', behaviour:'hostile', teamwork:'selfish', sight:6,
+      damage:7, cooldown:1, color:'#2a4a1a', accent:'#a8ff3a', look:'spider', climbs:true, webWalker:true, dark:true, sunBurn:0, xp:80,
+      ai:{ dumb:40, smart:45, genius:15 },
+      biomes:['cave'],
+      specials:[
+          { kind:'strike', name:'venom', effect:{ kind:'poison', dps:2.5, secs:10 }, cooldown:7 },
+          { kind:'bolt', name:'spit', range:[2, 4], damage:0.6, effect:'poison', cooldown:8, color:'#a8ff3a' },
+      ],
+      drops:[ { id:'thread', amount:[2, 3] }, { id:'silk', chance:0.2 } ] },
+    // waits in the dark (hard to see) and pounces from a few cells away
+    { id:'cave_spider', type:'creature', tier:1, hp:26, speed:3, size:13, mover:'zombie', behaviour:'hostile', teamwork:'selfish', sight:5,
+      damage:6, cooldown:1, color:'#5a4a3a', look:'spider', climbs:true, webWalker:true, dark:true, sunBurn:0, stealth:3, xp:40,
+      ai:{ dumb:40, smart:50, genius:10 },
+      biomes:['cave'],
+      evolve:{ xp:240, into:{ abyssal_spider:1 } },
+      specials:[ { kind:'charge', name:'pounce', range:[2, 4], speed:2.8, damage:1.6, cooldown:7 } ],
+      drops:[ { id:'thread', amount:[1, 2] } ] },
+    { id:'abyssal_spider', type:'creature', tier:2, hp:50, speed:3.2, size:15, mover:'zombie', behaviour:'hostile', teamwork:'selfish', sight:6,
+      damage:9, cooldown:1, color:'#1a1428', accent:'#8a5aff', look:'spider', climbs:true, webWalker:true, dark:true, sunBurn:0, stealth:2, xp:85,
+      ai:{ dumb:30, smart:50, genius:20 },
+      biomes:['cave'],
+      specials:[
+          { kind:'charge', name:'pounce', range:[2, 4], speed:2.8, damage:1.6, cooldown:7 },
+          { kind:'strike', name:'fang', effect:'bleed', cooldown:12 },
+      ],
+      drops:[ { id:'thread', amount:[1, 3] }, { id:'silk', chance:0.5 } ] },
+    // keeps away and shoots webs that stick you in place
+    { id:'web_spider', type:'creature', tier:1, hp:28, speed:2.4, size:13, mover:'zombie', behaviour:'hostile', teamwork:'selfish', sight:6,
+      damage:4, cooldown:1, color:'#7a6a5a', accent:'#f0f0f0', look:'spider', climbs:true, webWalker:true, dark:true, sunBurn:0, xp:40,
+      ai:{ dumb:40, smart:50, genius:10 },
+      biomes:['cave'],
+      evolve:{ xp:240, into:{ broodmother:1 } },
+      specials:[ { kind:'bolt', name:'web', caster:true, range:[2, 5], damage:0.4, effect:'root', cooldown:7, color:'#f0f0f0' } ],
+      drops:[ { id:'thread', amount:[2, 4] } ] },
+    // big and slow: her brood swarms out to fight for her, and she webs you in place
+    { id:'broodmother', type:'creature', tier:2, hp:120, speed:2, size:18, mover:'zombie', behaviour:'hostile', teamwork:'selfish', sight:6,
+      damage:9, cooldown:1.2, color:'#4a2a3a', accent:'#f0f0f0', look:'spider', climbs:true, webWalker:true, dark:true, sunBurn:0, xp:150,
+      ai:{ smart:60, genius:40 },
+      biomes:['cave'],
+      specials:[
+          { kind:'summon', name:'brood', type:'spider', count:2, max:4, life:120, cooldown:25 },
+          { kind:'bolt', name:'web', range:[2, 5], damage:0.4, effect:'root', cooldown:10, color:'#f0f0f0' },
+      ],
+      drops:[ { id:'silk', amount:[1, 3] }, { id:'thread', amount:[3, 5] } ] },
+
+    /* ----- wolves (faction 'wolf'): packs in the forests; they hunt animals, and goblins tame them ----- */
+    { id:'wolf', type:'creature', tier:0, hp:26, speed:2.7, size:15, mover:'animal', behaviour:'hostile', teamwork:'group', sight:6,
+      damage:6, cooldown:1.1, color:'#8a8a8e', look:'wolf', faction:'wolf', xp:30, hunts:['#animal[!bird]'], tamedBy:'goblin',
+      ai:{ dumb:30, smart:55, genius:15 },
+      biomes:['forest'], spawn:{ when:'any', cap:10, chance:0.03, pack:[3, 5] },   // packs of 3-5 (room for two packs)
+      evolve:{ xp:100, into:{ dire_wolf:1 } },
+      drops:[ { id:'raw_leather', amount:[1, 2] } ] },
+    // howls the pack in (they hit harder) and pounces
+    { id:'dire_wolf', type:'creature', tier:1, hp:60, speed:2.8, size:18, mover:'animal', behaviour:'hostile', teamwork:'group', sight:7,
+      damage:10, cooldown:1.1, color:'#5a5050', look:'wolf', faction:'wolf', xp:70, hunts:['#animal[!bird]'], tamedBy:'goblin',
+      ai:{ smart:60, genius:40 },
+      biomes:['forest'],
+      evolve:{ xp:240, into:{ shadow_wolf:1 } },
+      specials:[
+          { kind:'warcry', name:'howl', range:10, damage:1.25, for:10, cooldown:25 },
+          { kind:'charge', name:'pounce', range:[2, 4], speed:2.4, damage:1.5, cooldown:8 },
+      ],
+      drops:[ { id:'raw_leather', amount:[2, 3] }, { id:'leather', chance:0.5 } ] },
+    // hard to see, sharper eyes at night, and it steps out of the shadows right behind you
+    { id:'shadow_wolf', type:'creature', tier:2, hp:85, speed:3, size:18, mover:'animal', behaviour:'hostile', teamwork:'group', sight:7, nightSight:1.5,
+      damage:13, cooldown:1.1, color:'#2a2a38', accent:'#8a7aff', look:'wolf', faction:'wolf', stealth:3, xp:130, hunts:['#animal[!bird]'], tamedBy:'goblin',
+      ai:{ smart:40, genius:60 },
+      biomes:['forest'],
+      specials:[
+          { kind:'blink', name:'shadowstep', behind:true, range:[2, 6], when:'near', cooldown:10 },
+          { kind:'charge', name:'pounce', range:[2, 4], speed:2.4, damage:1.5, cooldown:8 },
+      ],
+      drops:[ { id:'raw_leather', amount:[2, 4] }, { id:'silk', chance:0.3 } ] },
+]);
+linkEvolutions();   // every creature exists now: their evolution families (spawn caps count a whole family)
 
 
 
@@ -5644,25 +6706,125 @@ const Structures = {
      * live = the game is running (a respawn): no spot `away` cells or nearer to cell `from` (the player), and no
      * creature inside its area. (At world generation the creatures don't exist yet: Mobs is defined later.)
      */
-    place(type, def, want, rng, { live = false, from = null, away = 0 } = {}){
+    place(type, def, want, rng, { live = false, from = null, away = 0, find = false } = {}){
         const Th = Theaya, N = MAP_COLS * MAP_ROWS;
         const shuffle = a => { for(let i = a.length - 1; i > 0; i--){ const j = Math.floor(rng() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
-        const home = Th.home >= 0 ? cellXY(Th.home) : null, spots = [];
+        const home = Th.home >= 0 ? cellXY(Th.home) : null, N2 = def.near ? (def.near.dist ?? 5) : 0;
+        // `near` (a kobold fort by a cave): the spots within near.dist cells of that biome, tried by how far they are: each
+        // next one from the nearest distance at the odds NEAR_BANDS gives it, so about half are right outside it and the rest
+        // a cell or two further out. With `open`: of a way into it (a cave mouth) first, and only when nothing fits that way,
+        // of any of it
+        const passes = !def.near ? [{ field: null }] : (def.near.open ? [true, false] : [false]).map(open => ({ open, field: this.nearField(def.near.biome, N2, open) }));
         let made = 0;
-        for(let i = 0; i < N; i++) if(def.biomes.includes(Th.biome[i])) spots.push(i);
-        for(const i of shuffle(spots)){
+        for(const { field, open } of passes){
             if(made >= want) break;
-            const c = cellXY(i);
-            if(hexDist(c, Th.spawn) < def.minDist || (home && hexDist(c, home) < def.minDist)) continue;
-            if(from && hexDist(c, from) < away) continue;
-            if(Th.structures.some(s => hexDist(s, c) < Math.max(def.spacing, def.radius + (STRUCTURES[s.type]?.radius ?? 0) + 2))) continue;
-            const area = Hex.disc(c, def.radius);
-            if(!area.every(a => this.fits(def, a) && !(live && Mobs.occ.has(cellIndex(a.x, a.y))))) continue;   // (no creature gets walled in)
-            for(const a of area) Th.origin[cellIndex(a.x, a.y)] = null;   // a camp's clearing doesn't regrow (as at generation)
-            this.build(type, def, c, area, rng, shuffle);
-            made++;
+            let spots = [];
+            for(let i = 0; i < N; i++) if(def.biomes.includes(Th.biome[i]) && (!field || field[i] <= N2)) spots.push(i);
+            shuffle(spots);
+            if(field) spots = this.byDistance(spots, field, rng);
+            for(const i of spots){
+                if(made >= want) break;
+                const c = cellXY(i);
+                if(hexDist(c, Th.spawn) < def.minDist || (home && hexDist(c, home) < def.minDist)) continue;
+                if(from && hexDist(c, from) < away) continue;
+                if(this.crowds(def, c)) continue;
+                const area = this.areaAt(def, c, live);
+                if(!area) continue;
+                if(find) return c;   // (a queen looking for a spot for her nest: Queens.found)
+                for(const a of area) Th.origin[cellIndex(a.x, a.y)] = null;   // a camp's clearing doesn't regrow (as at generation)
+                this.build(type, def, c, area, rng, shuffle, field ? this.nearestOf(c, def.near.biome, N2, open) : null);
+                made++;
+            }
         }
-        return made;
+        return find ? null : made;
+    },
+    /** Is c too close to another structure for one of this type? (its spacing, and room for both radii; from one of its own
+     *  type with an `apart`, that instead: as close as their areas don't touch) */
+    crowds(def, c){
+        const own = this.apartOf(def);
+        return Theaya.structures.some(s => {
+            const r = def.radius + (STRUCTURES[s.type]?.radius ?? 0);
+            const min = own && STRUCTURES[s.type] === def ? Math.max(own, r + 1) : Math.max(def.spacing, r + 2);
+            return hexDist(s, c) < min;
+        });
+    },
+    /** Cells a structure keeps from another of its type: its `apart`, a hostile one's divided by the difficulty's camps (more camps, closer). */
+    apartOf(def){
+        if(!def.apart) return 0;
+        return Math.round(def.apart / (def.hostile ? Math.max(0.1, Difficulty.mult('camps')) : 1));
+    },
+    /**
+     * The cells a structure of this type centered on c would be built on, or null when it doesn't fit there: its center
+     * and at least its `fill` share of its cells must fit (fits; fill 1, the default: every one of them). live = the game is
+     * running: no creature in one of them (none gets walled in).
+     */
+    areaAt(def, c, live = false, ignore = null){
+        if(!this.fits(def, c)) return null;
+        const disc = Hex.disc(c, def.radius), area = disc.filter(a => this.fits(def, a));
+        if(area.length < Math.min(1, def.fill ?? 1) * disc.length) return null;
+        if(live && area.some(a => [...Mobs.occ.all(cellIndex(a.x, a.y))].some(o => o !== ignore))) return null;   // (ignore: the queen founding it)
+        return area;
+    },
+    /** Build one of this type centered on c now, if it fits there (a queen founding her nest: `ignore` = her). Returns its index, or -1. */
+    buildAt(type, c, ignore = null){
+        const def = STRUCTURES[type], Th = Theaya;
+        if(!def || this.crowds(def, c)) return -1;
+        const area = this.areaAt(def, c, true, ignore);
+        if(!area) return -1;
+        const shuffle = a => { for(let i = a.length - 1; i > 0; i--){ const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+        for(const a of area) Th.origin[cellIndex(a.x, a.y)] = null;
+        this.build(type, def, c, area, Math.random, shuffle);
+        return Th.structures.length - 1;
+    },
+    /** Cells (steps across the map) from every cell to the nearest cell of `biome` (with `open`: the nearest mouth of it, see
+     *  mouthOf), out to `max` (further: Infinity). For `near`. */
+    nearField(biome, max, open = false){
+        const N = MAP_COLS * MAP_ROWS, dist = new Float32Array(N).fill(Infinity), queue = [];
+        for(let i = 0; i < N; i++) if(Theaya.biome[i] === biome && (!open || this.mouthOf(i, biome))){ dist[i] = 0; queue.push(i); }
+        for(let q = 0; q < queue.length; q++){
+            const i = queue[q];
+            if(dist[i] >= max) continue;
+            for(const j of neighborIdx(i)) if(dist[j] === Infinity){ dist[j] = dist[i] + 1; queue.push(j); }
+        }
+        return dist;
+    },
+    /**
+     * Spots (shuffled) put in the order a `near` structure tries them: each next one from a distance band (field[i]), the
+     * nearest band at the odds of NEAR_BANDS[0], the next one NEAR_BANDS[1]... (relative weights; past the list: the last).
+     */
+    byDistance(spots, field, rng){
+        const bands = new Map();
+        for(const i of spots){ const d = field[i]; if(!bands.has(d)) bands.set(d, []); bands.get(d).push(i); }
+        const ds = [...bands.keys()].sort((a, b) => a - b), d0 = ds[0], out = [];
+        const w = d => NEAR_BANDS[Math.min(NEAR_BANDS.length - 1, d - d0)];
+        while(ds.length){
+            let r = rng() * ds.reduce((s, d) => s + w(d), 0), d = ds[ds.length - 1];
+            for(const x of ds){ r -= w(x); if(r <= 0){ d = x; break; } }
+            const b = bands.get(d);
+            out.push(b.pop());
+            if(!b.length) ds.splice(ds.indexOf(d), 1);
+        }
+        return out;
+    },
+    /** Is cell i a way into `biome` (a cave mouth)? A cell of it you can walk on, next to a walkable cell outside it. */
+    mouthOf(i, biome){
+        const walk = j => { const { x, y } = cellXY(j); return isPassable(x, y, 'zombie'); };
+        return Theaya.biome[i] === biome && walk(i) && neighborIdx(i).some(j => Theaya.biome[j] !== biome && walk(j));
+    },
+    /** The nearest cell of `biome` to cell c within `max` cells (with `open`: the nearest mouth of it), or null. */
+    nearestOf(c, biome, max, open = false){
+        let best = null, bd = Infinity;
+        for(const p of Hex.disc(c, max)){
+            if(!Theaya.zone.inBounds(p.x, p.y)) continue;
+            const i = cellIndex(p.x, p.y), d = hexDist(c, p);
+            if(d < bd && Theaya.biome[i] === biome && (!open || this.mouthOf(i, biome))){ bd = d; best = p; }
+        }
+        return best;
+    },
+    /** The creatures of entry `cr` at structure k: its kind, and everything evolved from it (an evolved goblin still lives there). */
+    membersOf(k, cr){
+        const fam = CREATURES[cr.id] ? CREATURES[cr.id].family : cr.id;
+        return Mobs.list.filter(m => m.alive && m.home === k && (m.type === cr.id || (m.def.family === fam && !m.tamer)));
     },
     /** Every second (from tick): types with `respawn` that have had none standing for `respawn.days` game days get new ones. */
     respawnTick(el){
@@ -5679,18 +6841,20 @@ const Structures = {
             if(def.respawnNotice) notify(T(def.respawnNotice), '#ffb070', 8000);
         }
     },
-    /** Clear the ground and build one structure of this type centered on c. */
-    build(type, def, c, area, rng, shuffle){
+    /** Clear the ground and build one structure of this type centered on c. toward = its `near` cell (a cave mouth), or null. */
+    build(type, def, c, area, rng, shuffle, toward = null){
         const Th = Theaya, mine = new Set(area.map(a => cellIndex(a.x, a.y))), used = new Set();
         const s = { type, x: c.x, y: c.y, heart: -1, filled: false, abandoned: false, seen: false,
                     pop: def.creatures.map(cr => { const [lo, hi = lo] = [].concat(cr.count ?? 1); return randInt(lo, hi, rng); }),
                     timers: def.creatures.map(cr => cr.respawn ?? 240),
                     outingIn: def.creatures.map(() => null) };   // seconds until its next party goes out (outingTick starts the count)
-        for(const a of area){ const i = cellIndex(a.x, a.y); if(Th.blocks[i]) setBlock(a.x, a.y, null); Th.mud.delete(i); this.cells.add(i); }   // a clearing
+        for(const a of area){ const i = cellIndex(a.x, a.y); if(Th.blocks[i]) setBlock(a.x, a.y, null); Th.mud.delete(i); }   // a clearing
+        for(const a of Hex.disc(c, def.radius)) if(Th.zone.inBounds(a.x, a.y)) this.cells.add(cellIndex(a.x, a.y));   // (as load() does)
         const put = (p, part) => {
             const i = cellIndex(p.x, p.y);
             if(!Th.zone.inBounds(p.x, p.y) || !mine.has(i) || used.has(i)) return false;
             setBlock(p.x, p.y, part.block);
+            if(part.state && Th.blocks[i]) Object.assign(Th.blocks[i], part.state);   // (a nest's webs: wild)
             used.add(i);
             if(part.loot) this.fillLoot(Th.blocks[i], part.loot, rng);
             if(part.block === def.heart && s.heart < 0) s.heart = i;
@@ -5712,7 +6876,13 @@ const Structures = {
                 continue;
             }
             if(part.ring != null){   // a full ring, minus `gaps` openings `gapWidth` cells wide (and `chance` per cell)
-                const ring = Hex.ring(c, part.ring), n = ring.length, open = new Set(), gaps = part.gaps ?? 0, start = Math.floor(rng() * n);
+                const ring = Hex.ring(c, part.ring), n = ring.length, open = new Set(), gaps = part.gaps ?? 0;
+                let start = Math.floor(rng() * n);
+                if(part.face === 'near' && toward && gaps){   // its first gap toward the `near` cell (the kobold fort's door faces the cave)
+                    let best = 0, bd = Infinity;
+                    ring.forEach((p, k) => { const d = hexDist(p, toward); if(d < bd){ bd = d; best = k; } });
+                    start = (best - Math.floor(((part.gapWidth ?? 1) - 1) / 2) + n) % n;
+                }
                 for(let k = 0; k < gaps; k++){ const g0 = start + Math.floor(k * n / gaps); for(let w = 0; w < (part.gapWidth ?? 1); w++) open.add((g0 + w) % n); }
                 ring.forEach((p, k) => { if(!open.has(k) && rng() < (part.chance ?? 1)) put(p, part); });
             }
@@ -5733,9 +6903,23 @@ const Structures = {
     alive(s){
         const def = STRUCTURES[s.type];
         if(!def || s.abandoned) return false;
+        if(def.keepsWhile) return this.kept(s, def);
         if(!def.heart) return true;
         const b = s.heart >= 0 ? Theaya.blocks[s.heart] : null;
         return !!b && b.id === def.heart;
+    },
+    /** A structure with `keepsWhile` (a spider nest) stands while any of its creatures lives or any of those blocks is on its cells. */
+    kept(s, def){
+        if(!s.filled) return true;   // (its creatures haven't come yet)
+        const k = Theaya.structures.indexOf(s), w = def.keepsWhile;
+        if(w.creatures && Mobs.list.some(m => m.alive && m.home === k)) return true;
+        const ids = [].concat(w.blocks || []);
+        if(ids.length) for(const a of Hex.disc(s, def.radius)){
+            if(!Theaya.zone.inBounds(a.x, a.y)) continue;
+            const b = Theaya.blocks[cellIndex(a.x, a.y)];
+            if(b && ids.includes(b.id)) return true;
+        }
+        return false;
     },
     /** Every second (not in the tutorial): notices, abandoned camps, and their creatures coming back. */
     tick(dt){
@@ -5759,10 +6943,11 @@ const Structures = {
             def.creatures.forEach((cr, j) => {
                 const cdef = CREATURES[cr.id];
                 if(!cdef) return;
-                const members = Mobs.list.filter(m => m.alive && m.home === k && m.type === cr.id), want = s.pop[j] ?? 0;
+                const members = this.membersOf(k, cr), want = s.pop[j] ?? 0;
                 if(s.filled) this.outingTick(s, cr, j, members, el);   // now and then a party goes out to scout or hunt
                 if(members.length >= want){ s.timers[j] = cr.respawn ?? 240; return; }
                 if(!s.filled){ while(members.length < want && this.spawnFor(s, k, cr, members)); return; }   // the first time: all of them
+                if(cr.refill === false) return;   // (a spider nest: only its sacs bring more)
                 s.timers[j] = (s.timers[j] ?? 0) - el / this.respawnMult(def);   // (the difficulty: easy ones come back slower)
                 const far = !pc || hexDist(pc, s) >= (cr.respawnDist ?? 12);
                 if(s.timers[j] <= 0 && far && !members.some(m => m.chasing)){ this.spawnFor(s, k, cr, members); s.timers[j] = cr.respawn ?? 240; }
@@ -5776,10 +6961,11 @@ const Structures = {
         if(!GameRules.on('entity.spawning') || !Mobs.canSpawn(cr.id)) return null;   // (the gamerules: monsters coming on their own, the creature limits)
         const def = STRUCTURES[s.type], cdef = CREATURES[cr.id], pc = playerCell();
         const spots = Hex.disc(s, Math.max(1, def.radius - 1)).filter(c => Theaya.zone.inBounds(c.x, c.y)
-            && (cdef.mover === 'bird' || isPassable(c.x, c.y, cdef.mover)) && !Mobs.occ.has(cellIndex(c.x, c.y)) && !(pc && pc.x === c.x && pc.y === c.y));
+            && (cdef.mover === 'bird' || isPassable(c.x, c.y, cdef.mover)) && !noSpawnAt(c.x, c.y) && !Mobs.occ.has(cellIndex(c.x, c.y)) && !(pc && pc.x === c.x && pc.y === c.y));
         if(!spots.length) return null;
         const c = spots[Math.floor(Math.random() * spots.length)];
-        const m = Mobs.spawn(cr.id, c.x, c.y, { home: k, role: Mobs.nextRole(cdef, members, s.pop[def.creatures.indexOf(cr)] ?? 0) });
+        const m = Mobs.spawn(cr.id, c.x, c.y, { home: k, role: Mobs.nextRole(cdef, members, s.pop[def.creatures.indexOf(cr)] ?? 0),
+                                                 queen: !!cr.queen && !members.some(o => o.queen) });   // (one queen per nest)
         members.push(m);
         return m;
     },
@@ -6170,10 +7356,11 @@ function playerDefense(){
     return d;
 }
 /** Damage from creatures / lightning. Armor soaks part of it and wears down. Returns damage taken. */
-/** `how` = 'arrow' for a shot (only the sounds read it). */
-function damagePlayer(amount, source = '', how = null){
+/** `how` = 'arrow' for a shot (only the sounds read it). opts.pierce = it goes straight through your armor (a wraith's soul rend). */
+function damagePlayer(amount, source = '', how = null, opts = {}){
+    if(SpawnShield.on()) return 0;   // just respawned with enemies near: nothing hurts you for a moment
     TheayaAudio.emit('damage', 'player', { source, how });
-    const def = playerDefense(), dmg = amount * Difficulty.mult('damage') * GameRules.num('survival.damage') * ARMOR_SCALE / (ARMOR_SCALE + def) * (1 - 0.05 * skillLevel('thick_skin'));
+    const def = opts && opts.pierce ? 0 : playerDefense(), dmg = amount * Difficulty.mult('damage') * GameRules.num('survival.damage') * ARMOR_SCALE / (ARMOR_SCALE + def) * (1 - 0.05 * skillLevel('thick_skin'));
     player.health -= dmg;
     GameNumbers.add('player.damageTaken', dmg);
     for(const s of ARMOR_SLOTS){
@@ -6245,7 +7432,8 @@ const stealthMult = () => isSneaking() ? stealthSight(skillLevel('hunter')) : 1;
 function playerSpeed(){
     let s = BASE_WALK_SPEED * (1 + 0.1 * skillLevel('active_runner')) * GameRules.num('player.speed');   // (gamerule player.speed)
     if(isSneaking()) s *= sneakSpeed(skillLevel('hunter'));
-    return s;
+    const pc = playerCell(), web = pc && !Boat.aboard ? blockDefAt(pc.x, pc.y) : null;   // a cobweb (its `slow`)
+    return s * Afflict.speedMult() * (web && web.slow != null ? web.slow : 1);   // chilled: slower; stuck in a web / ice: barely at all
 }
 const hungerSkillMult = () => Math.max(0.1, (1 - 0.05 * skillLevel('steel_stomach')) * (1 - 0.06 * skillLevel('big_appetite')));
 const thirstSkillMult = () => Math.max(0.1, 1 - 0.06 * skillLevel('hydration'));
@@ -6273,7 +7461,7 @@ function pickChoice(id){
     if(!GameUI.choice || !GameUI.choice.options.includes(id)) return;
     const d = Skills.defs[id];
     Skills.take(id);
-    TheayaAudio.emit('pick', 'player', { kind: id, tags: [d.kind] });   // (player.pick, player.pick[skill] / [upgrade] / [hunter])
+    TheayaAudio.emit('newskill', 'player', { kind: id, tags: [d.kind] });   // (player.newskill, player.newskill[skill] / [upgrade] / [hunter])
     Levels.pending--;
     GameUI.choice = null;
     theayaScene.pause = GameUI.paused;
@@ -6332,8 +7520,123 @@ function climateRates(){
     thirst *= Weather.param('thirst', 1);
     return { thirst, hunger, temp };
 }
+/**
+ * Afflictions: what creatures' special attacks do to you (AFFLICTIONS, section 4). player.effects holds the ones you
+ * have: bleed { dps, left }, burn { dps, left }, chill { slow, left }, root { left }, weaken { mult, left } (poison is
+ * player.poison, as from food; corrode happens at once). Saved with the game (capture / load). tick() runs in
+ * tickSurvival; a bandage stops bleeding (useItem); water puts a fire out; dying clears them all.
+ */
+const AFFLICT_COLORS = { bleed:'#ff5a6a', burn:'#ff9a3a', chill:'#8fd8ff', stun:'#ffd75e', true_stun:'#ffe14a', root:'#e8e2d0', poison:'#c6ff6a', weaken:'#c9a0ff', corrode:'#c8ff3a' };
+const Afflict = {
+    from: {},   // kind -> the creature that gave it to you (it gets the credit when it kills you: EVOLVE.killPlayer; not saved)
+    get list(){ return player.effects || (player.effects = {}); },
+    has(kind){ return !!(player.effects && player.effects[kind]); },
+    /** You get affliction e ('bleed', or { kind:'bleed', ...its numbers }) from creature `by` (or null). */
+    give(e, by = null){
+        if(Array.isArray(e)){ for(const one of e) this.give(one, by); return; }   // (a list: all of them)
+        const spec = typeof e === 'string' ? { kind: e } : e, kind = spec && spec.kind, base = AFFLICTIONS[kind];
+        if(!base) return;
+        const n = k => spec[k] ?? base[k], fx = this.list, p = player, had = !!fx[kind] || (kind === 'poison' && !!p.poison);
+        switch(kind){
+            case 'poison': {   // as from bad food: more time, not more damage (Steel Stomach shortens it)
+                const pm = poisonSkillMult();
+                p.poison = { left: (p.poison ? p.poison.left : 0) + n('secs') * pm, dps: Math.max(n('dps') * pm, p.poison ? p.poison.dps : 0) };
+                break;
+            }
+            case 'corrode':
+                for(const s of ARMOR_SLOTS){
+                    const it = p.gear[s].getSlot(0);
+                    if(!it) continue;
+                    it.wear(n('wear'));
+                    if(it.isBroken){ p.gear[s].setSlot(0, null); notify(T('notify.broke', { item: nameOf(it.id) }), '#ff8a7a'); }
+                }
+                break;
+            case 'bleed':  fx.bleed  = { dps: Math.max(n('dps'), had ? fx.bleed.dps : 0), left: n('max') }; break;
+            case 'burn':   fx.burn   = { dps: Math.max(n('dps'), had ? fx.burn.dps : 0), left: Math.max(n('secs'), had ? fx.burn.left : 0) }; break;
+            case 'stun':   fx.stun   = { slow: Math.min(n('slow'), had ? fx.stun.slow : 1), left: Math.max(n('secs'), had ? fx.stun.left : 0) }; break;
+            case 'true_stun': fx.true_stun = { left: Math.max(n('secs'), had ? fx.true_stun.left : 0) }; this.secs = Math.max(n('secs'), had ? this.secs : 0); break;
+            case 'chill':  fx.chill  = { slow: Math.min(n('slow'), had ? fx.chill.slow : 1), left: Math.max(n('secs'), had ? fx.chill.left : 0) }; break;
+            case 'root':   fx.root   = { left: Math.max(n('secs'), had ? fx.root.left : 0) }; break;
+            case 'weaken': fx.weaken = { mult: Math.min(n('mult'), had ? fx.weaken.mult : 1), left: Math.max(n('secs'), had ? fx.weaken.left : 0) }; break;
+        }
+        if(by){ this.from[kind] = by; Mobs.hitYou(by); }
+        if(!had || kind === 'corrode') notify(T('afflict.' + kind, { creature: by ? Mobs.nameOf(by).toLowerCase() : '' }), AFFLICT_COLORS[kind] || '#ff8a7a');
+        TheayaAudio.emit('afflict', 'player', { kind });   // (player.afflict[bleed])
+    },
+    /** Stops one (a bandage on bleeding). True when you had it. */
+    stop(kind){ const fx = player.effects; if(!fx || !fx[kind]) return false; delete fx[kind]; delete this.from[kind]; return true; },
+    /** All gone (dying, a new game). */
+    clear(){ player.effects = {}; this.from = {}; },
+    /** Are you wet enough to put a fire out? (rain falling on you, in a boat, or standing next to water) */
+    wet(){
+        const pc = playerCell();
+        if(!pc) return false;
+        const i = cellIndex(pc.x, pc.y), rain = ['rain', 'storm'].includes(Weather.type) && Theaya.biome[i] !== 'cave';
+        return rain || Boat.aboard || isWaterCell(i) || nextToWater(i);
+    },
+    /** Every tick (tickSurvival): bleeding and burning hurt; each wears off; water puts a fire out. */
+    tick(dt){
+        const fx = player.effects;
+        if(!fx) return;
+        for(const [kind, e] of Object.entries(fx)){
+            if(!e || !Number.isFinite(e.left)){ delete fx[kind]; continue; }
+            if(kind === 'bleed' || kind === 'burn'){ const k = (e.dps || 0) * dt; player.health -= k; GameNumbers.add('player.damageTaken', k); }
+            e.left -= dt;
+            if(kind === 'burn' && this.wet()){ e.left = 0; notify(T('afflict.burnOut'), '#8fd0ff'); delete fx[kind]; delete this.from[kind]; continue; }
+            if(e.left <= 0){ delete fx[kind]; delete this.from[kind]; notify(T('afflict.' + kind + 'End'), '#a6f0a0'); }
+        }
+    },
+    /** x on your walking speed: chilled, or stuck fast (a web, ice). */
+    speedMult(){ const fx = player.effects; if(!fx) return 1; return fx.root ? 0.02 : Math.min(fx.chill ? fx.chill.slow : 1, fx.stun ? fx.stun.slow : 1); },
+    /** Can you attack? Not while truly stunned (true_stun: the orcs' slam). */
+    canAttack(){ return !this.has('true_stun'); },
+    secs: 2,         // how long the true stun you have lasted in all (the banner's bar)
+    blockedAt: -1e9, // performance.now() of your last try to attack while truly stunned (the banner shakes)
+    /** Call before an attack you started: false (and the banner shakes) while you're truly stunned. */
+    tryAttack(){
+        if(this.canAttack()) return true;
+        this.blockedAt = performance.now();
+        return false;
+    },
+    /** x on the damage your hits do (a goblin shaman's hex). */
+    damageMult(){ const fx = player.effects; return fx && fx.weaken ? fx.weaken.mult : 1; },
+    /** The creature that killed you, if one did: the last that hurt you (within EVOLVE.killWindow s), or one whose bleeding /
+     *  burning was still on you. */
+    killer(){
+        const by = player.lastHitBy;
+        if(by && by.alive && Mobs.now - (player.lastHitAt ?? -1e9) <= EVOLVE.killWindow) return by;
+        for(const k of ['bleed', 'burn']){ const m = this.from[k]; if(m && m.alive && this.has(k)) return m; }
+        return null;
+    },
+    /** Your stats panel's lines for them: [[text, color]]. */
+    hud(){
+        const fx = player.effects, out = [];
+        if(!fx) return out;
+        for(const [kind, e] of Object.entries(fx)){
+            if(kind === 'true_stun' && fx.stun) continue;   // (said in the stun line)
+            if(kind === 'stun' && fx.true_stun){ out.push([T('hud.afflict.stunNoAttack', { secs: Math.ceil(e.left), hold: Math.ceil(fx.true_stun.left), pct: Math.round(100 * (1 - (e.slow ?? 1))) }), AFFLICT_COLORS.true_stun]); continue; }
+            out.push([T('hud.afflict.' + kind, { rate: (e.dps || 0).toFixed(1), secs: Math.ceil(e.left), pct: Math.round(100 * (1 - (e.slow ?? e.mult ?? 1))) }), AFFLICT_COLORS[kind] || '#ff8a7a']);
+        }
+        return out;
+    },
+    /** For the save file: only the numbers. */
+    capture(){
+        const out = {};
+        for(const [kind, e] of Object.entries(player.effects || {})) if(AFFLICTIONS[kind] && e && Number.isFinite(e.left)) out[kind] = Object.fromEntries(Object.entries(e).filter(([, v]) => Number.isFinite(v)));
+        return out;
+    },
+    /** From a save (an older one has none). */
+    load(saved){
+        this.clear();
+        for(const [kind, e] of Object.entries(saved && typeof saved === 'object' ? saved : {})) if(AFFLICTIONS[kind] && kind !== 'poison' && kind !== 'corrode' && e && Number.isFinite(Number(e.left)))
+            player.effects[kind] = Object.fromEntries(Object.entries(e).map(([k, v]) => [k, Number(v)]).filter(([, v]) => Number.isFinite(v)));
+    },
+};
 function tickSurvival(dt){
-    const p = player, rates = climateRates();
+    const p = player, rates = climateRates(), h0 = p.health;
+    // seconds since you last lost health (SURVIVAL.regenCalm): a hit since the last tick, or a loss during this one (below)
+    p.unhurtFor = (p.unhurtFor ?? Infinity) + dt;
+    if(p._hpSeen != null && h0 < p._hpSeen - 1e-6) p.unhurtFor = 0;
     const walking = areaZones.home.isMoving(p) ? SURVIVAL.moveHunger * Math.max(0, 1 - 0.2 * skillLevel('active_runner')) : 0;
     // (the gamerules survival.hunger / thirst / regen: multipliers on top of everything else, 0 = off)
     const drain = SURVIVAL.hungerRate * rates.hunger * (1 + walking) * hungerSkillMult() * Difficulty.mult('hunger') * GameRules.num('survival.hunger') * dt;
@@ -6346,7 +7649,10 @@ function tickSurvival(dt){
         p.poison.left -= dt;
         if(p.poison.left <= 0){ p.poison = null; notify(T('poison.woreOff'), '#a6f0a0'); }
     }
-    const wellFed = !p.poison && p.nutritionDamageRate() === 0 && p.hunger >= SURVIVAL.regenAbove && p.thirst >= SURVIVAL.regenAbove;
+    Afflict.tick(dt);   // bleeding, burning, chills... from creatures' special attacks (AFFLICTIONS)
+    if(p.health < h0 - 1e-6) p.unhurtFor = 0;   // (bleeding, burning, poison, starving this tick)
+    const wellFed = !p.poison && !Afflict.has('bleed') && !Afflict.has('burn') && p.nutritionDamageRate() === 0 && p.hunger >= SURVIVAL.regenAbove && p.thirst >= SURVIVAL.regenAbove
+        && p.unhurtFor >= SURVIVAL.regenCalm;
     if(wellFed && p.health < p.maxHealth) p.health = Math.min(p.maxHealth, p.health + SURVIVAL.regenRate * (1 + 0.2 * skillLevel('regenerator')) * Difficulty.mult('regen') * GameRules.num('survival.regen') * dt);
     // better food: fast regeneration for a while (works even while poisoned)
     if(p.regenBuff){
@@ -6354,13 +7660,19 @@ function tickSurvival(dt){
         p.regenBuff.left -= dt;
         if(p.regenBuff.left <= 0) p.regenBuff = null;
     }
+    p._hpSeen = p.health;
     if(p.bandageCd > 0) p.bandageCd = Math.max(0, p.bandageCd - dt);   // the cooldown shared by all bandages
     if(p.health <= 0 && !_devSecrets.immortal){
         if(GameRules.on('player.immortal', false)) p.health = Math.min(p.maxHealth, 1);   // (gamerule player.immortal: health stops at 1)
+        else if(Despair.on) Despair.die();   // a Despair world: the one life is spent, the game is over
         else respawn();
     }
 }
 function respawn(){
+    const killer = typeof Mobs !== 'undefined' ? Afflict.killer() : null;
+    if(killer) Evolve.gain(killer, EVOLVE.killPlayer);   // a creature that kills you grows from it (EVOLVE)
+    player.lastHitBy = null;
+    Afflict.clear();
     TheayaAudio.emit('die', 'player');
     const home = heartSpawnCell();
     if(home === false) notify(T('heart.spawnLost'), '#ffb070');   // the heart stone was broken: back to camp
@@ -6375,11 +7687,30 @@ function respawn(){
     areaZones.home.move(player, s.x, s.y);
     const rand = ([a, b]) => a + Math.random() * (b - a);
     Object.assign(player, { health: player.maxHealth, hunger: rand(DEATH.hunger), satruation: 5, thirst: rand(DEATH.thirst), poison: null, regenBuff: null, bandageCd: 0 });
-    if(typeof Mobs !== 'undefined') Mobs.calmNear(s, 8);   // hostiles at camp give up the chase
+    if(typeof Mobs !== 'undefined'){
+        Mobs.calmNear(s, 8);   // hostiles at camp give up the chase
+        SpawnShield.start(s);  // with an enemy near: a few seconds nobody can hurt or see you
+    }
     if(home !== false) notify(T(home ? 'death.respawnHeart' : 'death.respawn'), '#ff9a8a');   // (a lost heart stone already said "back at camp")
     if(GameRules.on('death.penalty')) deathPenalty();   // (gamerule death.penalty off: dying only sends you home)
     TheayaAudio.emit('respawn', 'player', { kind: home ? 'heart' : 'camp' });   // back on your feet (player.respawn[heart] = at the heart stone)
 }
+/**
+ * Just after you respawn with an enemy within DEATH.shieldNear cells of where you are: DEATH.shield seconds (the creature
+ * clock, Mobs.now) in which nothing hurts you (damagePlayer) and no creature sees you (Mobs.sightOf / hunting). It ends
+ * early when you attack (attackMob, a thrown balloon or bucket of water). Not saved: it's over in moments.
+ */
+const SpawnShield = {
+    until: -1,
+    on(){ return typeof Mobs !== 'undefined' && Mobs.now < this.until; },
+    start(s){
+        this.until = -1;
+        if(!(DEATH.shield > 0) || !Mobs.list.some(m => m.alive && Mobs.isHostile(m) && hexDist(m, s) <= DEATH.shieldNear)) return;
+        this.until = Mobs.now + DEATH.shield;
+        notify(T('death.shield', { s: DEATH.shield }), '#9fd8ff');
+    },
+    end(){ this.until = -1; },
+};
 /**
  * Take the price of dying (see DEATH): xp progress first, then skill levels with what's left.
  * Returns { xp, skills: { id: levelsLost } }.
@@ -6394,23 +7725,102 @@ function deathPenalty(){
     losses = Math.min(DEATH.maxSkillLoss, losses);
     const lost = {};
     for(; losses > 0; losses--){
-        // skills and upgrades above level 1, weighted by their level (re-weighed after every loss)
-        const pool = Object.keys(Skills.defs).filter(id => Skills.level(id) > 1);
-        if(!pool.length) break;
-        let r = Math.random() * pool.reduce((t, id) => t + Skills.level(id), 0);
-        const id = pool.find(id => (r -= Skills.level(id)) < 0) ?? pool[pool.length - 1];
-        Skills.lose(id);
+        // at DEATH.levelOneChance a random level-1 skill or upgrade is lost altogether; otherwise one above level 1 loses a
+        // level, weighted by its level (re-weighed after every loss). With none above level 1 that loss is spared
+        const ones = Object.keys(Skills.defs).filter(id => Skills.level(id) === 1), pool = Object.keys(Skills.defs).filter(id => Skills.level(id) > 1);
+        let id = null;
+        if(ones.length && Math.random() < DEATH.levelOneChance) id = ones[Math.floor(Math.random() * ones.length)];
+        else if(pool.length){
+            let r = Math.random() * pool.reduce((t, id) => t + Skills.level(id), 0);
+            id = pool.find(id => (r -= Skills.level(id)) < 0) ?? pool[pool.length - 1];
+        }
+        if(!id) continue;
+        Skills.lose(id, true);
         lost[id] = (lost[id] || 0) + 1;
     }
     const shown = Math.round(xpLost * 10) / 10;
     if(shown > 0) notify(T('death.xpLost', { n: shown }), '#ffb070');
     const ids = Object.keys(lost);
     if(ids.length){
-        const lines = ids.map(id => T('death.skillLine', { name: Skills.defs[id].name, n: lost[id], level: Skills.level(id) }));
+        const lines = ids.map(id => Skills.level(id) ? T('death.skillLine', { name: Skills.defs[id].name, n: lost[id], level: Skills.level(id) }) : T('death.skillGone', { name: Skills.defs[id].name }));
         notify(T('death.skillsLost') + '\n' + lines.join('\n'), '#ff7070', DEATH.lossToastMs);
     }
     return { xp: xpLost, skills: lost };
 }
+
+/* ----- The anvil (see ANVIL): repairing tools, weapons and armor ----- */
+/**
+ * b.anvil = its two slots (a Box): 0 = the item to repair, 1 = a second one of it to combine. Only items with durability and
+ * a recipe go in (repairable). Its panel is drawAnvilPanel; the material comes out of your inventory.
+ */
+const Anvil = {
+    _base: new Map(),
+    _mat: new Map(),
+    /** The item's max durability when it's new (a fresh one of it). */
+    baseMax(it){
+        let v = this._base.get(it.id);
+        if(v == null){ const f = Items.has(it.id) ? Items.create(it.id) : null, d = f && f.get('durability'); v = d ? d.max : 0; this._base.set(it.id, v); }
+        return v || (it.get('durability') ? it.get('durability').max : 0);
+    },
+    /** What it's repaired with: the input its recipe takes the most of (sticks aside) -> { key, count }, or null (no recipe). */
+    material(it){
+        if(this._mat.has(it.id)) return this._mat.get(it.id);
+        const r = Recipe.list.find(r => r.output && r.output.id === it.id);
+        let best = null;
+        if(r) for(const [k, n] of Object.entries(r.inputs || {})){
+            if(k === 'stick' || k === '#stick' || !(n > 0)) continue;
+            if(!best || n > best.count) best = { key: k, count: n };
+        }
+        this._mat.set(it.id, best);
+        return best;
+    },
+    repairable(it){ return !!it && !!it.get('durability') && !!this.material(it); },
+    /** Durability one unit of its material restores. */
+    perUnit(it){ const m = this.material(it); return m ? this.baseMax(it) / m.count : 0; },
+    /** Restores up to `amount`; its max wears by ANVIL.wear of what was restored (never below ANVIL.minMax of new). Returns what it restored. */
+    heal(it, amount){
+        const d = it.get('durability'), h = Math.max(0, Math.min(amount, d.max - d.value));
+        if(h <= 0) return 0;
+        d.value += h;
+        d.max = Math.max(this.baseMax(it) * ANVIL.minMax, d.max - h * ANVIL.wear);
+        d.value = Math.min(d.value, d.max);
+        return h;
+    },
+    /** Units of material a full repair takes now (at least 1 while it's damaged). */
+    unitsToFull(it){ const d = it.get('durability'); return d.value >= d.max - 1e-6 ? 0 : Math.ceil((d.max - d.value) / Math.max(1e-6, this.perUnit(it)) - 1e-6); },
+    /** Repairs the item in anvil block b with up to `units` of its material (Infinity: until it's full or you run out). */
+    repair(b, units = 1){
+        const it = b.anvil.getSlot(0), m = it && this.material(it);
+        if(!m) return 0;
+        const d = it.get('durability');
+        let used = 0, healed = 0;
+        while(used < units && d.value < d.max - 1e-6 && player.inventory.countOf(m.key) >= 1){
+            player.inventory.take(m.key, 1);
+            healed += this.heal(it, this.perUnit(it));
+            used++;
+        }
+        if(used) this.done(b, it, healed);
+        return used;
+    },
+    /** Puts the second one's durability (+ ANVIL.combineBonus of new) into the first, and uses the second up. */
+    combine(b){
+        const a = b.anvil.getSlot(0), c = b.anvil.getSlot(1);
+        if(!this.canCombine(a, c)) return false;
+        const da = a.get('durability'), dc = c.get('durability');
+        da.max = Math.max(da.max, dc.max);
+        const healed = this.heal(a, dc.value + ANVIL.combineBonus * this.baseMax(a));
+        b.anvil.setSlot(1, null);
+        this.done(b, a, healed);
+        return true;
+    },
+    canCombine(a, c){ return !!a && !!c && a.id === c.id && a.get('durability') && c.get('durability') && a.get('durability').value < a.get('durability').max - 1e-6; },
+    done(b, it, healed){
+        b.anvil.changed();
+        player.inventory._changed({ event:'repair' });
+        TheayaAudio.emit('craft', 'player', { item: it, count: 1, kind: 'anvil', tags: ['anvil', 'repair'] });   // (player.craft@anvil)
+        notify(T('anvil.repaired', { item: nameOf(it.id), n: Math.round(healed), lost: Math.round(healed * ANVIL.wear) }), '#a6f0a0');
+    },
+};
 
 /* ----- Heart Stone (see HEART_STONE): spawn point, slow repairs, upgrades ----- */
 const isHeartStone = i => i >= 0 && !!Theaya.blocks[i] && Theaya.blocks[i].id === 'heart_stone';
@@ -6475,11 +7885,40 @@ function tickHeartStones(dt){
         const b = Theaya.blocks[j], before = marks(b.cracks), def = Blocks.get(b.id);
         const onFoundation = isFoundation(j) && def && (def.kind === 'wall' || def.kind === 'door');
         b.cracks = Math.max(0, b.cracks - rate * (onFoundation ? FOUNDATION.repairMult : 1) * days);   // walls / doors on a foundation mend faster
-        if(b.cracks <= 0) delete b.cracks;
+        if(b.cracks <= 0){ delete b.cracks; delete b.crackMax; }
         if(marks(b.cracks || 0) !== before) Theaya.dirty.add(j);
     }
 }
-
+/**
+ * Blocks mend by themselves (CrackMend): a block a creature has cracked (b.cracks, 0..1) heals evenly once it's left
+ * alone, whole MEND.natural game days after it was last dug at (natural terrain: stone, soil, ore, trees,
+ * isNaturalBlock), or MEND.built days for what's built (walls, doors, fences). b.crackMax is how cracked it was when the
+ * digging stopped (the rate: crackMax per that many days); a heart stone's repairs (tickHeartStones) come on top. The
+ * cracked cells are kept in a set (note), filled from the world's blocks the first tick (a loaded save) and by breakTick.
+ */
+const MEND = { natural: 1, built: 1.5, every: 0.5 };
+const CrackMend = {
+    cells: new Set(), scanned: false, wait: 0,
+    note(i){ this.cells.add(i); },
+    tick(dt){
+        if(!this.scanned){ this.scanned = true; Theaya.blocks.forEach((b, i) => { if(b && b.cracks > 0) this.cells.add(i); }); }
+        this.wait += dt;
+        if(this.wait < MEND.every || !this.cells.size){ if(!this.cells.size) this.wait = 0; return; }
+        const days = Clock.dayDelta(this.wait);
+        this.wait = 0;
+        const dug = new Set(), marks = c => c > 0 ? Math.floor(c * 4) + 1 : 0;   // (crack marks drawn, as in the block drawing)
+        for(const m of Mobs.list) if(m.alive && m.breaking) dug.add(cellIndex(m.breaking.x, m.breaking.y));
+        for(const i of this.cells){
+            const b = Theaya.blocks[i];
+            if(!b || !(b.cracks > 0)){ if(b){ delete b.cracks; delete b.crackMax; } this.cells.delete(i); continue; }
+            if(dug.has(i)) continue;   // still being dug at: it mends once it's left alone
+            const def = Blocks.get(b.id), max = b.crackMax > 0 ? b.crackMax : (b.crackMax = b.cracks), before = marks(b.cracks);
+            b.cracks -= max * days / (isNaturalBlock(def) ? MEND.natural : MEND.built);
+            if(b.cracks <= 1e-6){ delete b.cracks; delete b.crackMax; this.cells.delete(i); }
+            if(marks(b.cracks || 0) !== before) Theaya.dirty.add(i);
+        }
+    },
+};
 
 /* ----- Actions ----- */
 const Act = {
@@ -6624,6 +8063,7 @@ function finishMine(j){
     if(def.kind === 'ore' || def.kind === 'ore_heart') gainXp(XP.ore + XP.oreTier * (def.tier || 0), 'mining');
     else if(def.kind === 'stone') gainXp(XP.stone, 'mining');
     else if(def.kind === 'tree') gainXp(XP.tree, 'chopping');
+    else if(def.xpFor && b) gainXp(def.xpFor(b), 'slain');   // (a spider's egg sac: more the closer it was to hatching)
 }
 
 /* ----- Farming ----- */
@@ -6685,6 +8125,11 @@ function floorDigAt(x, y){
     const b = Theaya.biome[cellIndex(x, y)];
     return FLOOR_DIGS[b] || FLOOR_DIGS.other;
 }
+/** A cell's ground as it's named on screen: a cave's bare floor is stone (FLOOR_DIGS name), anything else its ground's name. */
+function groundName(x, y){
+    const g = groundAt(x, y), r = floorDigAt(x, y);
+    return r && r.name ? nameOf(r.name) : g ? g.name : '';
+}
 /** Bare floor (no block on it). You can dig the cell you're standing on. */
 function canDigGrass(x, y, tool){
     const r = floorDigAt(x, y);
@@ -6710,7 +8155,7 @@ function startDigGrass(x, y){
     const tool = heldItem(), can = canDigGrass(x, y, tool), r = floorDigAt(x, y);
     if(!can.ok){ notify(can.reason, '#ff8a7a'); TheayaAudio.emit('action', null, { kind:'fail' }); return; }
     if(roomForItems(r.item) < 1){ notify(T('inv.full'), '#ff8a7a'); TheayaAudio.emit('ui', null, { what:'inventory', phase:'full' }); return; }
-    startJob({ x, y, time: digGrassTime(tool, x, y), tool, verb: T('verb.dig'), check: () => canDigGrass(x, y, tool).ok, done: finishDigGrass });
+    startJob({ x, y, time: digGrassTime(tool, x, y), tool, verb: T('verb.dig'), floor: r.breaks || null, check: () => canDigGrass(x, y, tool).ok, done: finishDigGrass });
 }
 function finishDigGrass(j){
     const r = floorDigAt(j.x, j.y); if(!r) return;
@@ -7003,6 +8448,19 @@ function harvest(x, y){
     else if(plantInfo(blockAt(x, y))) harvestPlant(x, y);
 }
 /** Plants one held seed in the farmland's first free seedling slot (the same as dropping it in a slot of its panel). */
+/** Is this farmland fertilized now? */
+function fertilized(b){ return !!b && b.fertUntil != null && Clock.elapsed < b.fertUntil; }
+/** Spreads the fertilizer you hold on the farmland at (x, y): FERTILIZER.days of faster growth from now. */
+function fertilize(x, y){
+    const b = blockAt(x, y), held = heldItem();
+    if(!b || b.id !== 'farmland' || !held || held.id !== 'fertilizer') return;
+    held.removeCount(1);
+    player.inventory._changed({ event:'use' });
+    b.fertUntil = Clock.elapsed + FERTILIZER.days * Clock.day;
+    Theaya.dirty.add(cellIndex(x, y));
+    TheayaAudio.emit('use', 'player', { item: held });
+    notify(T('farm.fertilized', { pct: Math.round((FERTILIZER.mult - 1) * 100) }), '#a6f0a0');
+}
 function plantSeed(x, y){
     const item = heldItem(), b = blockAt(x, y);
     if(!(item instanceof CropSeedItem)){ notify(T('farm.holdSeeds'), '#ffb070'); return; }
@@ -7152,7 +8610,7 @@ function tickFarmland(i, b, dt, days, drain){
             }
         } else {
             p.dry = 0;
-            p.age += days * GameRules.num('world.growth');   // (gamerule world.growth)
+            p.age += days * GameRules.num('world.growth') * (fertilized(b) ? FERTILIZER.mult : 1);   // (gamerule world.growth; fertilizer)
         }
         const after = Crops.stageAt(crop, p.age);
         if(after !== before){ Theaya.dirty.add(i); growMoment(b, crop, after); }
@@ -7287,7 +8745,7 @@ function fishWaterReason(x, y){
 /** Can the player cast from cell `pc` to (x, y) without walking? (in range, not their own cell, clear line) */
 function castReach(pc, x, y){
     const d = hexDist(pc, { x, y });
-    return d >= 1 && d <= FISHING.range && lineClear(pc, { x, y }, blocksArrows);
+    return d >= 1 && d <= FISHING.range && lineClear(pc, { x, y }, blocksRun);
 }
 /** The closest fishable water cell the player can cast to from where they stand, or null. */
 function nearestFishingSpot(){
@@ -7312,7 +8770,7 @@ function rainOn(x, y){
 /** Daylight at (x, y), 0 (night) .. 1 (full sun): the clock's light, dimmed by storm clouds and caves. */
 function daylightAt(x, y){
     const i = cellIndex(x, y), cave = Theaya.biome[i] === 'cave';
-    return Clock.light() * (1 - (cave ? 0 : Weather.param('darkness', 0))) * (1 - CAVE_DARKNESS * CaveDepth.shade(i));   // darker the deeper in
+    return Clock.light() * (1 - (cave ? 0 : Weather.darkness())) * (1 - CAVE_DARKNESS * CaveDepth.shade(i));   // darker the deeper in
 }
 /**
  * Artificial light reaching (x, y), 0..1: torches, lamps, ore hearts and lit machines, each fading out over
@@ -7464,16 +8922,18 @@ function useItem(item, ref){
     }
     if(item instanceof Bucket){ notify(T('use.bucketNotForDrinking'), '#ffb070'); return; }
     const bandage = item.get('bandage');
-    if(bandage){   // heals at once, then every bandage has to wait (p.bandageCd)
+    if(bandage){   // heals at once, then every bandage has to wait (p.bandageCd). It stops bleeding too (Afflict)
         if(p.bandageCd > 0){ notify(T('use.bandageWait', { secs: Math.ceil(p.bandageCd) }), '#ffb070'); return; }
-        if(p.health >= p.maxHealth){ notify(T('use.bandageFull'), '#ffb070'); return; }
+        const bleeding = Afflict.has('bleed');
+        if(p.health >= p.maxHealth && !bleeding){ notify(T('use.bandageFull'), '#ffb070'); return; }
         const before = p.health;
         p.health = Math.min(p.maxHealth, p.health + bandage.heal);
         p.bandageCd = bandage.cooldown;
+        if(bleeding) Afflict.stop('bleed');
         item.removeCount(1);
         TheayaAudio.emit('use', 'player', { item });
         if(box === p.inventory) p.inventory._changed({ event:'consume' }); else box.changed({ event:'consume' });
-        notify(T('use.bandaged', { hp: Math.round(p.health - before), secs: bandage.cooldown }), '#a6f0a0');
+        notify(T('use.bandaged', { hp: Math.round(p.health - before), secs: bandage.cooldown }) + (bleeding ? T('afflict.bleedStopped') : ''), '#a6f0a0');
         return;
     }
     if(item.has('consume')){
@@ -7559,7 +9019,7 @@ function inspectCell(x, y){
     } else if(g && g.water){
         parts.push(T('inspect.waterCell', { n: Theaya.water[i], max: WATER_UNITS }));
     } else {
-        parts.push(g ? g.name : '?');
+        parts.push(groundName(x, y) || '?');
         if(Theaya.dried.has(i)) parts.push(T('inspect.driedWater'));
         const dig = floorDigAt(x, y);
         if(isFoundation(i)) parts.push(T('inspect.foundation', { kind: T('foundation.kind.' + foundationKind(i)) }));
@@ -7624,6 +9084,8 @@ function creatureActionLabel(m, key, act){
  */
 function heldCreatureAction(m, held){
     if(!held || !m.alive) return null;
+    const splash = splashAction(m, held) ?? balloonAction(m, held);   // a bucket of water on a ghost / a water balloon: throw it (water hurts it)
+    if(splash) return splash;
     if(Mobs.eats(m, held)){   // livestock and a food it eats: feed it (LIVESTOCK)
         const label = T('livestock.feed', { creature: m.def.name }), why = Mobs.feedReason(m);
         if(why) return { label, reason: why };
@@ -7645,6 +9107,76 @@ function heldCreatureAction(m, held){
         }, { near: { x: m.x, y: m.y } }) };   // (run.near: where it walks, for the hover path preview)
     }
     return null;
+}
+/**
+ * Throwing water on a creature that water hurts (its spec's `water`: ghosts, wraiths) while you hold a bucket with water in
+ * it: { label, run } (it walks to within SPLASH_RANGE cells first), { label, reason }, or null for anything else.
+ */
+const SPLASH_RANGE = 2;
+function splashAction(m, held){
+    if(!m.def.water || !m.def.water.splash || !(held instanceof Bucket)) return null;
+    const w = waterOf(held), label = T('water.splashOn', { creature: Mobs.nameOf(m) });
+    if(!w || w.empty) return { label, reason: T('water.bucketEmpty') };
+    return { label, cursor: 'pointer', run: Object.assign(() => {
+        const pc = playerCell();
+        if(pc && hexDist(pc, m) <= SPLASH_RANGE) splashCreature(m);
+        else doNear({ x: m.x, y: m.y }, () => splashCreature(m));
+    }, { near: { x: m.x, y: m.y } }) };
+}
+/** Throws a bucket unit of water on creature m: it loses its `water.splash` share of its max health. */
+function splashCreature(m){
+    if(!m.alive) return;
+    const pc = playerCell(), held = heldItem(), w = waterOf(held);
+    if(!pc || hexDist(pc, m) > SPLASH_RANGE){ notify(T('action.stayNext', { creature: Mobs.nameOf(m) }), '#ffb070'); return; }
+    if(!(held instanceof Bucket) || !w || w.empty){ notify(T('water.bucketEmpty'), '#ffb070'); return; }
+    if(!Afflict.tryAttack()) return;   // (truly stunned)
+    w.value--;
+    player.inventory._changed({ event:'splash' });
+    SpawnShield.end();
+    TheayaAudio.emit('interaction', 'player', { kind:'splash', mob: m });   // (player.interaction[splash])
+    Mobs.fx.push({ kind:'splash', x: m.px, y: m.py, t0: performance.now(), dur: 500, color:'#8fd0ff' });
+    const before = m.hp;
+    Mobs.hurt(m, Mobs.maxHp(m) * m.def.water.splash, 'water', held);
+    notify(T(m.alive ? 'water.splashed' : 'water.splashedGone', { creature: Mobs.nameOf(m).toLowerCase(), dmg: Math.round(Math.max(0, before - Math.max(0, m.hp))) }), '#8fd0ff');
+}
+/**
+ * Water balloons: thrown at a creature within BALLOON.range cells in your line of fire (else you walk up to it first), a
+ * balloon flies to it and bursts on its cell. Every creature on that cell that water hurts (its `water`: ghosts, wraiths)
+ * loses BALLOON.share of its bucket splash; nothing else is hurt. One balloon a throw.
+ */
+const BALLOON = { range: 6, share: 0.5 };
+function balloonAction(m, held){
+    if(!held || held.id !== 'water_balloon') return null;
+    return { label: T('balloon.throwAt', { creature: Mobs.nameOf(m) }), cursor: 'pointer', run: Object.assign(() => {
+        const pc = playerCell();
+        if(pc && hexDist(pc, m) <= BALLOON.range && hasLineOfSight(pc, m)) throwBalloon(m);
+        else doNear({ x: m.x, y: m.y }, () => throwBalloon(m));
+    }, { near: { x: m.x, y: m.y } }) };
+}
+/** Throws the water balloon you hold at creature m. */
+function throwBalloon(m){
+    if(!m.alive) return;
+    const pc = playerCell(), held = heldItem();
+    if(!held || held.id !== 'water_balloon') return;
+    if(!pc || hexDist(pc, m) > BALLOON.range || !hasLineOfSight(pc, m)){ notify(T('balloon.noShot', { creature: Mobs.nameOf(m) }), '#ffb070'); return; }
+    if(!Afflict.tryAttack()) return;   // (truly stunned)
+    held.removeCount(1);
+    player.inventory._changed({ event:'throw' });
+    SpawnShield.end();
+    const pp = player.transform.position;
+    Mobs.fx.push({ kind:'bolt', x0: pp.x, y0: pp.y, x1: m.px, y1: m.py, t0: performance.now(), dur: 220, color:'#5fb0f0' });
+    Mobs.fx.push({ kind:'splash', x: m.px, y: m.py, t0: performance.now(), dur: 500, color:'#8fd0ff' });
+    TheayaAudio.emit('interaction', 'player', { kind:'splash', mob: m });   // (player.interaction[splash], as a bucket's)
+    let hurt = 0, gone = 0;
+    for(const o of [...Mobs.occ.all(cellIndex(m.x, m.y))]){
+        if(!o.alive || !o.def.water || !o.def.water.splash) continue;
+        const before = o.hp;
+        Mobs.hurt(o, Mobs.maxHp(o) * o.def.water.splash * BALLOON.share, 'water', held);
+        if(o.alive) Mobs.shotBy(o);   // (a thrown balloon counts as a shot: COVER)
+        hurt += Math.max(0, before - Math.max(0, o.hp));
+        if(!o.alive) gone++;
+    }
+    notify(hurt > 0 ? T(gone ? 'balloon.washed' : 'balloon.burns', { dmg: Math.round(hurt) }) : T('balloon.wet', { creature: Mobs.nameOf(m).toLowerCase() }), '#8fd0ff');
 }
 /** Feeds creature m what you hold (you have to be next to it: it may have walked off while you came over). */
 function feedCreature(m){
@@ -7668,6 +9200,7 @@ function doCreatureAction(m, key, act){
         player.inventory._changed({ event:'creatureAction' });
     }
     TheayaAudio.emit('interaction', 'player', { kind: key, mob: m });   // e.g. 'milk' (a cow)
+    if(act.moment) TheayaAudio.emit(act.moment, m, { kind: key, how: need });   // on the creature: cow.milk ([bucket] / [bottle])
     if(res) giveItems(res, act.result.count ?? 1);
     if(act.cooldown){ m.usedAt = m.usedAt || {}; m.usedAt[key] = Mobs.now; }   // (creatureActionReason works out the wait)
     notify(res ? T('gain.items', { items: T('item.count', { n: act.result.count ?? 1, name: nameOf(res) }) }) : T('action.done', { action: nameOf(key) }), '#a6f0a0');
@@ -7723,6 +9256,9 @@ function buildActions(x, y){
         }
         // livestock: feed it the food in your hand (LIVESTOCK)
         if(Mobs.eats(mob, held)){ const why = Mobs.feedReason(mob); opts.push(nearAction(T('livestock.feed', { creature: mob.def.name }), () => feedCreature(mob), { enabled: !why, reason: why, id:'feed' })); }
+        // a ghost and a bucket of water: throw it (1.1.7)
+        const sp = splashAction(mob, held) ?? balloonAction(mob, held);   // (a water balloon at any creature)
+        if(sp) opts.push(sp.reason ? { label: sp.label, enabled:false, reason: sp.reason } : { label: sp.label, enabled:true, run: sp.run, id:'splash' });
     }
 
     if(def){
@@ -7741,6 +9277,7 @@ function buildActions(x, y){
             // harvesting farmland needs no hoe
             const hl = farmHarvestLabel(b);
             if(hl) opts.push(nearAction(hl, () => harvestFarmland(x, y)));
+            if(held && held.id === 'fertilizer') opts.push(nearAction(T('wheel.fertilize'), () => fertilize(x, y), { id:'fertilize' }));
             if(held instanceof CropSeedItem){
                 const why = plantReason(b, held), n = b.seeds.items.filter(Boolean).length;
                 opts.push(nearAction(T('wheel.plant', { crop: nameOf(held.crop), n, max: FARM.slots }), () => plantSeed(x, y), { enabled: !why, reason: why, id:'plant' }));
@@ -8275,6 +9812,23 @@ const Weather = {
     data(type = this.type){ return _weatherControl[type] || {}; },
     /** A value of the current weather's _weatherControl entry (dflt when clear / missing). */
     param(key, dflt){ if(!this.current) return dflt; const v = this.data()[key]; return v ?? dflt; },
+    /**
+     * The weather's extra darkness now (its `darkness`), eased in when it comes and out when it goes over about `darkFade`
+     * game minutes (7.5: ~5 real seconds at the usual time speed), on the game clock. Everything reads this one value: the
+     * screen (skyLayer._darkness) and the game's light (daylightAt). Not saved: after a load it starts where the weather is.
+     */
+    darkFade: 7.5,
+    _dark: null,
+    _darkAt: null,
+    darkness(){
+        const want = this.param('darkness', 0);
+        if(this._dark == null || this._darkAt == null || Clock.elapsed < this._darkAt){ this._dark = want; this._darkAt = Clock.elapsed; return want; }
+        const el = Clock.elapsed - this._darkAt, tau = this.darkFade * Clock.day / 1440 / 3;   // (3 time constants ~ 95% of the way)
+        this._darkAt = Clock.elapsed;
+        if(el > 0) this._dark += (want - this._dark) * (1 - Math.exp(-el / Math.max(1e-6, tau)));
+        if(Math.abs(want - this._dark) < 1e-3) this._dark = want;
+        return this._dark;
+    },
     /** Do clouds hide the sun right now? (a weather with `shade`: rain, storms; the sun can't burn creatures of the dark) */
     shadesSun(){ return !!(this.current && this.data().shade); },
     /** Real (scene) seconds until the current weather ends, 0 when it's clear. */
@@ -8478,7 +10032,7 @@ const Mobs = {
     now: 0,                  // creature clock: seconds of game ticks (aggro, memory, fleeing timers)
     spawnTimer: 0,
     repopTimer: 0,
-    fx: [],                  // { kind:'arrow'|'swing'|'number'|'poof', ..., t0, dur }
+    fx: [],                  // { kind:'arrow'|'swing'|'number'|'poof'|'bolt'|'slam'|'heal'|'ring'|'evolve'|'dash', ..., t0, dur }
     at(x, y){ return this.occ.get(cellIndex(x, y)) ?? null; },
     /** The creature drawn nearest to a world point (within r px). */
     nearPoint(wx, wy, r = 22){
@@ -8486,13 +10040,62 @@ const Mobs = {
         for(const m of this.list){ const d = Math.hypot(m.px - wx, m.py - wy); if(d < bd){ bd = d; best = m; } }
         return best;
     },
+    /* ----- A Growing Danger (1.1.7): what a creature is now (its level, its name, its side) ----- */
+    /** Its max health: its spec's, grown with its level (Danger). */
+    maxHp(m){ return m.def.hp * Danger.mult('hp', m) * Queens.mult(m, 'hp'); },
+    /** Its name on screen: its kind's, or the one its spec gives its AI level (`names`: a genius ghoul is a Ghast). */
+    nameOf(m){
+        const n = m.def.names && m.def.names[m.ai], name = n ? nameOf(n) : m.def.name;
+        return m.matriarch ? T('mob.matriarch', { name }) : m.queen ? T('mob.queen', { name }) : name;   // (a Spider Queen)
+    },
+    /** Its side: a tamed one fights for its tamer's faction (a goblins' wolf), else its spec's `faction`, else its own kind. */
+    factionOf(m){
+        if(m.tamer){ const t = CREATURES[m.tamer]; return (t && t.faction) || m.tamer; }
+        return m.def.faction || m.type;
+    },
+    /** Are a and b on the same side? Never two wild ones where either lists the other's kind in its `rivals` (two liches:
+     *  with no faction both are on the side 'lich', which made them friends and their rivalry never happened). */
+    friends(a, b){
+        if(a === b || this.factionOf(a) !== this.factionOf(b)) return false;
+        const listed = (a.def.rivals && a.def.rivals.includes(b.type)) || (b.def.rivals && b.def.rivals.includes(a.type));
+        return !(listed && !a.tamer && !b.tamer);
+    },
+    /** Its group tactics' numbers (GROUP, with its spec's own `group`). */
+    groupCfg(m){ return m.def.groupCfg || GROUP; },
+    /** How far it notices you: its sight (further at night with `nightSight`), less while you sneak. */
+    sightOf(m){ return SpawnShield.on() ? 0 : m.def.sight * (m.def.nightSight && Clock.light() < 0.5 ? m.def.nightSight : 1) * stealthMult(); },   // (nobody sees you just after you respawn)
+    /** The sun's damage a second to this dark creature out on the surface (its spec's `sunBurn` x HOSTILE.sunBurn). */
+    sunBurnOf(m){ return HOSTILE.sunBurn * (m.def.sunBurn ?? 1); },
+    /** Puts m straight into cell c (a blink): no walking in between. */
+    teleport(m, c){
+        this.occ.dropAll(m);
+        m.next = null; m.breaking = null;
+        const w = Theaya.zone.toWorld(c.x, c.y);
+        Object.assign(m, { x: c.x, y: c.y, px: w.x, py: w.y, cellSince: this.now });
+        this.occ.add(cellIndex(c.x, c.y), m);
+    },
     passable(m, x, y){
         if(!Theaya.zone.inBounds(x, y)) return false;
-        if(m.def.mover === 'bird' || isPassable(x, y, m.def.mover)) return true;
+        if(m.def.mover === 'bird' || m.form === 'bat') return true;   // (a vampire's bat flies over everything too)
+        if(m.def.phase){ const g = groundAt(x, y); return !!g && g.passable && !g.water; }   // a ghost goes through every block, never into water
+        if(isPassable(x, y, m.def.mover)) return true;
+        // a spider climbs over natural terrain (stone, ore, trees...), never over what's built
+        if(m.def.climbs && this.climbable(x, y)) return true;
         // a tame animal you lead (followThink) comes through a gate with you
         if(!m.leading) return false;
         const d = blockDefAt(x, y), g = groundAt(x, y);
         return !!(d && d.gate && g && g.passable);
+    },
+    /** Can a climber (a spider: `climbs`) get over cell (x, y)? Dry floor under natural terrain (isNaturalBlock). */
+    climbable(x, y){
+        const g = groundAt(x, y);
+        return !!g && g.passable && !g.water && isNaturalBlock(blockDefAt(x, y));
+    },
+    /** How fast it goes through what's in its cell: a cobweb (`slow`) slows all but a spider (`webWalker`) and fliers. */
+    slowOf(m){
+        if(m.def.webWalker || m.def.mover === 'bird' || m.form || m.def.phase) return 1;
+        const d = blockDefAt(m.x, m.y);
+        return d && d.slow != null ? d.slow : 1;
     },
     /**
      * Can m step into cell (x, y) now? Creatures pass through each other, except two at odds (atOdds: a hunter and its
@@ -8504,6 +10107,8 @@ const Mobs = {
         // (a smart one doesn't step out either when the sun is close; while rain hides the sun they come and go)
         if(m.def.dark && !m.chasing && Theaya.biome[cellIndex(m.x, m.y)] === 'cave' && Theaya.biome[cellIndex(x, y)] !== 'cave'
             && (this.sunOut() || (this.aiOf(m) !== 'dumb' && this.sunIn() < MOB_AI.stayIn))) return false;
+        // a sun-shy one (a ghost) doesn't, even after you: it waits at the cave's edge
+        if(m.def.sunShy && this.sunOut() && Theaya.biome[cellIndex(m.x, m.y)] === 'cave' && Theaya.biome[cellIndex(x, y)] !== 'cave') return false;
         if(!anyone) for(const o of this.occ.all(cellIndex(x, y))) if(o !== m && this.atOdds(m, o)) return false;
         const pc = playerCell();
         return !(pc && pc.x === x && pc.y === y);
@@ -8535,7 +10140,13 @@ const Mobs = {
                     wait: Math.random() * 2, cooldown: 0, fleeUntil: 0, aggroUntil: 0, facing: Math.random() * Math.PI * 2,
                     hitAt: -1e9, alive: true, bob: Math.random() * 10, ai: this.rollAi(def), home: opts.home ?? null,
                     cellSince: this.now };   // when it got to its cell (crowded: who had a cell first)
+        m.lv = Danger.level(def);     // its level: yours, for an enemy (A Growing Danger: it grows with you)
+        m.hp = this.maxHp(m);
+        if(def.evolve) m.exp = 0;     // its experience toward its next evolution (EVOLVE)
+        if(def.blood) m.blood = def.blood.start ?? def.blood.max;   // a vampire's blood
+        if(def.colors) m.color = this.rollColor(def);              // its own color (slimes come in several)
         if(def.roles){ m.role = opts.role && def.roles[opts.role] ? opts.role : this.randomRole(def); m.gear = this.rollGear(def, m.role); }
+        if(opts.queen) Queens.crown(m);   // a nest's queen (QUEEN)
         this.list.push(m);
         this.occ.add(cellIndex(x, y), m);
         TheayaAudio.emit('spawn', m);
@@ -8583,16 +10194,84 @@ const Mobs = {
         if(m.gear) for(const s of ARMOR_SLOTS){ const it = m.gear[s]; if(it && it.getDefense) d += it.getDefense(); }
         return d;
     },
-    /** weaponInfo() of what it holds, or null. */
-    weaponOf(m){ const it = m.gear && m.gear.weapon; return it ? weaponInfo(it) : null; },
+    /** One of a spec's `colors` (weighted), for a new creature of that kind (m.color). */
+    rollColor(def){
+        let r = Math.random() * def.colors.reduce((s, [, w]) => s + w, 0);
+        for(const [c, w] of def.colors){ r -= w; if(r <= 0) return c; }
+        return def.colors[def.colors.length - 1][0];
+    },
+    /**
+     * weaponInfo() of what it holds, or null. A caster (a spec's bolt with `caster: true`: shamans, mages, the lich) has
+     * that bolt as its weapon: { kind:'ranged', range, cooldown, bolt } (it keeps its distance like an archer, see shoot).
+     */
+    weaponOf(m){
+        const it = m.gear && m.gear.weapon;
+        if(it) return weaponInfo(it);
+        if(m.form) return null;   // (a bat has no spells)
+        const b = m.def.specials && m.def.specials.find(s => s.weapon);
+        return b ? { kind:'ranged', range: MobSkills.maxRange(b), cooldown: b.cooldown / ARMED.shotEvery, power: 1, bolt: b, item: null } : null;
+    },
     isRanged(m){ const w = this.weaponOf(m); return !!w && w.kind === 'ranged'; },
-    /** Its hit next to you: { damage, cooldown } (a sword adds to its punch, see ARMED). */
+    /** Your arrow (or water balloon) hit it: a smart or genius one takes cover from then on (COVER, coverThink). */
+    shotBy(m){
+        if(!m.alive || this.aiOf(m) === 'dumb' || m.def.relentless || this.isRanged(m) || !this.isHostile(m)) return;
+        m.shotAt = this.now; m.coverAt = null;
+    },
+    /**
+     * Its turn while it takes cover from your arrows (COVER). True when it used its turn; false when it doesn't (or no
+     * longer) take cover, or it's a group creature charging you (it runs, and its group turn goes on as usual).
+     */
+    coverThink(m, pc, d){
+        if(m.shotAt == null) return false;
+        const w = weaponInfo(heldItem()), stop = () => { m.shotAt = null; m.coverAt = null; return false; };
+        if(!m.chasing || w.kind !== 'ranged' || d <= COVER.close || this.aiOf(m) === 'dumb' || m.def.relentless) return stop();
+        if(m.retreatHeal || m.lowHp || m.plan === 'recover') return false;   // (already getting away: its own plans)
+        if(m.def.teamwork === 'group'){
+            if(this.groupOf(m).some(o => this.isHostile(o) && this.hunting(o, hexDist(o, pc)))){   // with its friends: it charges you
+                m.chargeUntil = this.now + COVER.charge; m.engaged = true; m.musterSince = null;
+                return stop();
+            }
+        }
+        const safe = c => hexDist(c, pc) > COVER.close && (hexDist(c, pc) > w.range + 1 || !hasLineOfSight(c, pc));
+        if(safe(m)){   // out of your line of fire: it waits there, watching you (it keeps track of you while you're in its sight range)
+            m.coverAt = null; this.face(m);
+            if(d <= HOSTILE.giveUp + COVER.keep) m.seenAt = this.now;
+            return true;
+        }
+        if(m.coverAt == null || this.now >= (m.coverCheck || 0) || !safe(cellXY(m.coverAt))){
+            m.coverCheck = this.now + COVER.recheck;
+            m.coverAt = this.coverSpot(m, pc, safe);
+        }
+        const s = m.coverAt != null ? this.stepToward(m, cellXY(m.coverAt), 0, COVER.limit) : this.getAway(m, pc);
+        if(s){ m.running = true; m.escaping = true; this.commit(m, s.x, s.y); return true; }
+        if(d <= 1){ this.attackPlayer(m); return true; }   // nowhere to go and you're on it: it fights
+        return stop();
+    },
+    /** The cell index of the nearest cell it can walk to (within COVER.search) where safe(cell) holds, or null. */
+    coverSpot(m, pc, safe){
+        const start = cellIndex(m.x, m.y), seen = new Map([[start, 0]]), queue = [start];
+        for(let q = 0; q < queue.length && seen.size < COVER.limit; q++){
+            const i = queue[q], c = cellXY(i), depth = seen.get(i);
+            if(i !== start && this.free(m, c.x, c.y) && safe(c)) return i;
+            if(depth >= COVER.search) continue;
+            for(const n of Theaya.zone.neighbors(c.x, c.y)){
+                const j = cellIndex(n.x, n.y);
+                if(seen.has(j) || !this.canStep(m, start, i, n)) continue;
+                seen.set(j, depth + 1); queue.push(j);
+            }
+        }
+        return null;
+    },
+    /** Its hit next to you: { damage, cooldown } (a sword adds to its punch, see ARMED; its level, rage and a war cry add to that). */
     meleeOf(m){
         const w = this.weaponOf(m), sword = w && w.kind === 'melee' && w.item ? w.damage * ARMED.weaponScale : 0;
-        return { damage: m.def.damage + sword, cooldown: m.def.cooldown };
+        return { damage: (m.def.damage + sword) * Danger.mult('damage', m) * MobSkills.hitMult(m) * Queens.mult(m, 'damage'), cooldown: m.def.cooldown * MobSkills.swingMult(m) };
     },
-    /** An archer's shot at the player, or at creature o (it's in range with a clear line). */
+    /** An arrow of its: ARMED.arrowDamage x the bow's power, grown with its level. */
+    arrowDamage(m, w){ return ARMED.arrowDamage * (w.power || 1) * Danger.mult('damage', m) * MobSkills.hitMult(m); },
+    /** An archer's shot at the player, or at creature o (it's in range with a clear line). A caster casts its bolt instead. */
     shoot(m, w, o = null){
+        if(w.bolt){ this.face(m, o); m.cooldown = w.cooldown * ARMED.shotEvery; MobSkills.fire(m, w.bolt, o); return; }
         const p = o ? { x: o.px, y: o.py } : player.transform.position, hit = Math.random() >= ARMED.missChance, a = Math.random() * Math.PI * 2;
         this.face(m, o);
         m.cooldown = w.cooldown * ARMED.shotEvery;
@@ -8600,10 +10279,13 @@ const Mobs = {
         this.fx.push({ kind:'arrow', x0: m.px, y0: m.py, x1: p.x + (hit ? 0 : Math.cos(a) * 28), y1: p.y + (hit ? 0 : Math.sin(a) * 28),
                        t0: performance.now(), dur: 180, color:'#4a4a55', item: Items.has(ARMED.arrow) ? ARMED.arrow : null });
         if(!hit) return;
-        if(o){ this.injure(o, ARMED.arrowDamage * (w.power || 1), m, 'arrow'); return; }
-        const dmg = damagePlayer(ARMED.arrowDamage * (w.power || 1), m.def.name, 'arrow');
-        notify(T('combat.shotYou', { creature: m.def.name.toLowerCase(), dmg: dmg.toFixed(1) }), '#ff8a7a');
+        if(o){ this.injure(o, this.arrowDamage(m, w), m, 'arrow'); return; }
+        const dmg = damagePlayer(this.arrowDamage(m, w), m.def.name, 'arrow');
+        this.hitYou(m);
+        notify(T('combat.shotYou', { creature: this.nameOf(m).toLowerCase(), dmg: dmg.toFixed(1) }), '#ff8a7a');
     },
+    /** m just hurt you: it gets the credit if you die of it (EVOLVE.killPlayer). */
+    hitYou(m){ player.lastHitBy = m; player.lastHitAt = this.now; },
     /** Turns it toward the player, or toward creature o. */
     face(m, o = null){ const p = o ? { x: o.px, y: o.py } : player.transform.position; m.facing = Math.atan2(p.y - m.py, p.x - m.px); },
     remove(m){
@@ -8611,15 +10293,24 @@ const Mobs = {
         this.list = this.list.filter(o => o !== m);
         this.occ.dropAll(m);
     },
-    /** Damage a creature (from the player). Animals run, hostiles get angry. Kills give the drops. Worn armor soaks part of it.
-     *  how = 'arrow' for a shot, else a hit (only the sounds read it). */
-    hurt(m, dmg, how = 'melee'){
+    /**
+     * Damage a creature (from the player). Animals run, hostiles get angry. Kills give the drops. Worn armor soaks part of it.
+     * how = 'arrow' for a shot, 'water' for a bucket of water thrown on it, else a hit (the sounds read it). item = the
+     * weapon or arrow it was hit with (what it's made of: a ghost only feels cobalt, see `immune`).
+     */
+    hurt(m, dmg, how = 'melee', item = null){
         if(!m.alive) return;
+        // what it shrugs off (a ghost: anything but cobalt); a corrosive slime eats into the weapon that hits it
+        const k = how === 'water' ? 1 : immuneMult(m, item);
+        if(k <= 0){ notifyImmune(m, item); return; }
+        dmg *= k * MobSkills.takenMult(m);
+        if(how === 'melee' && item && m.def.corrodes) corrodeWeapon(item, m.def.corrodes);
         TheayaAudio.emit('damage', m, { source:'player', how });
         const armor = this.defenseOf(m);
-        if(armor > 0) dmg *= ARMOR_SCALE / (ARMOR_SCALE + armor);   // the same rule as the player's armor (damagePlayer)
+        if(armor > 0 && how !== 'water') dmg *= ARMOR_SCALE / (ARMOR_SCALE + armor);   // the same rule as the player's armor (damagePlayer)
         GameNumbers.add('player.damageDealt', Math.max(0, Math.min(dmg, m.hp)));   // (game numbers: what the hit really took off)
         m.hp -= dmg;
+        if(m.hp > 0 && m.def.behaviour === 'hostile'){ m.youHurt = true; m.hitExp = true; }   // it lived through your hit: experience once you stop hitting it (EVOLVE.hitWait, Mobs.tick)
         m.lastHitDmg = dmg;                                               // how hard you hit (smart+: MOB_AI.fleeHits)
         m.hitAt = performance.now();
         this.noteDamage(m, dmg);                                           // smart+: damage per second
@@ -8631,14 +10322,22 @@ const Mobs = {
         if(m.def.behaviour === 'neutral') m.provoked = true;   // neutral creatures fight back once hurt
         if(m.def.behaviour === 'passive'){ m.fleeUntil = this.now + 6; m.fleeFrom = null; }   // (null: it's you it runs from, see threatOf)
         else { m.aggroUntil = this.now + 12; m.seenAt = this.now; }   // hurt: it knows where you are
+        if(how === 'arrow' && m.hp > 0) this.shotBy(m);   // (smart ones take cover from your arrows: COVER)
+        if(m.hp > 0) this.interrupted(m, 'player');   // (you cut into a fight between rivals: both turn on you, HONOR)
         this.upset(m, m.hp <= 0);   // livestock that see it (and it, if it's livestock) are less happy with you (LIVESTOCK)
         if(m.hp <= 0) this.kill(m);
     },
     kill(m, byPlayer = true){
         TheayaAudio.emit('die', m, { byPlayer });
         this.remove(m);
-        this.fx.push({ kind:'poof', x: m.px, y: m.py, t0: performance.now(), dur: 400, color: m.def.color });
+        this.fx.push({ kind:'poof', x: m.px, y: m.py, t0: performance.now(), dur: 400, color: m.color || m.def.color });
+        if(!m.summoned) Evolve.died(m);   // a wraith may rise where an undead fell
         if(!byPlayer) return;
+        if(m.summoned){   // raised by a lich / hatched by a broodmother: it crumbles, with nothing on it
+            notify(T('combat.defeated', { name: this.nameOf(m) }), '#a6f0a0');
+            gainXp((m.def.xp ?? XP.hostile) * Danger.mult('xp', m) * 0.25, 'slain');
+            return;
+        }
         const drops = rollDrops({ drops: m.def.drops }).filter(([, n]) => n > 0);
         for(const d of drops) if(skillChance('skinner', 0.15)) d[1]++;   // Skinner: more from every drop
         const kept = drops.map(([id, n]) => [id, n - giveItems(id, n)]);
@@ -8649,16 +10348,16 @@ const Mobs = {
             if(dur) dur.value = Math.max(1, Math.round(dur.max * (lo + Math.random() * (hi - lo))));
             if(player.inventory.give(it) === 0) kept.push([it.id, 1]);
         }
-        notify(T('combat.defeated', { name: m.def.name }) + (kept.length ? T('combat.defeatedDrops', { items: dropsText(kept) }) : ''), '#a6f0a0');
+        notify(T('combat.defeated', { name: this.nameOf(m) }) + (kept.length ? T('combat.defeatedDrops', { items: dropsText(kept) }) : ''), '#a6f0a0');
         const animal = m.def.behaviour === 'passive' || m.def.behaviour === 'neutral';   // bears / boars count as hunting
-        gainXp(m.def.xp ?? (m.def.behaviour === 'passive' ? XP.passive : XP.hostile), animal ? 'hunting' : 'slain');
+        gainXp((m.def.xp ?? (m.def.behaviour === 'passive' ? XP.passive : XP.hostile)) * Danger.mult('xp', m), animal ? 'hunting' : 'slain');   // (a stronger enemy is worth more)
     },
     /** Hostiles near a cell forget the player (respawn). */
     calmNear(cell, r){
-        for(const m of [...this.list]){
-            if(!this.isHostile(m) || hexDist(m, cell) > r) continue;
-            if(m.def.behaviour === 'neutral'){ m.provoked = false; m.seenAt = -1e9; }   // an angry bear / boar just calms down
-            else this.remove(m);
+        for(const m of this.list){
+            if(!m.alive || !this.isHostile(m) || hexDist(m, cell) > r) continue;
+            // they lose track of you and calm down (they stay: they used to be removed)
+            Object.assign(m, { seenAt: -1e9, aggroUntil: 0, chasing: false, provoked: false, breaking: null });
         }
     },
 
@@ -8683,8 +10382,8 @@ const Mobs = {
     /** Seconds until it dies at the damage rate it's taking now (Infinity when it isn't taking any). */
     timeToDie(m){ const r = this.dps(m); return r > 1e-3 ? Math.max(0, m.hp) / r : Infinity; },
     /** Smart+: was it hit lately, hard enough that MOB_AI.fleeHits more hits like that would kill it? */
-    hitsFromDeath(m){
-        return this.now - (m.youHitAt ?? -1e9) <= MOB_AI.dpsWindow * 2 && m.lastHitDmg > 0 && m.hp <= m.lastHitDmg * MOB_AI.fleeHits;
+    hitsFromDeath(m, k = 1){
+        return this.now - (m.youHitAt ?? -1e9) <= MOB_AI.dpsWindow * 2 && m.lastHitDmg > 0 && m.hp <= m.lastHitDmg * MOB_AI.fleeHits * k;
     },
     /** Is the player moving away from this creature (faster than MOB_AI.awaySpeed of its own speed)? */
     playerLeaving(m){
@@ -8693,6 +10392,40 @@ const Mobs = {
         const dx = p.x - m.px, dy = p.y - m.py, dist = Math.hypot(dx, dy);
         if(dist < 1) return false;
         return (v.x * dx + v.y * dy) / dist > MOB_AI.awaySpeed * m.def.speed * HEX_W;
+    },
+    /** Is the player coming at this creature: walking toward it (faster than MOB_AI.awaySpeed of its own speed), or set on
+     *  attacking it (Act.combat: walking up to it or shooting at it)? */
+    huntedBy(m){
+        if(Act.combat && Act.combat.mob === m) return true;
+        const v = this.playerVel, p = player.transform.position;
+        if(!v) return false;
+        const dx = m.px - p.x, dy = m.py - p.y, dist = Math.hypot(dx, dy);
+        return dist >= 1 && (v.x * dx + v.y * dy) / dist > MOB_AI.awaySpeed * m.def.speed * HEX_W;
+    },
+    /** Could your weapon reach it from where you stand: next to you, or for a bow with arrows, within its range in your line of fire? */
+    inYourReach(m, pc, d){
+        const w = weaponInfo(heldItem());
+        return w.kind === 'ranged' && bestArrow() ? d <= w.range && hasLineOfSight(pc, m) : d <= 1;
+    },
+    /**
+     * A creature getting away from you (a smart one backing off, a genius recovering, a group one that fell back) while you
+     * come at it (huntedBy) never just stands there: with you in your weapon's reach of it it turns on you (it rushes you
+     * when you hold a bow), else it keeps backing off, and with no step away left it comes at you. Null when you're not
+     * after it (it gets on with getting away); else true (it used its turn).
+     */
+    huntedThink(m, pc, d, away = () => this.getAway(m, pc)){
+        if(!this.huntedBy(m)) return null;
+        if(!this.inYourReach(m, pc, d)){
+            const s = away();
+            if(s){ m.running = true; m.escaping = true; this.commit(m, s.x, s.y); return true; }
+        }
+        // turns on you: no running now
+        m.escaping = false;
+        if(d <= 1){ this.attackPlayer(m); return true; }
+        const s = this.chase(m, pc);
+        if(s && !s.breakIt){ m.running = true; this.commit(m, s.x, s.y); return true; }
+        this.face(m);   // (no way to you either)
+        return true;
     },
     /**
      * Walking distance (cells) from every cell to the nearest cave cell for a mover, Infinity where
@@ -8744,16 +10477,23 @@ const Mobs = {
         if(al < 1e-6) return 1;   // right on top of each other: any way is away
         return (ax * sx + ay * sy) / (al * sl);
     },
-    /** Hit the player (it's next to them). */
+    /**
+     * Hit the player (it's next to them). A ready 'strike' special (or a charge that got there) rides on the hit: more
+     * damage, through your armor, an affliction (MobSkills.nextHit). A vampire drinks from it (lifesteal, blood).
+     */
     attackPlayer(m){
         m.facing = Math.atan2(player.transform.position.y - m.py, player.transform.position.x - m.px);
-        if(m.cooldown > 0) return;
-        const hit = this.meleeOf(m);
-        TheayaAudio.emit('attack', m, { how:'melee' });
-        const dmg = damagePlayer(hit.damage, m.def.name);
+        if(m.cooldown > 0 || m.form) return;   // (a bat doesn't bite)
+        const hit = this.meleeOf(m), pc = playerCell(), sp = MobSkills.nextHit(m, pc, pc ? hexDist(m, pc) : 99);
+        TheayaAudio.emit('attack', m, { how: sp ? (sp.name || sp.kind) : 'melee', tags: MobSkills.tagsOf(sp) });
+        const dmg = damagePlayer(hit.damage * (sp ? sp.damage ?? 1 : 1), m.def.name, null, { pierce: !!(sp && sp.pierce) });
         m.cooldown = hit.cooldown;
-        this.fx.push({ kind:'swing', x: player.transform.position.x, y: player.transform.position.y, t0: performance.now(), dur: 200, color:'#ff6a5a' });
-        notify(T('combat.hitsYou', { creature: m.def.name.toLowerCase(), dmg: dmg.toFixed(1) }), '#ff8a7a');
+        this.hitYou(m);
+        MobSkills.fed(m, dmg, sp);
+        this.fx.push({ kind:'swing', x: player.transform.position.x, y: player.transform.position.y, t0: performance.now(), dur: 200, color: sp ? (sp.color || '#ff3a8a') : '#ff6a5a' });
+        notify(sp ? T('special.hitsYou', { creature: this.nameOf(m).toLowerCase(), attack: MobSkills.label(sp), dmg: dmg.toFixed(1) })
+                  : T('combat.hitsYou', { creature: this.nameOf(m).toLowerCase(), dmg: dmg.toFixed(1) }), '#ff8a7a');
+        if(sp && sp.effect) Afflict.give(sp.effect, m);
     },
     /**
      * Genius, getting away: falling back to its friends. A free cell next to another enemy (within MOB_AI.allyRange,
@@ -8796,14 +10536,16 @@ const Mobs = {
      *   - a creature of the dark minds the sun (sunPlan)
      */
     selfPreserve(m, pc, d){
-        const max = m.def.hp, ttd = this.timeToDie(m), fleeAt = MOB_AI.fleeWithin;
-        if(ttd < fleeAt || this.hitsFromDeath(m)) m.lowHp = true;
+        const k = Evolve.close(m) ? MOB_AI.evolveCaution : 1;   // one payout from evolving: it has more to lose
+        const max = this.maxHp(m), ttd = this.timeToDie(m), fleeAt = MOB_AI.fleeWithin * k;
+        if(ttd < fleeAt || this.hitsFromDeath(m, k)) m.lowHp = true;
         else if(m.lowHp && ttd >= fleeAt * MOB_AI.calmWithin && m.hp >= max * MOB_AI.recoverAt) m.lowHp = false;
         if(m.lowHp){
             // hurt: get away from the player. While they're close it never steps toward them; its cave
             // only wins when the way there also leads away
             m.chasing = false;
             m.escaping = true;   // sprints (MOB_AI.escapeSpeed)
+            if(this.huntedBy(m) && this.inYourReach(m, pc, d)) return this.huntedThink(m, pc, d);   // you're on it: it turns on you
             const near = d <= Math.max(m.def.sight, MOB_AI.hurtWary);
             if(m.def.dark && this.goHome(m, near ? pc : null)) return true;   // its cave is the safest place
             if(near){
@@ -8811,7 +10553,7 @@ const Mobs = {
                 if(s){ m.running = true; this.commit(m, s.x, s.y); return true; }
                 if(d <= 1){ this.attackPlayer(m); return true; }   // cornered: fight
             }
-            return false;
+            return this.huntedThink(m, pc, d) ?? false;   // you're coming after it: it keeps backing off (with nowhere left, it comes at you)
         }
         return this.sunPlan(m, pc, d);
     },
@@ -8825,7 +10567,8 @@ const Mobs = {
      */
     sunPlan(m, pc, d){
         if(!m.def.dark) return false;
-        const max = m.def.hp, sunny = this.sunOut(), inCave = Theaya.biome[cellIndex(m.x, m.y)] === 'cave';
+        if(m.def.sunShy && this.sunOut()) return false;   // (it can't leave its cave while the sun is out: canEnter keeps it in)
+        const max = this.maxHp(m), sunny = this.sunOut(), inCave = Theaya.biome[cellIndex(m.x, m.y)] === 'cave';
         // in the sun, player out on the surface: only step out for someone right by the cave, and give up
         // (and hurry back in) the moment they back off or get away
         if(sunny && m.chasing && Theaya.biome[cellIndex(pc.x, pc.y)] !== 'cave'){
@@ -8844,7 +10587,7 @@ const Mobs = {
         const back = this.caveDist(m);
         if(back === Infinity) return false;   // no cave it can reach: nothing to plan around
         const sp = Math.max(0.1, m.def.speed), sunIn = this.sunIn();
-        const budget = sunIn + Math.max(0, m.hp - max * MOB_AI.sunReserve) / HOSTILE.sunBurn;   // seconds it can afford away from shade
+        const burn = this.sunBurnOf(m), budget = sunIn + (burn > 0 ? Math.max(0, m.hp - max * MOB_AI.sunReserve) / burn : Infinity);   // seconds it can afford away from shade
         if(m.chasing){
             let home = this.caveDist(m, pc);
             if(home === Infinity) home = back + d;
@@ -8861,8 +10604,8 @@ const Mobs = {
     hitsOnPlayer(o){
         const cut = ARMOR_SCALE / (ARMOR_SCALE + playerDefense()), w = this.weaponOf(o);
         if(w && w.kind === 'ranged'){
-            const hit = ARMED.arrowDamage * (w.power || 1) * cut;
-            return { hit, rate: hit * (1 - ARMED.missChance) / Math.max(0.1, w.cooldown * ARMED.shotEvery) };
+            const hit = (w.bolt ? MobSkills.boltDamage(o, w.bolt) : this.arrowDamage(o, w)) * cut, miss = w.bolt ? (w.bolt.miss ?? 0) : ARMED.missChance;
+            return { hit, rate: hit * (1 - miss) / Math.max(0.1, w.cooldown * ARMED.shotEvery) };
         }
         const h = this.meleeOf(o), hit = h.damage * cut;
         return { hit, rate: hit / Math.max(0.1, h.cooldown) };
@@ -8926,7 +10669,13 @@ const Mobs = {
     },
     /** Genius: makes up its mind (see GENIUS). */
     geniusDecide(m, pc, d){
-        const G = GENIUS, max = m.def.hp;
+        const G = GENIUS, max = this.maxHp(m);
+        // one payout from evolving (Evolve.close): it keeps away from you until it has evolved (it only fights cornered)
+        if(Evolve.close(m)){
+            if(m.plan !== 'recover') m.chasedHits = 0;
+            m.plan = 'recover'; m.rush = false;
+            return;
+        }
         if(m.plan === 'recover'){
             if(m.hp < max) return;                // it heals all the way before anything else
             m.plan = null; m.waitUntil = null;    // full health again: it can hunt you once more (an opening first)
@@ -8956,8 +10705,10 @@ const Mobs = {
         m.chasing = false;
         m.escaping = true;   // sprints (MOB_AI.escapeSpeed)
         if(m.def.dark && this.sunOut() && Theaya.biome[cellIndex(m.x, m.y)] !== 'cave' && this.goHome(m)) return true;   // out of the sun first: it can't heal while it burns
+        if(this.huntedBy(m) && this.inYourReach(m, pc, d)) return this.huntedThink(m, pc, d);   // you're on it: it turns on you
         const far = ranged ? Math.max(G.safeDist, w.range + 1) : G.safeDist;   // out of reach of what you hold
         if(d >= far || (ranged && d >= 3 && !hasLineOfSight(m, pc))){         // (or behind cover from your arrows)
+            if(this.huntedThink(m, pc, d)) return true;            // you're coming after it: it doesn't stand and wait for you
             if(d > Math.max(far, m.def.sight) + 2) return false;   // you're well away: it waits it out
             this.face(m);                                           // safe: it gets its health back, watching you
             return true;
@@ -8972,12 +10723,13 @@ const Mobs = {
             if(sh.x !== m.x || sh.y !== m.y){
                 const s = this.stepToward(m, sh, 0);
                 if(s && !(near && this.awayness(m, pc, s) < 0)) return run(s);
-            } else if(d >= 3){ this.face(m); return true; }   // with its friends and out of your reach: it rests there
+            } else if(d >= 3 && !this.huntedBy(m)){ this.face(m); return true; }   // with its friends and out of your reach: it rests there
         }
         if(m.def.dark && this.caveDist(m) <= G.caveRange && this.goHome(m, pc)) return true;
         const s = this.getAway(m, pc);
         if(s) return run(s);
         if(d <= 1){ this.attackPlayer(m); return true; }   // cornered: it fights back
+        if(this.huntedThink(m, pc, d)) return true;   // nowhere left to go and you're coming: it comes at you
         this.face(m);
         return true;
     },
@@ -8985,10 +10737,15 @@ const Mobs = {
     /* ----- group tactics (teamwork:'group', see GROUP) ----- */
     /** Where it lives (its structure's center), or null. */
     homeOf(m){ const s = Structures.at(m.home); return s ? { x: s.x, y: s.y } : null; },
-    /** The rest of its group: the creatures of its home, or (without one) the same kind of group creature close by. */
+    /**
+     * The rest of its group: the creatures of its home, and the group creatures of its faction close by that have no home
+     * (an orc near a goblin camp). Without a home: every group creature of its faction close by, camp or not (its own
+     * kind when it has no faction). Close = its group's callRange.
+     */
     groupOf(m){
-        if(m.home != null) return this.list.filter(o => o !== m && o.alive && o.home === m.home);
-        return this.list.filter(o => o !== m && o.alive && o.type === m.type && o.def.teamwork === 'group' && hexDist(o, m) <= GROUP.callRange);
+        const range = this.groupCfg(m).callRange, friend = o => o.def.teamwork === 'group' && this.friends(m, o) && hexDist(o, m) <= range;
+        if(m.home != null) return this.list.filter(o => o !== m && o.alive && (o.home === m.home || (o.home == null && friend(o))));
+        return this.list.filter(o => o !== m && o.alive && friend(o));
     },
     /** Another enemy (any kind) fighting the player right now: next to them (GROUP.coverRange) or shooting at them. Or null. */
     coverFor(m, pc){ return this.list.find(o => o !== m && this.onPlayer(o, pc, GROUP.coverRange)) ?? null; },
@@ -9055,7 +10812,7 @@ const Mobs = {
      * leaves it to the usual chase (when it has no clean way to its side of you, or has to break through).
      */
     groupThink(m, pc, d, genius){
-        const G = GROUP, now = this.now;
+        const G = this.groupCfg(m), now = this.now;   // (GROUP, with its spec's own `group` numbers)
         if(!m.chasing){ m.engaged = false; m.musterSince = null; m.retreatHeal = false; m.slot = -1; return false; }
         // call the group: the ones close enough join in (they know what it knows)
         if(now - (m.calledAt ?? -1e9) >= G.callEvery){
@@ -9070,7 +10827,7 @@ const Mobs = {
         // hurt: fall back and heal while another enemy keeps the player busy (with nobody to cover it, it fights on).
         // A genius heals to FULL before it comes back, keeps falling back once it has started (the cover may go),
         // fights back only when you catch it, and never leaves a kill.
-        const share = m.hp / m.def.hp;
+        const share = m.hp / this.maxHp(m);
         if(share <= G.retreatAt || this.hitsFromDeath(m)) m.wantsHeal = true;   // (or a couple of your hits from dying, MOB_AI.fleeHits)
         else if(share >= (genius ? 1 : G.returnAt)){ m.wantsHeal = false; m.fellBack = false; }
         const kill = genius && player.health <= this.hitsOnPlayer(m).hit * GENIUS.finishHits;
@@ -9080,15 +10837,19 @@ const Mobs = {
             if(!m.retreatHeal) m.chasedHits = 0;
             m.retreatHeal = true; m.slot = -1; m.engaged = false; m.musterSince = null;
             m.fellBack = true;
+            const back = () => this.retreatStep(m, pc) ?? this.escapeStep(m, pc);   // (blocked: around what's in the way)
             if(genius){
+                // you're on it (in your weapon's reach, coming at it): it turns on you
+                if(this.huntedBy(m) && this.inYourReach(m, pc, d)) return this.huntedThink(m, pc, d, back);
                 // you won't let it go (you're next to it and keep hitting it) and it has no way back: it fights back
-                if(d <= 1 && (m.chasedHits || 0) >= GENIUS.caughtHits && now - (m.youHitAt ?? -1e9) <= GENIUS.shakeOff && !(this.retreatStep(m, pc) ?? this.escapeStep(m, pc))){ this.attackPlayer(m); return true; }
+                if(d <= 1 && (m.chasedHits || 0) >= GENIUS.caughtHits && now - (m.youHitAt ?? -1e9) <= GENIUS.shakeOff && !back()){ this.attackPlayer(m); return true; }
             }
             if(d < G.safeDist){
-                const s = this.retreatStep(m, pc) ?? this.escapeStep(m, pc);   // (blocked: around what's in the way)
+                const s = back();
                 if(s){ m.running = true; m.escaping = true; this.commit(m, s.x, s.y); return true; }
                 if(d <= 1){ this.attackPlayer(m); return true; }   // cornered
             }
+            if(genius && this.huntedThink(m, pc, d, back)) return true;   // you're coming after it: a genius doesn't stand and wait
             this.face(m);   // out of reach: it gets its breath back (and its health, see HOSTILE.regenDelay) and watches
             return true;
         }
@@ -9119,8 +10880,63 @@ const Mobs = {
     },
 
     /* ----- creatures and creatures: hunting, fighting back, running away (see HUNT) ----- */
-    /** Does creature a prey on creature b? (a's spec `hunts` names b's type: huntsType) */
-    preys(a, b){ return a !== b && huntsType(a.def, b.type); },
+    /**
+     * Does creature a prey on creature b? (a's spec `hunts` names b's type: huntsType; or b is one of its `rivals`: two liches)
+     * Never one on its own side (friends: wild wolves leave each other alone), and a tamed one hunts nothing on its own: it
+     * fights what its tamers fight (helpFriend: a goblins' wolf goes after a wild wolf with them).
+     */
+    preys(a, b){ return a !== b && ((huntsType(a.def, b.type) && !a.tamer && !this.friends(a, b)) || this.rivals(a, b)); },
+    /** Could m's camp tame creature o now? (o's `tamedBy` is m's kind, o is wild, and the camp has room: TAMING.max) */
+    canTame(m, o){
+        if(!o.alive || !o.def.tamedBy || o.tamer || m.home == null) return false;
+        const fam = CREATURES[o.def.tamedBy] ? CREATURES[o.def.tamedBy].family : o.def.tamedBy;
+        return m.def.family === fam && this.count(x => x.alive && x.tamer && x.home === m.home) < TAMING.max;
+    },
+    /** The nearest wild creature m sees (in its sight, walls and rock block its view) that its camp could tame, or null. */
+    tameTarget(m){
+        let best = null, bd = Infinity;
+        for(const o of this.list){
+            if(o === m || !this.canTame(m, o)) continue;
+            const d = hexDist(m, o);
+            if(d < bd && d <= m.def.sight && lineClear(m, o, blocksSight)){ bd = d; best = o; }
+        }
+        return best;
+    },
+    /** Is b one of the kinds a always fights on sight, whatever the odds (its spec's `rivals`)? A tamed / friendly one never is. */
+    rivals(a, b){ return !!(a.def.rivals && a.def.rivals.includes(b.type)) && !this.friends(a, b); },
+    /** The creature it's fighting right now (its foe while the grudge lasts, else its prey), or null. */
+    opponentOf(m){
+        if(m.foe && m.foe.alive && this.now < (m.foeUntil ?? 0)) return m.foe;
+        return m.prey && m.prey.alive ? m.prey : null;
+    },
+    /** Who o is fighting: 'player' while it's after you, else the creature it's fighting, or null. */
+    busyWith(o){ return o.chasing ? 'player' : this.opponentOf(o); },
+    /** It joins a fight against t ('player', or a creature): the honorable rule (HONOR). */
+    joinFight(m, t){
+        if(t === 'player'){ m.seenAt = this.now; m.honorJoin = this.now; m.prey = null; m.foe = null; return; }
+        if(t && t !== m && t.alive && !this.friends(m, t)){ m.prey = null; m.foe = t; m.foeUntil = this.now + HUNT.grudge; }
+    },
+    /** An honorable one (HONOR) looking at rival o: when o is busy fighting someone else, it joins o against them. True then. */
+    honorJoins(m, o){
+        if(!m.def.honorable || !this.rivals(m, o)) return false;
+        const busy = this.busyWith(o);
+        if(!busy || busy === m) return false;
+        this.joinFight(m, busy);
+        return true;
+    },
+    /**
+     * m was hurt by `by` ('player', or a creature) while it fought a rival: both stop fighting each other and turn on
+     * `by` (the honorable rule, HONOR). Call before the hit sets m's own foe.
+     */
+    interrupted(m, by){
+        if(!m.def.honorable) return;
+        const o = this.opponentOf(m);
+        if(!o || o === by || !this.rivals(m, o)) return;
+        const fightsBack = o.prey === m || o.foe === m;
+        m.prey = null; m.foe = null;
+        this.joinFight(m, by);
+        if(fightsBack) this.joinFight(o, by);
+    },
     /** Is creature a out to hurt creature b: b is its prey (or the one it's going for), or b hurt it lately and a fights back? */
     hostileTo(a, b){ return this.preys(a, b) || a.prey === b || (a.foe === b && this.now < (a.foeUntil ?? 0)); },
     /** Are two creatures at odds (either one out to hurt the other)? They don't pass through each other (canEnter). */
@@ -9130,19 +10946,25 @@ const Mobs = {
     /** Hits creature o, when its cooldown allows (it's within reach). */
     strike(m, o){
         this.face(m, o);
-        if(m.cooldown > 0) return;
+        if(m.cooldown > 0 || m.form) return;
         const hit = this.meleeOf(m);
         m.cooldown = hit.cooldown;
         TheayaAudio.emit('attack', m, { how:'melee' });
         this.fx.push({ kind:'swing', x: o.px, y: o.py, t0: performance.now(), dur: 200, color:'#ff6a5a' });
+        const before = o.hp;
         this.injure(o, hit.damage, m, 'melee');
+        MobSkills.fed(m, Math.max(0, before - Math.max(0, o.hp)), null);   // a vampire drinks from its prey
     },
     /**
      * Damage a creature takes from another one (`by`): its armor soaks part of it, as it does your hits (hurt). A passive
-     * creature runs from `by` (HUNT.fleeFor s), any other fights back (HUNT.grudge s). One that dies gives you nothing.
+     * creature runs from `by` (HUNT.fleeFor s), any other fights back (HUNT.grudge s). One that dies gives you nothing,
+     * but `by` gains experience for the kill (EVOLVE.killPrey).
      */
     injure(o, dmg, by, how = 'melee'){
         if(!o.alive) return;
+        const k = immuneMult(o, null);   // (a ghost shrugs off claws and swords alike)
+        if(k <= 0) return;
+        dmg *= k * MobSkills.takenMult(o);
         TheayaAudio.emit('damage', o, { source: by.type, how });
         const armor = this.defenseOf(o);
         if(armor > 0) dmg *= ARMOR_SCALE / (ARMOR_SCALE + armor);
@@ -9150,16 +10972,19 @@ const Mobs = {
         o.hitAt = performance.now();
         this.noteDamage(o, dmg);
         o.lastHurt = this.now;
+        this.interrupted(o, by);   // (a rival's fight interrupted: both turn on by, HONOR)
         if(o.def.behaviour === 'passive'){ o.fleeUntil = this.now + HUNT.fleeFor; o.fleeFrom = by; }
         else { o.foe = by; o.foeUntil = this.now + HUNT.grudge; }
         if(o.hp > 0) return;
         this.kill(o, false);
+        Evolve.gain(by, EVOLVE.killPrey + EVOLVE.preyShare * (o.def.xp ?? 0));   // a kill is experience
         if(by.outing === 'hunt') this.turnBack(by, true);   // a hunting party's first kill: they take it home
     },
-    /** Damage per second it deals another creature (armor left out): its swing, or its bow's shots. */
+    /** Damage per second it deals another creature (armor left out): its swing, or its bow's shots (a caster: its bolts). */
     dpsOf(m){
         const w = this.weaponOf(m);
-        if(w && w.kind === 'ranged') return ARMED.arrowDamage * (w.power || 1) * (1 - ARMED.missChance) / Math.max(0.1, w.cooldown * ARMED.shotEvery);
+        if(w && w.bolt) return MobSkills.boltDamage(m, w.bolt) * (1 - (w.bolt.miss ?? 0)) / Math.max(0.1, w.bolt.cooldown);
+        if(w && w.kind === 'ranged') return this.arrowDamage(m, w) * (1 - ARMED.missChance) / Math.max(0.1, w.cooldown * ARMED.shotEvery);
         const h = this.meleeOf(m);
         return (h.damage || 0) / Math.max(0.1, h.cooldown || 1);
     },
@@ -9169,7 +10994,7 @@ const Mobs = {
      * up, against the prey's.
      */
     dares(m, prey){
-        if(prey.def.behaviour === 'passive') return true;
+        if(prey.def.behaviour === 'passive' || this.rivals(m, prey)) return true;   // (a rival it always takes on: two liches)
         let dps = 0, hp = 0;
         for(const h of this.list){
             if(!h.alive || (h !== m && (!this.preys(h, prey) || hexDist(h, m) > HUNT.partyRange))) continue;
@@ -9182,6 +11007,8 @@ const Mobs = {
         let best = null, bd = Infinity;
         for(const o of this.list){
             if(!o.alive || !this.preys(m, o) || (o === m.cantReach && this.now < (m.cantReachUntil ?? 0))) continue;
+            if(this.canTame(m, o)) continue;   // one its camp could still tame it leaves be (goblins tame wolves while there's room)
+            if(this.honorJoins(m, o)) return null;   // a rival already in a fight: it helps it instead (HONOR)
             const d = hexDist(m, o);
             if(d > range || d >= bd || !lineClear(m, o, blocksSight) || !this.dares(m, o)) continue;
             bd = d; best = o;
@@ -9193,7 +11020,7 @@ const Mobs = {
         if(m.def.teamwork !== 'group') return null;
         for(const f of this.groupOf(m)){
             const o = f.foe && f.foe.alive && this.now < (f.foeUntil ?? 0) ? f.foe : f.prey && f.prey.alive ? f.prey : null;
-            if(o && o !== m && hexDist(f, m) <= GROUP.callRange && hexDist(o, m) <= HUNT.giveUp) return o;
+            if(o && o !== m && hexDist(f, m) <= this.groupCfg(m).callRange && hexDist(o, m) <= HUNT.giveUp) return o;
         }
         return null;
     },
@@ -9205,8 +11032,12 @@ const Mobs = {
     targetOf(m){
         const now = this.now;
         if(m.foe && (!m.foe.alive || now >= (m.foeUntil ?? 0) || hexDist(m, m.foe) > HUNT.giveUp)) m.foe = null;
+        if(m.def.honorable){   // the rival it's fighting went after someone else (you): it goes along (HONOR)
+            const cur = this.opponentOf(m);
+            if(cur && this.honorJoins(m, cur) && !m.foe) return null;
+        }
         if(m.foe && m.def.behaviour !== 'passive') return m.foe;
-        if(!m.def.hunts && m.def.teamwork !== 'group'){ m.prey = null; return null; }
+        if(!m.def.hunts && !m.def.rivals && m.def.teamwork !== 'group'){ m.prey = null; return null; }   // (rivals: it looks for them as a hunter looks for prey)
         const hunting = (m.outing === 'hunt' && !m.returning) || m.home == null;   // (a party on its way home only minds what comes close)
         const p = m.prey;
         if(p){
@@ -9219,7 +11050,7 @@ const Mobs = {
         }
         if(now < (m.lookAt ?? 0)) return null;
         m.lookAt = now + HUNT.lookEvery;
-        m.prey = (m.def.hunts ? this.findPrey(m, hunting ? m.def.sight : HUNT.near) : null) ?? this.helpFriend(m);
+        m.prey = (m.def.hunts || m.def.rivals ? this.findPrey(m, hunting || m.def.rivals ? m.def.sight : HUNT.near) : null) ?? this.helpFriend(m);   // (a rival anywhere in its sight)
         if(m.prey) m.preySeen = now;
         return m.prey;
     },
@@ -9231,7 +11062,7 @@ const Mobs = {
     creatureThink(m){
         const o = this.targetOf(m);
         if(!o) return false;
-        if(m.def.hunts && m.hp < m.def.hp * HUNT.quitAt){   // hurt: it lets it be and goes home (the leash, or its party's way home)
+        if(m.def.hunts && m.hp < this.maxHp(m) * HUNT.quitAt){   // hurt: it lets it be and goes home (the leash, or its party's way home)
             m.prey = null; m.foe = null;
             if(m.outing) this.turnBack(m);
             return false;
@@ -9276,7 +11107,8 @@ const Mobs = {
     /** The outings of its home (Structures.outingsOf its entry there), or null. */
     outingOf(m){
         const s = Structures.at(m.home), def = s && STRUCTURES[s.type];
-        return def ? Structures.outingsOf(def.creatures.find(cr => cr.id === m.type)) : null;
+        // (its entry there: its own kind, or the kind it evolved from)
+        return def ? Structures.outingsOf(def.creatures.find(cr => cr.id === m.type) ?? def.creatures.find(cr => CREATURES[cr.id] && CREATURES[cr.id].family === m.def.family)) : null;
     },
     /**
      * Sends a party of a camp's creatures (members) out (OUTINGS o): to scout for you, while you're within o.range of the
@@ -9287,7 +11119,7 @@ const Mobs = {
     sendOut(s, members, o){
         const home = { x: s.x, y: s.y }, pc = playerCell();
         const free = members.filter(m => m.alive && !m.outing && !m.chasing && !m.prey && !m.foe && !m.lowHp && !m.retreatHeal && !m.next
-            && m.hp >= m.def.hp * o.ready && !(o.stay || []).includes(m.role) && hexDist(m, home) <= GROUP.leash + 1);
+            && m.hp >= this.maxHp(m) * o.ready && !(o.stay || []).includes(m.role) && hexDist(m, home) <= GROUP.leash + 1);
         const [lo, hi = lo] = [].concat(o.party);
         const n = Math.min(randInt(lo, hi), free.length, members.length - (o.keep ?? 0));
         if(n < Math.max(1, lo)) return false;
@@ -9348,7 +11180,7 @@ const Mobs = {
         if(!o){ this.endOuting(m); return false; }   // its camp is gone
         if(!m.returning){
             const lead = this.leaderOf(m);
-            if(m.hp < m.def.hp * o.homeAt){ this.turnBack(m); m.leads = false; }         // hurt: home on its own (another one leads now)
+            if(m.hp < this.maxHp(m) * o.homeAt){ this.turnBack(m); m.leads = false; }         // hurt: home on its own (another one leads now)
             else if(lead === m && now >= (m.outingEnd ?? 0)) this.turnBack(m, true);      // time's up: the party heads back
             else if(lead.returning) this.turnBack(m);                                     // its leader went back: so does it
         }
@@ -9359,6 +11191,19 @@ const Mobs = {
             if(s){ this.commit(m, s.x, s.y); return true; }
             m.homeRetry = now + 2;   // no way home right now: look again later
             return true;
+        }
+        // a scout that sees a wild creature its camp could tame (goblins: wolves) walks up to it: it's tamed once they're
+        // within TAMING.range of each other (tameTick)
+        if(m.outing === 'scout'){
+            const w = this.tameTarget(m);
+            if(w){
+                if(hexDist(m, w) < TAMING.range){ this.face(m, w); return true; }
+                if(now < (m.stuckUntil || 0)) return true;
+                const s = this.pathStep(m, w, TAMING.range - 1);
+                if(s){ this.commit(m, s.x, s.y); return true; }
+                m.stuckUntil = now + 1;
+                return true;
+            }
         }
         const lead = this.leaderOf(m);
         if(lead !== m){   // with the party: it keeps close to the leader
@@ -9612,6 +11457,16 @@ const Mobs = {
         // Natural terrain is a last resort: dig only when there's no way around (walls / doors still count as ways).
         return this.chaseStep(m, target, 1500, false) ?? this.chaseStep(m, target, 1500, true);
     },
+    /** A step that takes m closer to `target` (a cell it can enter now), or null when none does: a sun-shy ghost edging up
+     *  to the mouth of its cave while you're out in the sun. (It passes through blocks, so the nearest way is the straight one.) */
+    edgeStep(m, target){
+        let best = null, bd = hexDist(m, target);
+        for(const n of Theaya.zone.neighbors(m.x, m.y)){
+            const nd = hexDist(n, target);
+            if(nd < bd && this.canEnter(m, n.x, n.y)){ best = n; bd = nd; }
+        }
+        return best;
+    },
     /**
      * `reach` = how close to the target the way must end (1: next to it, 0: on it), always in a free cell (one it doesn't
      * share). Other creatures are walked through (canStep); each costs a little, so of two equally short ways the one
@@ -9653,7 +11508,8 @@ const Mobs = {
     /** Hostile creatures, and neutral ones that were provoked (hurt by the player). */
     isHostile(m){ return m.def.behaviour === 'hostile' || (m.def.behaviour === 'neutral' && !!m.provoked); },
     hunting(m, d, now = this.now){
-        return this.isHostile(m) && now - (m.seenAt ?? -1e9) < HOSTILE.memory && d <= HOSTILE.giveUp;
+        return !SpawnShield.on() && this.isHostile(m) && now - (m.seenAt ?? -1e9) < HOSTILE.memory && d <= HOSTILE.giveUp + (m.shotAt != null ? COVER.keep : 0)
+            + (m.honorJoin != null && now - m.honorJoin < HUNT.memory ? HONOR.reach : 0);   // (joining a rival's fight against you: HONOR)   // (taking cover from your arrows: further)
     },
     /** Chipping at a wall / door on the way to the player (every tick while it does). */
     breakTick(m, dt){
@@ -9672,6 +11528,7 @@ const Mobs = {
         if(base == null){ m.breaking = null; return false; }
         const secs = base * foundationBreakMult(i);   // walls / doors on a foundation hold out longer
         b.cracks = Math.min(1, (b.cracks || 0) + dt / secs);
+        b.crackMax = b.cracks; CrackMend.note(i);   // (it mends from here once it's left alone: CrackMend)
         if(Math.floor(b.cracks * 4) !== level) Theaya.dirty.add(i);
         const w = Theaya.zone.toWorld(k.x, k.y);
         m.facing = Math.atan2(w.y - m.py, w.x - m.px);
@@ -9680,7 +11537,7 @@ const Mobs = {
         if(b.cracks >= 1){
             setBlock(k.x, k.y, null);
             m.breaking = null;
-            if(pc && hexDist(pc, k) <= 14 && def.siege) notify(T('combat.brokeThrough', { creature: m.def.name.toLowerCase(), block: def.name.toLowerCase() }), '#ff8a7a');
+            if(pc && hexDist(pc, k) <= 14 && def.siege) notify(T('combat.brokeThrough', { creature: this.nameOf(m).toLowerCase(), block: def.name.toLowerCase() }), '#ff8a7a');
         }
         return true;
     },
@@ -9695,12 +11552,29 @@ const Mobs = {
             // spots you in its sight range (walls, doors and rock block its view). Once it's
             // after you it keeps track of you while you're in range, even behind walls.
             const was = this.hunting(m, d, now);
-            if(d <= m.def.sight * stealthMult() && (was || lineClear(m, pc, blocksSight))) m.seenAt = now;   // sneaking (Hunter) shrinks how far it notices you
+            // sneaking (Hunter) shrinks how far it notices you; night sight stretches it; a ghost sees through every block
+            if(d <= this.sightOf(m) && (was || m.def.phase || lineClear(m, pc, blocksSight))) m.seenAt = now;
             if(m.provoked && !this.hunting(m, d, now)) m.provoked = false;   // a neutral creature that lost track of you calms down
             m.chasing = this.hunting(m, d, now);   // while it's after you, a zombie will follow you out of its cave into daylight
+            // a sun-shy one (a ghost) caught out in the sun gives you up and makes for a cave (below)
+            if(m.chasing && m.def.sunShy && this.sunOut() && Theaya.biome[cellIndex(m.x, m.y)] !== 'cave') m.chasing = false;
+            if(MobSkills.think(m, pc, d)) return;   // its special attacks first, when one is ready and called for (SPECIALS)
+            if(m.form){   // a vampire's bat: it flies off, away from you, over everything (it heals once it's away)
+                m.chasing = false; m.escaping = true;
+                const s = this.getAway(m, pc);
+                if(s){ m.running = true; this.commit(m, s.x, s.y); } else this.face(m);
+                return;
+            }
+            if(smart && this.coverThink(m, pc, d)) return;   // your arrows hit it: it gets out of your line of fire (COVER)
+            if(m.chargeUntil != null){ if(now < m.chargeUntil && m.chasing) m.running = true; else m.chargeUntil = null; }   // (a group one charging your bow)
             if(m.def.teamwork === 'group'){ if(this.groupThink(m, pc, d, genius)) return; }   // fights as a group (GROUP decides when it falls back)
+            else if(m.def.relentless){ m.lowHp = m.retreatHeal = false; m.plan = null; if(this.sunPlan(m, pc, d)) return; }   // never backs off from you (a wraith): only the sun turns it back
             else if(genius){ if(this.geniusThink(m, pc, d)) return; }                       // selfish, and it plays you like a player would (GENIUS)
             else if(smart && this.selfPreserve(m, pc, d)) return;                           // selfish: its own life first
+            if(m.chasing && m.def.teamwork !== 'group' && !m.form){   // a selfish caster (a lich, a web spider) keeps its distance like an archer
+                const w = this.weaponOf(m);
+                if(w && w.bolt){ this.archerThink(m, pc, d, w); return; }
+            }
             if(m.chasing){
                 if(d <= 1){ this.attackPlayer(m); return; }
                 if(now >= (m.stuckUntil || 0)){
@@ -9711,11 +11585,16 @@ const Mobs = {
                         m.breaking = { x: step.x, y: step.y, id: b.id, recheck: 2, thump: 0 };
                         if(Blocks.get(b.id).siege && hexDist(pc, step) <= 14 && now - (this._warned || -1e9) > 8){   // no notice for digging through natural terrain
                             this._warned = now;
-                            notify(T('combat.breaking', { a: /^[aeiou]/i.test(m.def.name) ? 'An' : 'A', creature: m.def.name.toLowerCase(), block: Blocks.get(b.id).name.toLowerCase() }), '#ffb070');
+                            notify(T('combat.breaking', { a: /^[aeiou]/i.test(this.nameOf(m)) ? 'An' : 'A', creature: this.nameOf(m).toLowerCase(), block: Blocks.get(b.id).name.toLowerCase() }), '#ffb070');
                         }
                         return;
                     }
                     if(step){ this.commit(m, step.x, step.y); return; }
+                    if(m.def.sunShy && this.sunOut()){   // you're out in the sun: it waits at the cave's edge, as close to you as it can get
+                        const s = this.edgeStep(m, pc);
+                        if(s) this.commit(m, s.x, s.y); else this.face(m);
+                        return;
+                    }
                     m.stuckUntil = now + (smart ? MOB_AI.restep : 1);   // no way to you right now: shuffle about, look again shortly
                 }
             }
@@ -9742,8 +11621,12 @@ const Mobs = {
         if(!m.chasing && !m.retreatHeal && !m.lowHp){
             // other creatures: its prey, or one it's fighting (see HUNT)
             if(this.creatureThink(m)) return;
+            // a new queen off to found her own nest (Queens.foundThink)
+            if(m.foundX != null && Queens.foundThink(m)) return;
             // out with a party from its camp: scouting for you, or hunting (see OUTINGS)
             if(m.outing && this.outingThink(m, pc)) return;
+            // a slime: off to the next plant to eat (eatsPlants)
+            if(m.def.eatsPlants && this.plantThink(m)) return;
         }
         // one that lives somewhere (a camp) walks back there after a fight
         if(!m.chasing && !m.outing && m.home != null && now >= (m.homeRetry || 0)){
@@ -9848,25 +11731,35 @@ const Mobs = {
             if(!m.alive) continue;
             m.cooldown = Math.max(0, m.cooldown - dt);
             m.wait -= dt;
-            // zombies burn in the sun on the surface (not while rain clouds hide it); m.burning: the sounds hear it (zombie.burn)
-            m.burning = !!(m.def.dark && sun && T.biome[cellIndex(m.x, m.y)] !== 'cave');
+            // zombies burn in the sun on the surface (not while rain clouds hide it); m.burning: the sounds hear it (zombie.burn).
+            // Each kind by its own `sunBurn` (a ghoul half as much, a ghost is gone in a moment, a spider not at all)
+            const burn = m.def.dark ? this.sunBurnOf(m) : 0;
+            m.burning = !!(burn > 0 && sun && T.biome[cellIndex(m.x, m.y)] !== 'cave');
             if(m.burning){
-                m.hp -= HOSTILE.sunBurn * dt;
-                this.noteDamage(m, HOSTILE.sunBurn * dt);   // counts toward the damage per second smart+ creatures flee from
+                m.hp -= burn * dt;
+                this.noteDamage(m, burn * dt);   // counts toward the damage per second smart+ creatures flee from
                 m.lastHurt = now;  // burning is damage too: healing waits until it's been out of the sun regenDelay seconds
                 if(m.hp <= 0){ this.kill(m, false); continue; }
             }
+            MobSkills.tick(m, dt);   // its specials' timers (a slam landing, a bat form, a raised zombie crumbling), blood, water
+            if(!m.alive) continue;
             // every enemy (hostile or neutral, whatever its AI) heals once it hasn't taken damage for HOSTILE.regenDelay seconds
-            if(m.def.behaviour !== 'passive' && m.hp < m.def.hp && now - (m.lastHurt ?? -1e9) >= HOSTILE.regenDelay){
-                m.hp = Math.min(m.def.hp, m.hp + m.def.hp * HOSTILE.regenRate * dt);
+            // (a starving vampire doesn't), and so does livestock that's 100% happy (LIVESTOCK.regenAt). One that got away from
+            // you and healed all the way gains experience (EVOLVE.escaped)
+            const max = this.maxHp(m);
+            if((m.def.behaviour !== 'passive' || (m.def.livestock && (m.happy ?? 0) >= LIVESTOCK.regenAt)) && m.hp < max && now - (m.lastHurt ?? -1e9) >= HOSTILE.regenDelay * Queens.mult(m, 'regenDelay') && !MobSkills.starving(m)){
+                m.hp = Math.min(max, m.hp + max * HOSTILE.regenRate * Queens.mult(m, 'regenRate') * dt);
+                if(m.hp >= max && m.youHurt){ m.youHurt = false; Evolve.gain(m, EVOLVE.escaped); }
             }
+            // it lived through your hits and EVOLVE.hitWait s have gone by without another: one payout of experience
+            if(m.hitExp && now - (m.youHitAt ?? -1e9) >= EVOLVE.hitWait){ m.hitExp = false; Evolve.gain(m, EVOLVE.hitSurvived); }
             if(m.def.lays) this.layTick(m, now);
             // smart+: hits you as soon as you're in reach, even halfway between cells
             if(m.next && m.chasing && !m.retreatHeal && m.cooldown <= 0 && this.aiOf(m) !== 'dumb'
                 && Math.hypot(pp.x - m.px, pp.y - m.py) <= HEX_W * 1.15) this.attackPlayer(m);
             if(m.next){
                 const w = zone.toWorld(m.next.x, m.next.y);
-                let speed = m.def.speed * HEX_W * (m.running ? 1.4 : 1) * (this.isHostile(m) && now < m.aggroUntil ? 1.2 : 1);
+                let speed = m.def.speed * HEX_W * (m.running ? 1.4 : 1) * (this.isHostile(m) && now < m.aggroUntil ? 1.2 : 1) * MobSkills.moveMult(m) * Queens.mult(m, 'speed') * this.slowOf(m);   // (a rush, a bat's wings; a queen; a cobweb)
                 if(m.escaping) speed = Math.max(speed, playerSpeed() * MOB_AI.escapeSpeed);   // getting away from you: it can outrun you
                 const dx = w.x - m.px, dy = w.y - m.py, dist = Math.hypot(dx, dy), stepLen = speed * dt;
                 if(dist <= stepLen){
@@ -9894,8 +11787,32 @@ const Mobs = {
         if(this.spawnTimer <= 0){ this.spawnTimer = HOSTILE.spawnEvery / Difficulty.mult('spawns'); this.spawnHostiles(); }
         this.repopTimer -= dt;
         if(this.repopTimer <= 0){ this.repopTimer = 15; this.repopulate(false); }
+        // A Growing Danger: every second experience for time alive (and evolutions that were waiting), taming; every
+        // DANGER.catchUp s enemies catch up with your level; undead rising where one fell
+        this._secAcc = (this._secAcc || 0) + dt;
+        if(this._secAcc >= 1){ const el = this._secAcc; this._secAcc = 0; Evolve.tick(el); this.tameTick(el); Queens.tick(el); }
+        this._lvAcc = (this._lvAcc || 0) + dt;
+        if(this._lvAcc >= DANGER.catchUp){ this._lvAcc = 0; Danger.catchUp(); }
+        Evolve.risesTick();
         const t = performance.now();
         this.fx = this.fx.filter(f => t - f.t0 < f.dur);
+    },
+    /**
+     * Every second: a wild creature that a camp's kind can tame (its spec's `tamedBy`: goblins tame wolves) joins that camp
+     * when one of them that lives there is within TAMING.range cells, neither of them fighting (TAMING.chance a second, at
+     * most TAMING.max per camp). It fights for its new friends from then on (m.tamer: factionOf) and stays by the camp.
+     */
+    tameTick(el){
+        const p = 1 - Math.pow(1 - TAMING.chance, el), pc = playerCell();
+        for(const w of this.list){
+            if(!w.alive || !w.def.tamedBy || w.tamer || w.chasing || w.foe || w.prey || Math.random() >= p) continue;
+            const fam = CREATURES[w.def.tamedBy] ? CREATURES[w.def.tamedBy].family : w.def.tamedBy;
+            const g = this.list.find(o => o.alive && o.home != null && o.def.family === fam && !o.chasing && !o.foe && hexDist(o, w) <= TAMING.range);
+            if(!g || this.count(o => o.alive && o.tamer && o.home === g.home) >= TAMING.max) continue;
+            Object.assign(w, { tamer: w.def.tamedBy, home: g.home, seenAt: -1e9, outing: null, party: null });
+            this.fx.push({ kind:'heal', x: w.px, y: w.py, t0: performance.now(), dur: 900, color:'#ffcf5a' });
+            if(pc && hexDist(pc, w) <= TAMING.notice) notify(T('tame.tamed', { tamer: this.nameOf(g), creature: this.nameOf(w) }), '#ffb070', 6000);
+        }
     },
 
     /* ----- spawning ----- */
@@ -9935,30 +11852,111 @@ const Mobs = {
         }
         return false;
     },
+    /**
+     * Hostile spawns (every HOSTILE.spawnEvery s, x the difficulty): every creature spec with a `spawn` gets a try for the
+     * surface and for the caves, where its `biomes` say it lives, when its `spawn.when` allows ('dark': on the surface at
+     * night, in caves any time; 'night', 'day', 'any'). Only while fewer of its family (it and what evolved from it) are
+     * there than its cap (x the difficulty's spawns; a type's own gamerule limit, zombie.max[30], takes the cap's place:
+     * canSpawn keeps to it), at its `chance`, on a cell HOSTILE.minDist..maxDist from you that no light keeps safe (and,
+     * with `cold`, as cold as that). A `pack` comes together. An evolution (tier 1+) never spawns on its own.
+     */
     spawnHostiles(){
         const pc = playerCell();
         if(!pc || !GameRules.on('entity.spawning')) return;   // (gamerule entity.spawning off: no monsters come on their own)
         const Th = Theaya, inCave = i => Th.biome[i] === 'cave';   // (not `T`: that's the text function)
-        const ok = (i, cave) => {
-            const c = cellXY(i), d = hexDist(c, pc);
-            if(inCave(i) !== cave || d < HOSTILE.minDist || d > HOSTILE.maxDist) return false;
-            if(!isPassable(c.x, c.y, 'zombie') || this.occ.has(i) || this.lightSafe(c)) return false;
-            if(isFoundation(i) && daylightAt(c.x, c.y) >= HOSTILE.darkLight) return false;   // a foundation only lets hostiles spawn in the dark (no daytime orcs)
-            return true;
-        };
-        const dark = Clock.light() < HOSTILE.darkLight;
-        const surface = this.count(m => m.def.dark && !inCave(cellIndex(m.x, m.y)));
-        const cave = this.count(m => m.def.dark && inCave(cellIndex(m.x, m.y)));
-        // the difficulty scales the caps (and how often this runs: tick, so orcs come more or less often too).
-        // A type's own gamerule limit (zombie.max[30] in the admin console) takes the place of its usual caps; canSpawn keeps to it.
-        const k = Difficulty.mult('spawns'), cap = n => Math.max(1, Math.round(n * k)), own = type => GameRules.capOf(type) != null;
-        if(dark && (own('zombie') || surface < cap(HOSTILE.maxNight)) && this.canSpawn('zombie')){ const c = this.randomCell(i => ok(i, false)); if(c) this.spawn('zombie', c.x, c.y); }
-        if((own('zombie') || cave < cap(HOSTILE.maxCave)) && this.canSpawn('zombie')){ const c = this.randomCell(i => ok(i, true), 120); if(c) this.spawn('zombie', c.x, c.y); }
-        // orcs: a very rare daytime spawn on the surface
-        if(Clock.light() >= 0.5 && (own('orc') || this.count(m => m.type === 'orc') < cap(HOSTILE.maxOrcs)) && this.canSpawn('orc') && Math.random() < HOSTILE.orcChance){
-            const c = this.randomCell(i => ok(i, false));
-            if(c){ this.spawn('orc', c.x, c.y); notify(T('combat.orcNear'), '#ffb070'); }
+        const k = Difficulty.mult('spawns'), cap = n => Math.max(1, Math.round(n * k));
+        const light = Clock.light(), dark = light < HOSTILE.darkLight, day = light >= 0.5;
+        for(const [type, def] of Object.entries(CREATURES)){
+            const sp = def.spawn;
+            if(!sp || def.tier > 0 || !def.biomes) continue;
+            for(const cave of [false, true]){
+                if(!def.biomes.some(b => (b === 'cave') === cave) || !this.spawnTime(sp.when, cave, dark, day)) continue;
+                const split = !!sp.cap && typeof sp.cap === 'object', where = split ? sp.cap[cave ? 'cave' : 'surface'] : sp.cap;
+                if(split && where == null) continue;   // (a cap for the caves only, say)
+                // room left: its cap (its family there; tamed ones are their camp's, they don't count) and the gamerules' limits.
+                // A pack only comes when there's room for all of its smallest size (wolves: 3)
+                const own = GameRules.capOf(type) != null, here = m => !split || inCave(cellIndex(m.x, m.y)) === cave;
+                const room = Math.min(own || where == null ? Infinity : cap(where) - this.count(m => m.def.family === def.family && !m.tamer && here(m)), this.spawnRoom(type));
+                if(room < Math.max(1, [].concat(sp.pack ?? 1)[0])) continue;
+                if(Math.random() >= (sp.chance ?? 1)) continue;
+                const c = this.randomCell(i => this.spawnSpot(def, sp, i, pc, cave), cave ? 120 : 60);
+                if(!c || !this.spawnPack(type, c, sp.pack, room).length) continue;   // (no room for the whole pack there: not this time)
+                if(sp.notice) notify(T(sp.notice), '#ffb070');
+            }
         }
+    },
+    /** May a hostile of `spawn.when` come now, on the surface or in a cave? (see spawnHostiles) */
+    spawnTime(when, cave, dark, day){
+        switch(when ?? 'dark'){
+            case 'dark':  return cave || dark;   // caves are dark all day
+            case 'night': return dark;
+            case 'day':   return day;
+            default:      return true;           // 'any'
+        }
+    },
+    /** Can a creature of `def` (its `spawn` = sp) spawn in cell i, on the surface or in a cave, with you at pc? */
+    spawnSpot(def, sp, i, pc, cave){
+        const Th = Theaya, c = cellXY(i), d = hexDist(c, pc);
+        if((Th.biome[i] === 'cave') !== cave || d < HOSTILE.minDist || d > HOSTILE.maxDist) return false;
+        if(!def.biomes.includes(Th.biome[i])) return false;
+        if(!isPassable(c.x, c.y, def.mover) || noSpawnAt(c.x, c.y) || this.occ.has(i) || this.lightSafe(c)) return false;
+        if(isFoundation(i) && daylightAt(c.x, c.y) >= HOSTILE.darkLight) return false;   // a foundation only lets hostiles spawn in the dark (no daytime orcs)
+        if(sp.cold != null && temperatureAt(c.x, c.y) > sp.cold) return false;           // kobolds: only where it's cold
+        return true;
+    },
+    /**
+     * A pack (`pack`: [min, max], or a number) of `type` on cell c and the free cells nearest it (within 3), at most `room`.
+     * It comes whole or not at all: with fewer than its min free cells there, nobody comes. Returns them.
+     */
+    spawnPack(type, c, pack = 1, room = Infinity){
+        const [lo, hi = lo] = [].concat(pack), def = CREATURES[type], n = Math.min(randInt(lo, hi), room);
+        if(n < 1 || noSpawnAt(c.x, c.y)) return [];
+        const spots = [c, ...Hex.disc(c, 3).filter(s => !(s.x === c.x && s.y === c.y) && Theaya.zone.inBounds(s.x, s.y) && !this.occ.has(cellIndex(s.x, s.y))
+            && isPassable(s.x, s.y, def.mover) && !noSpawnAt(s.x, s.y) && !this.lightSafe(s)).sort((a, b) => hexDist(a, c) - hexDist(b, c))];
+        if(spots.length < Math.min(lo, n)) return [];
+        return spots.slice(0, n).map(s => this.spawn(type, s.x, s.y));
+    },
+    /** How many more of `type` the gamerules let come on their own right now (entity.max, its own cap, its groups' caps: as canSpawn). */
+    spawnRoom(type){
+        const def = CREATURES[type];
+        if(!def) return 0;
+        let room = GameRules.num('entity.max', Infinity) - this.list.length;
+        const own = GameRules.capOf(type);
+        if(own != null) room = Math.min(room, own - this.count(m => m.type === type));
+        for(const g of creatureGroups(def)){
+            const cap = GameRules.capOf('#' + g);
+            if(cap != null) room = Math.min(room, cap - this.count(m => creatureGroups(m.def).includes(g)));
+        }
+        return Math.max(0, room);
+    },
+    /**
+     * A slime (`eatsPlants: { every:[min, max] s }`): that often it eats a plant within 3 cells it can walk to (a wild plant,
+     * a berry bush, a fern, a sapling, a seedling on farmland): it goes next to it and eats it, gaining EVOLVE.plant
+     * experience. True when it used its turn.
+     */
+    plantThink(m){
+        const E = m.def.eatsPlants, now = this.now, roll = () => { const [a, b = a] = [].concat(E.every ?? 12); return a + Math.random() * (b - a); };
+        if(m.eatAt == null){ m.eatAt = now + roll(); return false; }
+        if(now < m.eatAt) return false;
+        let goal = m.plantAt != null && plantEdible(m.plantAt) ? cellXY(m.plantAt) : null;
+        if(!goal){
+            m.plantAt = Hex.disc(m, 3).filter(c => Theaya.zone.inBounds(c.x, c.y) && plantEdible(cellIndex(c.x, c.y)))
+                .sort((a, b) => hexDist(m, a) - hexDist(m, b)).map(c => cellIndex(c.x, c.y))[0] ?? null;
+            if(m.plantAt == null){ m.eatAt = now + 4; return false; }   // nothing to eat near: it looks again in a bit
+            goal = cellXY(m.plantAt);
+        }
+        if(hexDist(m, goal) <= 1){
+            this.face(m, { px: Theaya.zone.toWorld(goal.x, goal.y).x, py: Theaya.zone.toWorld(goal.x, goal.y).y });
+            eatPlantAt(m.plantAt, m);
+            m.plantAt = null; m.eatAt = now + roll();
+            Evolve.gain(m, EVOLVE.plant);
+            return true;
+        }
+        if(now < (m.stuckUntil || 0)) return false;
+        const s = this.pathStep(m, goal, 1, 200);
+        if(s){ this.commit(m, s.x, s.y); return true; }
+        m.plantAt = null; m.eatAt = now + 4; m.stuckUntil = now + 1;   // no way there: another one later
+        return false;
     },
     /** Tops up every animal type to its `count` (all at once at load, one at a time later). A type's own gamerule
      *  limit (deer.max[20] in the admin console) is how many it's topped up to instead; entity.animals off stops it. */
@@ -9974,7 +11972,7 @@ const Mobs = {
                     const xy = cellXY(i);
                     if(!def.biomes.includes(Theaya.biome[i]) || hexDist(xy, pc) < (all ? 6 : 10) || this.occ.has(i)) return false;
                     if(isFoundation(i)) return false;   // animals never spawn on a foundation
-                    return def.mover === 'bird' || isPassable(xy.x, xy.y, def.mover);
+                    return !noSpawnAt(xy.x, xy.y) && (def.mover === 'bird' || isPassable(xy.x, xy.y, def.mover));
                 }, 200);
                 if(!c) break;
                 this.spawn(type, c.x, c.y);
@@ -9984,6 +11982,634 @@ const Mobs = {
         }
     },
 };
+
+
+/* ----- A Growing Danger (1.1.7): enemies that grow with you, evolve and have special attacks ----- */
+
+/** Enemies growing with your level (see DANGER, section 4). */
+const Danger = {
+    /** Does this kind of creature grow with you? (hostile ones; animals don't) */
+    grows(def){ return !!def && def.behaviour === 'hostile'; },
+    /** The level a new creature of this kind starts at: yours, for an enemy (else 1). */
+    level(def){ return this.grows(def) ? Math.max(1, Levels.level) : 1; },
+    /** x on creature m's `kind` ('hp' | 'damage' | 'xp') at its level (m.lv): 1 + per x (lv - 1)^curve, at most `max`. */
+    mult(kind, m){
+        if(!m || !this.grows(m.def)) return 1;
+        const r = DANGER[kind], lv = Math.max(1, Number(m.lv) || 1);
+        if(!r || lv <= 1) return 1;
+        const per = r.per * Difficulty.mult('danger') * Math.max(0, GameRules.num('entity.scaling', 1));
+        return Math.min(r.max ?? Infinity, 1 + per * Math.pow(lv - 1, r.curve ?? 1));
+    },
+    /** Every DANGER.catchUp s (Mobs.tick): enemies that aren't fighting catch up with your level, keeping their share of health. */
+    catchUp(){
+        const L = Math.max(1, Levels.level);
+        for(const m of Mobs.list){
+            if(!m.alive || !this.grows(m.def) || (m.lv || 1) >= L || m.chasing || m.retreatHeal || m.lowHp || m.prey || m.foe) continue;
+            const share = m.hp / Mobs.maxHp(m);
+            m.lv = L;
+            m.hp = share * Mobs.maxHp(m);
+        }
+    },
+};
+
+/** Enemy experience and evolutions (see EVOLVE, section 4, and a creature spec's `evolve`). */
+const Evolve = {
+    pending: [],   // undead rising where one fell: { type, x, y, at } (Mobs.now; not saved)
+    /** Does m gather experience? (an enemy that has somewhere to evolve to, not one a lich raised) */
+    can(m){ return !!(m && m.alive && m.def.evolve && m.def.behaviour === 'hostile' && !m.summoned); },
+    /** Its experience toward its next evolution, 0..1 (its purple bar). */
+    share(m){ return this.can(m) ? Math.max(0, Math.min(1, (m.exp || 0) / m.def.evolve.xp)) : 0; },
+    /** Is m one payout of your-hit experience (EVOLVE.hitSurvived) from evolving, with your level letting it evolve then
+     *  (EVOLVE.minLevel)? A smart one backs off sooner then (MOB_AI.evolveCaution), a genius keeps away from you. */
+    close(m){
+        if(!this.can(m) || Levels.level < (EVOLVE.minLevel[(m.def.tier || 0) + 1] ?? 0)) return false;
+        const r = this.rate();
+        return r > 0 && (m.exp || 0) + EVOLVE.hitSurvived * r >= m.def.evolve.xp;
+    },
+    /** x on every gain: the difficulty's `evolve` x the gamerule entity.evolution (0: they never evolve). */
+    rate(){ return Difficulty.mult('evolve') * Math.max(0, GameRules.num('entity.evolution', 1)); },
+    /** m gains n experience (x rate); once it has its `evolve.xp` it evolves (tryEvolve). */
+    gain(m, n){
+        if(!this.can(m) || !(n > 0)) return;
+        const r = this.rate();
+        if(r <= 0) return;
+        m.exp = Math.min(m.def.evolve.xp, (m.exp || 0) + n * r);
+        if(m.exp >= m.def.evolve.xp) this.tryEvolve(m);
+    },
+    /** What m may evolve into right now: [[type, weight]] of its `evolve.into` whose biomes hold where it stands, and whose
+     *  `ai` / `cold` / `hot` conditions it meets. */
+    options(m){
+        const out = [], biome = Theaya.biome[cellIndex(m.x, m.y)];
+        let temp = null;
+        for(const [id, o] of Object.entries(m.def.evolve.into || {})){
+            const d = CREATURES[id], opt = typeof o === 'number' ? { weight: o } : (o || {}), w = opt.weight ?? 1;
+            if(!d || !(w > 0)) continue;
+            if(d.biomes && d.biomes.length && !d.biomes.includes(biome)) continue;
+            if(opt.ai && ![].concat(opt.ai).includes(Mobs.aiOf(m))) continue;
+            if(opt.cold != null || opt.hot != null){
+                if(temp == null) temp = temperatureAt(m.x, m.y);
+                if((opt.cold != null && temp > opt.cold) || (opt.hot != null && temp < opt.hot)) continue;
+            }
+            out.push([id, w]);
+        }
+        return out;
+    },
+    /** m has all the experience it needs: it evolves when you've reached EVOLVE.minLevel for the tier it would become and an
+     *  option fits where it is (else it waits, ready). True when it evolved. */
+    tryEvolve(m){
+        if(Levels.level < (EVOLVE.minLevel[(m.def.tier || 0) + 1] ?? 0)) return false;
+        const opts = this.options(m);
+        if(!opts.length) return false;
+        let r = Math.random() * opts.reduce((s, [, w]) => s + w, 0), pick = opts[opts.length - 1][0];
+        for(const [id, w] of opts){ r -= w; if(r <= 0){ pick = id; break; } }
+        return this.into(m, pick);
+    },
+    /**
+     * Turns m into a creature of type `to`: it keeps its cell, its share of health, its home, its level and its role; its
+     * AI goes by aiFor; it gets the new kind's gear when the new kind has `roles`, and loses its weapon when it can't hold
+     * one (noWeapon). You're told when it happens near you, in sight.
+     */
+    into(m, to){
+        const def = CREATURES[to];
+        if(!def || !m.alive) return false;
+        const from = m.type, fromName = Mobs.nameOf(m), share = Math.max(0.05, Math.min(1, m.hp / Mobs.maxHp(m)));
+        m.type = to; m.def = def;
+        m.exp = def.evolve ? 0 : null;
+        m.lv = Math.max(m.lv || 1, Danger.level(def));
+        m.hp = share * Mobs.maxHp(m);
+        m.ai = this.aiFor(m, def);
+        if(def.roles){ if(!def.roles[m.role]) m.role = Mobs.randomRole(def); m.gear = Mobs.rollGear(def, m.role); }
+        else if(m.gear && def.noGear) m.gear = null;              // (a ghost carries nothing)
+        else if(m.gear && def.noWeapon) m.gear.weapon = null;
+        if(def.blood && m.blood == null) m.blood = def.blood.start ?? def.blood.max;
+        m.color = def.colors ? Mobs.rollColor(def) : null;   // (a pink slime that becomes a fire slime is fire colored)
+        // a fresh mind for the new kind: no plans of the old one, no cooldowns
+        Object.assign(m, { plan: null, lowHp: false, retreatHeal: false, engaged: false, musterSince: null, wantsHeal: false, fellBack: false, skillAt: null });
+        Mobs.fx.push({ kind:'evolve', x: m.px, y: m.py, t0: performance.now(), dur: 1200, color: def.accent || def.color });
+        TheayaAudio.emit('evolve', m, { from, kind: to });
+        const pc = playerCell();
+        if(pc && hexDist(pc, m) <= EVOLVE.notice && (hexDist(pc, m) <= 2 || lineClear(m, pc, blocksSight)))
+            notify(T('evolve.notice', { from: fromName.toLowerCase(), to: Mobs.nameOf(m).toLowerCase(), a: /^[aeiou]/i.test(Mobs.nameOf(m)) ? 'an' : 'a' }), '#d2a6ff', 6000);
+        return true;
+    },
+    /** The AI an evolved creature has: its own when the new kind's odds allow it (unless keepAi:false), else a new roll. */
+    aiFor(m, def){
+        const a = def.ai;
+        if(!a) return m.ai;
+        if(typeof a === 'string') return a;
+        if(def.keepAi !== false && (Number(a[m.ai]) || 0) > 0) return m.ai;
+        return Mobs.rollAi(def);
+    },
+    /** Every second (Mobs.tick): experience for time alive (EVOLVE.perMinute); one that's ready and waiting looks again. */
+    tick(el){
+        for(const m of [...Mobs.list]){
+            if(!this.can(m)) continue;
+            if((m.exp || 0) >= m.def.evolve.xp) this.tryEvolve(m);
+            else this.gain(m, EVOLVE.perMinute / 60 * el);
+        }
+    },
+    /** Creature m died (anything killed it): kinds with `rises` from it may come up where it fell, EVOLVE.rise s later
+     *  (the wraith, from an undead), once you've reached EVOLVE.minLevel for its tier. */
+    died(m){
+        if(this.rate() <= 0) return;
+        for(const [type, def] of Object.entries(CREATURES)){
+            const r = def.rises;
+            if(!r || !this.risesFrom(r.from, m) || Levels.level < (EVOLVE.minLevel[def.tier || 0] ?? 0)) continue;
+            if(Math.random() < Difficulty.bad(r.chance ?? 0)) this.pending.push({ type, x: m.x, y: m.y, at: Mobs.now + EVOLVE.rise });
+        }
+    },
+    /** Does a `rises.from` ('undead', a type, a faction, a family) name creature m? */
+    risesFrom(from, m){ return from === 'undead' ? !!m.def.undead : from === m.type || from === m.def.faction || from === m.def.family; },
+    /** Every tick: the risings that are due come up (when the gamerules let monsters come and there's room). */
+    risesTick(){
+        if(!this.pending.length) return;
+        for(const p of this.pending.filter(p => Mobs.now >= p.at)){
+            this.pending.splice(this.pending.indexOf(p), 1);
+            const def = CREATURES[p.type], pc = playerCell();
+            if(!def || !GameRules.on('entity.spawning') || !Mobs.canSpawn(p.type) || (pc && pc.x === p.x && pc.y === p.y)) continue;
+            const g = groundAt(p.x, p.y);
+            if(!g || !g.passable || noSpawnAt(p.x, p.y) || Mobs.occ.has(cellIndex(p.x, p.y))) continue;
+            const m = Mobs.spawn(p.type, p.x, p.y);
+            Mobs.fx.push({ kind:'evolve', x: m.px, y: m.py, t0: performance.now(), dur: 1200, color: def.accent || def.color });
+            if(pc && hexDist(pc, m) <= EVOLVE.notice) notify(T('evolve.rises', { creature: Mobs.nameOf(m).toLowerCase(), A: /^[aeiou]/i.test(Mobs.nameOf(m)) ? 'An' : 'A' }), '#d2a6ff', 6000);
+        }
+    },
+};
+
+/**
+ * Queens (QUEEN, section 4): a spider nest's queen (m.queen), her egg sacs and new nests. Every second (tick):
+ *  - she guards her nest: when a spider of it within QUEEN.guard cells of her is fighting you (or you just hit it), she
+ *    comes after you too
+ *  - every QUEEN.layDays game days (m.sacAt, the game clock) she lays an egg sac next to her on her nest's cells
+ *  - a sac (b.laidAt) hatches after QUEEN.hatchDays game days into QUEEN.brood spiders of her family's first kind (b.kind)
+ *    that live at the nest (b.nest). At QUEEN.queenChance one of them is a new queen: she takes over a nest that has lost
+ *    its queen, else she leaves (m.foundX / foundY = the spot, foundThink walks her there) and founds a new nest at least
+ *    QUEEN.foundDist cells away (Structures.buildAt, just her). With no spot she can get to (QUEEN.foundTries looks) she
+ *    becomes a Matriarch (m.matriarch): no more sacs, stronger, a web bolt, no home: she roams the caves.
+ * Her numbers are QUEEN's (mult): every place that reads a creature's health, damage, speed, healing, special cooldowns or
+ * size asks. All her state is plain fields (packMob saves it); a sac's is on its block.
+ */
+const Queens = {
+    _bolted: new Map(),
+    /** x on her `key` (QUEEN: hp, damage, speed, cooldown, regenRate, regenDelay, size): 1 for anyone else. */
+    mult(m, key){
+        if(!m || !(m.queen || m.matriarch)) return 1;
+        const q = QUEEN[key] ?? 1;
+        return m.matriarch ? q * (QUEEN.matriarch[key] ?? 1) : q;
+    },
+    /** Makes m a queen (at full health of a queen); her first sac is QUEEN.layDays from now. */
+    crown(m){
+        const share = m.hp / Mobs.maxHp(m);
+        m.queen = true;
+        m.sacAt = Clock.elapsed;
+        m.hp = Math.max(1, share) * Mobs.maxHp(m);
+    },
+    /** A kind's specials plus a Matriarch's web (one list per kind, made once). */
+    withBolt(def){
+        let list = this._bolted.get(def);
+        if(!list){
+            const bolt = Object.assign({}, SPECIALS.kinds.bolt, QUEEN.matriarch.bolt, { weapon: false });
+            list = [...(def.specials || []).filter(s => !(s.kind === 'bolt' && s.name === bolt.name)), bolt];
+            this._bolted.set(def, list);
+        }
+        return list;
+    },
+    /** How far along a sac is: 0 just laid .. 1 hatching. */
+    sacProgress(b){
+        if(!b || b.laidAt == null || typeof Clock === 'undefined') return 0;
+        return Math.max(0, Math.min(1, (Clock.elapsed - b.laidAt) / (QUEEN.hatchDays * Clock.day)));
+    },
+    /** Every second (Mobs.tick): guarding, laying, hatching. */
+    tick(el){
+        const now = Mobs.now;
+        for(const m of Mobs.list){
+            if(!m.alive || !m.queen || m.home == null) continue;
+            if(!m.chasing && Mobs.list.some(o => o !== m && o.alive && o.home === m.home && hexDist(o, m) <= QUEEN.guard
+                                             && (o.chasing || now - (o.youHitAt ?? -1e9) < 3))){
+                m.seenAt = now; m.aggroUntil = now + 12;   // one of hers is in a fight with you: she's coming
+            }
+            if(m.sacAt == null) m.sacAt = Clock.elapsed;
+            if(!m.chasing && Clock.elapsed - m.sacAt >= QUEEN.layDays * Clock.day && this.lay(m)) m.sacAt = Clock.elapsed;
+        }
+        for(const s of Theaya.structures){
+            const def = STRUCTURES[s.type];
+            if(!def || !def.keepsWhile || ![].concat(def.keepsWhile.blocks || []).includes(QUEEN.sac)) continue;
+            for(const a of Hex.disc(s, def.radius)){
+                if(!Theaya.zone.inBounds(a.x, a.y)) continue;
+                const b = Theaya.blocks[cellIndex(a.x, a.y)];
+                if(b && b.id === QUEEN.sac && this.sacProgress(b) >= 1) this.hatch(b, a.x, a.y);
+            }
+        }
+    },
+    /** She lays a sac next to her (or where she stands) on one of her nest's cells. True when she did. */
+    lay(m){
+        const s = Structures.at(m.home), def = s && STRUCTURES[s.type], pc = playerCell();
+        if(!def || s.abandoned) return false;
+        const spots = [...Theaya.zone.neighbors(m.x, m.y), { x: m.x, y: m.y }].filter(c => {
+            if(!Theaya.zone.inBounds(c.x, c.y) || hexDist(c, s) > def.radius || (pc && pc.x === c.x && pc.y === c.y)) return false;
+            const g = groundAt(c.x, c.y), b = blockAt(c.x, c.y);
+            return !!g && g.passable && !g.water && (!b || b.id === 'cobweb');
+        });
+        const c = spots.find(c => !Mobs.occ.has(cellIndex(c.x, c.y))) ?? spots[0];
+        if(!c) return false;
+        setBlock(c.x, c.y, QUEEN.sac);
+        const b = Theaya.blocks[cellIndex(c.x, c.y)];
+        if(!b) return false;
+        Object.assign(b, { laidAt: Clock.elapsed, nest: m.home, kind: m.def.family || m.type });
+        TheayaAudio.emit('lay', m, { x: c.x, y: c.y, id: QUEEN.sac });
+        return true;
+    },
+    /** A sac hatches: its brood comes out where it was (and around it) and lives at its nest. */
+    hatch(b, x, y){
+        const type = CREATURES[b.kind] ? b.kind : 'spider', def = CREATURES[type];
+        if(!GameRules.on('entity.spawning') || !Mobs.canSpawn(type)) return;   // (the creature limits: it waits)
+        const pc = playerCell(), s = Structures.at(b.nest), home = s && !s.abandoned ? b.nest : null;
+        setBlock(x, y, null);
+        const spots = [{ x, y }, ...Theaya.zone.neighbors(x, y)].filter(c => Mobs.passable({ def, x: c.x, y: c.y }, c.x, c.y) && !noSpawnAt(c.x, c.y) && !(pc && pc.x === c.x && pc.y === c.y));
+        if(!spots.length) return;
+        const [lo, hi] = QUEEN.brood, born = [];
+        for(let k = randInt(lo, hi); k > 0 && Mobs.canSpawn(type); k--){
+            const c = spots[born.length % spots.length], m = Mobs.spawn(type, c.x, c.y, { home });
+            Mobs.fx.push({ kind:'poof', x: m.px, y: m.py, t0: performance.now(), dur: 400, color: '#e9e4d6' });
+            born.push(m);
+        }
+        if(pc && hexDist(pc, { x, y }) <= 10) notify(T('nest.hatched', { creature: Mobs.nameOf(born[0] || { def }).toLowerCase() }), '#ffb070');
+        if(!born.length || Math.random() >= QUEEN.queenChance) return;
+        const q = born[0];   // a new queen
+        this.crown(q);
+        if(home != null && !Mobs.list.some(o => o !== q && o.alive && o.queen && o.home === home)) return;   // her nest had lost its queen: it's hers
+        this.found(q);
+    },
+    /** A new queen leaves her nest to found her own. */
+    found(m){
+        m.home = null; m.foundTries = 0;
+        this.seek(m);
+    },
+    /** Looks for a spot for her nest QUEEN.foundDist+ cells from her; none (or out of tries): she becomes a Matriarch. */
+    seek(m){
+        const def = STRUCTURES[QUEEN.nest];
+        const c = def && m.foundTries < QUEEN.foundTries
+            ? Structures.place(QUEEN.nest, def, 1, Math.random, { live: true, from: { x: m.x, y: m.y }, away: QUEEN.foundDist, find: true }) : null;
+        m.foundTries = (m.foundTries || 0) + 1;
+        if(!c){ this.matriarch(m); return; }
+        m.foundX = c.x; m.foundY = c.y;   // (plain numbers: packMob saves them)
+        m.foundBy = Mobs.now + QUEEN.foundTime;
+    },
+    /** On her way to found her nest (Mobs.think, while she isn't fighting). True when it used her turn. */
+    foundThink(m){
+        const goal = { x: m.foundX, y: m.foundY };
+        if(hexDist(m, goal) <= 1){
+            const k = Structures.buildAt(QUEEN.nest, goal, m);
+            if(k < 0){ this.seek(m); return true; }   // it doesn't fit any more: somewhere else
+            const s = Theaya.structures[k];
+            s.pop = s.pop.map(() => 1); s.filled = true;   // just her: the nest grows from her sacs
+            Object.assign(m, { home: k, foundX: null, foundY: null, foundBy: null, foundTries: 0, sacAt: Clock.elapsed });
+            return true;
+        }
+        if(Mobs.now > (m.foundBy ?? Infinity)){ this.seek(m); return true; }   // she can't get there: another spot
+        if(Mobs.now < (m.stuckUntil || 0)) return true;
+        const step = Mobs.pathStep(m, goal, 1, 3000);
+        if(step){ Mobs.commit(m, step.x, step.y); return true; }
+        m.stuckUntil = Mobs.now + 2;
+        return true;
+    },
+    /** A queen with nowhere to found a nest: a Matriarch (QUEEN.matriarch), stronger and roaming, who lays no more sacs. */
+    matriarch(m){
+        const share = Math.max(0.05, Math.min(1, m.hp / Mobs.maxHp(m)));
+        Object.assign(m, { queen: false, matriarch: true, home: null, foundX: null, foundY: null, foundBy: null, foundTries: null, sacAt: null });
+        m.hp = share * Mobs.maxHp(m);
+        Mobs.fx.push({ kind:'evolve', x: m.px, y: m.py, t0: performance.now(), dur: 1200, color: '#f0f0f0' });
+        const pc = playerCell();
+        if(pc && hexDist(pc, m) <= EVOLVE.notice) notify(T('nest.matriarch', { creature: Mobs.nameOf(m) }), '#d2a6ff', 6000);
+    },
+};
+
+/**
+ * Special attacks (SPECIALS, section 4): a creature spec's `specials`. Mobs.think asks think() once a turn, before it
+ * chases you; attackPlayer asks nextHit() for a strike to ride on its hit; Mobs.tick runs tick() for the timers (a
+ * telegraphed attack landing, a heal over time, a rush, a bat form, a raised zombie crumbling, a vampire's blood). The
+ * cooldowns are per creature, in m.skillAt (they start over after a load).
+ */
+const MobSkills = {
+    /** Its reach: `range` is cells, or [min, max]. */
+    maxRange(s){ return Array.isArray(s.range) ? s.range[1] : (s.range ?? 1); },
+    minRange(s){ return Array.isArray(s.range) ? s.range[0] : 0; },
+    inRange(s, d){ return d >= this.minRange(s) && d <= this.maxRange(s); },
+    ready(m, s){ return !s.cooldown || Mobs.now >= ((m.skillAt && m.skillAt[s.key]) ?? -1e9) + s.cooldown * Queens.mult(m, 'cooldown'); },
+    /** Its specials: its kind's, plus a Matriarch's web (QUEEN.matriarch.bolt). */
+    of(m){ return m.matriarch ? Queens.withBolt(m.def) : m.def.specials; },
+    spent(m, s){ (m.skillAt || (m.skillAt = {}))[s.key] = Mobs.now; },
+    /** What its sound events say about it, besides its name: its kind and what it does to you (special[stun], attack[cone]). */
+    tagsOf(s){ const e = s && s.effect; return s ? [s.kind, ...[].concat(e || []).map(x => typeof x === 'string' ? x : x.kind)] : []; },
+    /** A special's name on screen ('special.<name>': Slam, Rend...). */
+    label(s){ const k = 'special.' + (s.name || s.kind); return THEAYA_TEXT[k] ? T(k) : prettify(s.name || s.kind); },
+    /** Said when it happens near you, in sight (a war cry, raising the dead): THEAYA_TEXT `key`, when there's such a text. */
+    say(m, key, vars = {}){
+        const pc = playerCell();
+        if(!pc || !THEAYA_TEXT[key] || hexDist(pc, m) > 12 || !(hexDist(pc, m) <= 2 || lineClear(m, pc, blocksSight))) return;
+        notify(T(key, Object.assign({ creature: Mobs.nameOf(m).toLowerCase() }, vars)), '#ffb070');
+    },
+    /** Does special s's `when` hold for m now? (any of its triggers; pc / d = your cell and how far m is from it) */
+    triggered(m, s, pc, d){
+        for(const w of [].concat(s.when || [])) if(this.trigger(w, m, s, pc, d)) return true;
+        return false;
+    },
+    trigger(w, m, s, pc, d){
+        const after = !!pc && !!m.chasing;
+        switch(w){
+            case 'near':       return after && this.inRange(s, d);
+            case 'fight':      return after;
+            case 'flee':       return after && d <= this.maxRange(s) + 1 && Mobs.playerLeaving(m);
+            case 'burst':      return after && d <= this.maxRange(s) && Mobs.recentDamage(m) >= Mobs.maxHp(m) * SPECIALS.burst;
+            case 'healthy':    return after && player.health >= player.maxHealth * SPECIALS.healthy;
+            case 'untargeted': return after && !(Act.combat && Act.combat.mob === m);
+            case 'hurt':       return !!pc && m.hp < Mobs.maxHp(m) * (s.below ?? 0.5) && (after || !!m.lowHp || !!m.retreatHeal || d <= Mobs.sightOf(m) + 2);
+            case 'escape':     return !!pc && d <= 12 && !!(m.retreatHeal || m.lowHp || m.fellBack || m.wantsHeal || m.plan === 'recover');
+            case 'ally':       return !!this.hurtFriend(m, s);
+        }
+        return false;
+    },
+    /** A creature's turn (Mobs.think): it uses one special that's ready and called for. True when that took its turn. */
+    think(m, pc, d){
+        if(m.windup) return true;   // winding up a telegraphed attack: it holds still (tick lands it)
+        const list = this.of(m);
+        if(!list || !pc || m.form) return false;   // (a bat only gets away)
+        for(const s of list){
+            if(s.kind === 'rage' || s.kind === 'strike' || s.weapon) continue;   // always on / rides on its next hit / its weapon (Mobs.shoot)
+            if(!this.ready(m, s) || !this.triggered(m, s, pc, d)) continue;
+            const use = this.use[s.kind], r = use ? use.call(this, m, s, pc, d) : false;
+            if(!r) continue;
+            this.spent(m, s);
+            TheayaAudio.emit('special', m, { kind: s.name || s.kind, tags: this.tagsOf(s) });
+            this.say(m, 'special.say.' + (s.name || s.kind));
+            if(r !== 'free') return true;
+        }
+        return false;
+    },
+    /** What each kind does. Returns true (it acted: that was its turn), 'free' (it acted and still moves), or false (it couldn't). */
+    use: {
+        cone(m, s, pc){
+            Mobs.face(m);
+            const cells = this.coneCells(m, s);
+            if(!cells.some(c => c.x === pc.x && c.y === pc.y)) return false;   // you're out of its reach
+            m.windup = { s, until: Mobs.now + (s.windup ?? 0.6), cells: cells.map(c => cellIndex(c.x, c.y)), t0: performance.now() };
+            return true;
+        },
+        bolt(m, s, pc, d){
+            if(!this.inRange(s, d) || !hasLineOfSight(m, pc)) return false;
+            Mobs.face(m);
+            this.fire(m, s, null);
+            return true;
+        },
+        charge(m, s, pc, d){
+            if(!this.inRange(s, d) || !lineClear(m, pc, blocksRun)) return false;   // a straight run at you
+            if(m.def.teamwork === 'group' && !m.engaged) return false;                 // (a group creature waits for its friends first: GROUP's muster)
+            Object.assign(m, { dashUntil: Mobs.now + 1.5, dashSpeed: s.speed ?? 2.4, chargeHit: s, cooldown: 0 });
+            Mobs.fx.push({ kind:'dash', x: m.px, y: m.py, t0: performance.now(), dur: 450, color: s.color || m.def.accent || '#ffffff' });
+            return 'free';   // (it runs at you this same turn)
+        },
+        heal(m, s){
+            const list = s.all ? this.friendsNear(m, s, true).filter(o => o.hp < Mobs.maxHp(o) * (s.below ?? 0.6)) : [this.hurtFriend(m, s)].filter(Boolean);
+            if(!list.length) return false;
+            for(const o of list){
+                const max = Mobs.maxHp(o);
+                o.hp = Math.min(max, o.hp + max * (s.amount ?? 0.25));
+                Mobs.fx.push({ kind:'heal', x: o.px, y: o.py, t0: performance.now(), dur: 900, color: s.color || '#7dff9a' });
+            }
+            return true;
+        },
+        selfheal(m, s){
+            const max = Mobs.maxHp(m);
+            if(m.hp >= max * (s.below ?? 0.2)) return false;
+            m.hp = Math.min(max, m.hp + max * (s.amount ?? 0.35));
+            Object.assign(m, { regenUntil: Mobs.now + (s.for ?? 30), regenRate: s.regen ?? 5 });
+            Mobs.fx.push({ kind:'heal', x: m.px, y: m.py, t0: performance.now(), dur: 1200, color: s.color || '#7dff9a' });
+            return 'free';
+        },
+        warcry(m, s){
+            const until = Mobs.now + (s.for ?? 12), k = s.damage ?? 1.3;
+            for(const o of [m, ...this.friendsNear(m, s, false)]){
+                o.buffMult = Mobs.now < (o.buffUntil ?? -1) ? Math.max(k, o.buffMult || 1) : k;
+                o.buffUntil = until;
+                if(o !== m && Mobs.isHostile(o)) o.seenAt = Math.max(o.seenAt ?? -1e9, m.seenAt ?? Mobs.now);   // they come for you
+            }
+            Mobs.fx.push({ kind:'ring', x: m.px, y: m.py, r: this.maxRange(s) * HEX_W, t0: performance.now(), dur: 800, color: s.color || m.def.accent || '#ffcf5a' });
+            return true;
+        },
+        summon(m, s){
+            const def = CREATURES[s.type];
+            if(!def || !GameRules.on('entity.spawning')) return false;
+            const room = Math.min(s.count ?? 2, (s.max ?? 4) - Mobs.count(o => o.alive && o.summoner === m.id));
+            if(room <= 0) return false;
+            const pc = playerCell(), spots = Hex.disc(m, 2).filter(c => !(c.x === m.x && c.y === m.y) && Theaya.zone.inBounds(c.x, c.y)
+                && isPassable(c.x, c.y, def.mover) && !noSpawnAt(c.x, c.y) && !Mobs.occ.has(cellIndex(c.x, c.y)) && !(pc && pc.x === c.x && pc.y === c.y));
+            let n = 0;
+            for(const c of spots.sort(() => Math.random() - 0.5)){
+                if(n >= room || !Mobs.canSpawn(s.type)) break;
+                const o = Mobs.spawn(s.type, c.x, c.y);
+                Object.assign(o, { summoned: true, summoner: m.id, expires: Mobs.now + (s.life ?? 90), seenAt: Mobs.now, lv: m.lv || o.lv });
+                o.hp = Mobs.maxHp(o);
+                Mobs.fx.push({ kind:'poof', x: o.px, y: o.py, t0: performance.now(), dur: 500, color: s.color || m.def.accent || '#7cf2c8' });
+                n++;
+            }
+            return n > 0;
+        },
+        blink(m, s, pc){
+            const c = this.blinkSpot(m, s, pc);
+            if(!c) return false;
+            const col = s.color || m.def.accent || '#8a7aff';
+            Mobs.fx.push({ kind:'poof', x: m.px, y: m.py, t0: performance.now(), dur: 450, color: col });
+            Mobs.teleport(m, c);
+            Mobs.fx.push({ kind:'poof', x: m.px, y: m.py, t0: performance.now(), dur: 450, color: col });
+            Mobs.face(m);
+            if(s.behind) m.cooldown = Math.min(m.cooldown, 0.3);   // out of the shadows: it bites right away
+            return true;
+        },
+        transform(m, s){
+            if(m.form) return false;
+            Object.assign(m, { form: s.form || 'bat', formUntil: Mobs.now + (s.for ?? 8), formSpeed: s.speed ?? 1.8 });
+            Mobs.fx.push({ kind:'poof', x: m.px, y: m.py, t0: performance.now(), dur: 450, color: m.def.color });
+            return 'free';   // (and it's off at once)
+        },
+    },
+    /** The cells a cone of m's hits (see SPECIALS: within `range` and `angle` of where it faces; a wall shields what's behind it). */
+    coneCells(m, s){
+        const z = Theaya.zone, r = this.maxRange(s), half = (s.angle ?? 35) * Math.PI / 180, me = z.toWorld(m.x, m.y), out = [];
+        for(const c of Hex.disc(m, r)){
+            if((c.x === m.x && c.y === m.y) || !z.inBounds(c.x, c.y)) continue;
+            if(half < Math.PI - 1e-6){
+                const w = z.toWorld(c.x, c.y);
+                let diff = Math.abs(Math.atan2(w.y - me.y, w.x - me.x) - m.facing) % (Math.PI * 2);
+                if(diff > Math.PI) diff = Math.PI * 2 - diff;
+                if(diff > half + 1e-6) continue;
+            }
+            if(!lineClear(m, c, blocksRun)) continue;
+            out.push(c);
+        }
+        return out;
+    },
+    /** Where a blink takes m: next to you on your far side (`behind`), else `range` cells or more from you. */
+    blinkSpot(m, s, pc){
+        const z = Theaya.zone, ok = c => z.inBounds(c.x, c.y) && Mobs.passable(m, c.x, c.y) && Mobs.free(m, c.x, c.y) && !(c.x === pc.x && c.y === pc.y);
+        const r = this.maxRange(s), opts = s.behind ? z.neighbors(pc.x, pc.y).filter(ok) : Hex.disc(m, r + 1).filter(c => ok(c) && hexDist(c, pc) >= r);
+        let best = null, bs = -Infinity;
+        for(const c of opts){ const sc = (s.behind ? hexDist(c, m) : hexDist(c, pc)) + Math.random() * 0.2; if(sc > bs){ bs = sc; best = c; } }
+        return best;
+    },
+    /** Its friends within the special's range (itself too with `self`). */
+    friendsNear(m, s, self = false){
+        const r = this.maxRange(s), out = self ? [m] : [];
+        for(const o of Mobs.list) if(o !== m && o.alive && Mobs.friends(m, o) && hexDist(o, m) <= r) out.push(o);
+        return out;
+    },
+    /** The most hurt of itself and its friends in range, below the special's `below` share of health, or null. */
+    hurtFriend(m, s){
+        let best = null, bs = s.below ?? 0.6;
+        for(const o of this.friendsNear(m, s, true)){ const sh = o.hp / Mobs.maxHp(o); if(sh < bs){ bs = sh; best = o; } }
+        return best;
+    },
+    /** A bolt's damage: `damage` x its own hit (its level, rage and war cries in it). */
+    boltDamage(m, s){ return Mobs.meleeOf(m).damage * (s.damage ?? 1); },
+    /** Shoots bolt s at you, or at creature o: it flies, and hits unless it misses (`miss`). */
+    fire(m, s, o = null){
+        const p = o ? { x: o.px, y: o.py } : player.transform.position, hit = Math.random() >= (s.miss ?? 0), a = Math.random() * Math.PI * 2;
+        TheayaAudio.emit('attack', m, { how: s.name || 'bolt', tags: this.tagsOf(s) });
+        Mobs.fx.push({ kind:'bolt', x0: m.px, y0: m.py - 6, x1: p.x + (hit ? 0 : Math.cos(a) * 26), y1: p.y + (hit ? 0 : Math.sin(a) * 26),
+                       t0: performance.now(), dur: SPECIALS.boltMs, color: s.color || '#c9a0ff' });
+        if(!hit) return;
+        if(o){ Mobs.injure(o, this.boltDamage(m, s), m, 'bolt'); return; }
+        this.hitPlayer(m, s, this.boltDamage(m, s));
+    },
+    /** Its special hits you for `dmg` (through your armor with s.pierce) and gives you s.effect; you're told what hit you. */
+    hitPlayer(m, s, dmg){
+        const taken = damagePlayer(dmg, m.def.name, s.kind === 'bolt' ? 'bolt' : 'special', { pierce: !!s.pierce });
+        Mobs.hitYou(m);
+        this.fed(m, taken, s);
+        notify(T('special.hitsYou', { creature: Mobs.nameOf(m).toLowerCase(), attack: this.label(s), dmg: taken.toFixed(1) }), '#ff8a7a');
+        if(s.effect) Afflict.give(s.effect, m);
+    },
+    /** The special riding on its next hit (attackPlayer): a charge that got to you, else a ready strike whose `when` holds. Spends it. */
+    nextHit(m, pc, d){
+        if(m.chargeHit){ const s = m.chargeHit; m.chargeHit = null; return s; }
+        for(const s of m.def.specials || []){
+            if(s.kind !== 'strike' || !this.ready(m, s) || !this.triggered(m, s, pc, d)) continue;
+            this.spent(m, s);
+            TheayaAudio.emit('special', m, { kind: s.name || s.kind, tags: this.tagsOf(s) });
+            return s;
+        }
+        return null;
+    },
+    /** m's attack did `dmg` (to you or to a creature): lifesteal heals it, a vampire's blood fills up. */
+    fed(m, dmg, s){
+        if(!(dmg > 0) || !m.alive) return;
+        const steal = (m.def.lifesteal || 0) + ((s && s.lifesteal) || 0), B = m.def.blood;
+        if(steal > 0) m.hp = Math.min(Mobs.maxHp(m), m.hp + dmg * steal);
+        if(B) m.blood = Math.min(B.max ?? 100, (m.blood ?? 0) + dmg * (B.feed ?? 1));
+    },
+    /** Its rage special while it's in a rage (below its `below` share of health), or null. */
+    rage(m){
+        const s = m.def.specials && m.def.specials.find(x => x.kind === 'rage');
+        return s && m.hp < Mobs.maxHp(m) * (s.below ?? 0.5) ? s : null;
+    },
+    /** x on its hits (rage, a war cry it heard), on its swing's cooldown (rage), on the damage it takes (rage), on its speed (a rush, a bat). */
+    hitMult(m){ const r = this.rage(m); return (r ? r.damage ?? 1.5 : 1) * (Mobs.now < (m.buffUntil ?? -1) ? m.buffMult || 1 : 1); },
+    swingMult(m){ const r = this.rage(m); return r ? 1 / (r.speed ?? 1.4) : 1; },
+    takenMult(m){ const r = this.rage(m); return r ? r.taken ?? 1.25 : 1; },
+    moveMult(m){ return m.form ? (m.formSpeed || 1.8) : Mobs.now < (m.dashUntil ?? -1) ? (m.dashSpeed || 2.4) : 1; },
+    /** A vampire with no blood left: it wastes away (and doesn't heal). */
+    starving(m){ return !!m.def.blood && (m.blood ?? 1) <= 0; },
+    /** Every tick (Mobs.tick), for every creature: a windup landing, a heal over time, a rush ending, a bat form ending, a raised
+     *  one crumbling, blood draining, water under a ghost, a rage starting. */
+    tick(m, dt){
+        const now = Mobs.now;
+        if(m.windup && now >= m.windup.until){ const w = m.windup; m.windup = null; this.land(m, w); if(!m.alive) return; }
+        if(m.regenUntil != null){
+            if(now < m.regenUntil) m.hp = Math.min(Mobs.maxHp(m), m.hp + (m.regenRate || 0) * dt);
+            else m.regenUntil = m.regenRate = null;
+        }
+        if(m.chargeHit && now > (m.dashUntil ?? 0) + 1) m.chargeHit = null;   // the rush didn't reach you: that hit is gone
+        if(m.form && now >= (m.formUntil ?? 0)){
+            const f = m.form;
+            m.form = null;   // back on its feet, where it can stand (over a wall or water it keeps flying a little longer)
+            if(!this.standable(m)){ m.form = f; m.formUntil = now + 0.5; }
+            else Mobs.fx.push({ kind:'poof', x: m.px, y: m.py, t0: performance.now(), dur: 450, color: m.def.color });
+        }
+        if(m.expires != null && now >= m.expires){   // a raised zombie / a hatchling crumbles away
+            Mobs.fx.push({ kind:'poof', x: m.px, y: m.py, t0: performance.now(), dur: 500, color: m.def.color });
+            Mobs.remove(m);
+            return;
+        }
+        const B = m.def.blood;
+        if(B){
+            m.blood = Math.max(0, (m.blood ?? B.max) - (B.drain ?? 0.25) * dt);
+            if(m.blood <= 0){ m.hp -= (B.starve ?? 2) * dt; m.lastHurt = now; if(m.hp <= 0){ Mobs.kill(m, false); return; } }
+        }
+        const W = m.def.water;
+        if(W && W.cell){ const g = groundAt(m.x, m.y); if(g && g.water){ const k = Mobs.maxHp(m) * W.cell * dt; m.hp -= k; Mobs.noteDamage(m, k); m.lastHurt = now; if(m.hp <= 0){ Mobs.kill(m, false); return; } } }
+        const raging = !!this.rage(m);
+        if(raging && !m.raging) this.say(m, 'special.say.rage');
+        m.raging = raging;
+    },
+    /** Can m stand where it is (and where it's stepping) as it is now? */
+    standable(m){ return Mobs.passable(m, m.x, m.y) && (!m.next || Mobs.passable(m, m.next.x, m.next.y)); },
+    /** A telegraphed attack lands on the cells it showed: you're hit if you're still in one. */
+    land(m, w){
+        const s = w.s, pc = playerCell();
+        Mobs.fx.push({ kind:'slam', cells: w.cells, t0: performance.now(), dur: 380, color: s.color || '#ff7040' });
+        TheayaAudio.emit('attack', m, { how: s.name || s.kind, tags: this.tagsOf(s) });
+        if(pc && w.cells.includes(cellIndex(pc.x, pc.y))) this.hitPlayer(m, s, Mobs.meleeOf(m).damage * (s.damage ?? 1.3));
+    },
+};
+
+/** Is this item (a weapon, an arrow) made of `material`? (a metal sword's Resource, or an id that starts with it: cobalt_arrow) */
+function madeOf(item, material){
+    if(!item || !material) return false;
+    const r = typeof item.get === 'function' ? item.get('resource') : null;
+    return (!!r && r.material === material) || String(item.id || '').startsWith(material + '_');
+}
+/** How much of a hit creature m takes from what it was hit with (its spec's `immune`; a ghost: nothing unless it's cobalt). */
+function immuneMult(m, item){
+    const im = m.def.immune;
+    if(!im) return 1;
+    return madeOf(item, im.except) ? (im.weak ?? 1) : (im.physical ?? 0);
+}
+/** Your hit went straight through it (a ghost): you're told now and then what would touch it. */
+function notifyImmune(m){
+    Mobs.fx.push({ kind:'poof', x: m.px, y: m.py, t0: performance.now(), dur: 300, color:'#bfe0ff' });
+    if(Mobs.now - (notifyImmune.at ?? -1e9) < 4) return;
+    notifyImmune.at = Mobs.now;
+    notify(T('combat.immune', { creature: Mobs.nameOf(m).toLowerCase(), material: nameOf(m.def.immune.except || '') }), '#bfe0ff');
+}
+/** A corrosive slime eats into the weapon that hit it (`corrodes` more wear); one that breaks is gone. */
+function corrodeWeapon(item, wear){
+    if(!item || item.isBroken || typeof item.wear !== 'function') return;
+    item.wear(wear);
+    if(item.isBroken){ player.inventory.removeRef(item); notify(T('notify.broke', { item: nameOf(item.id) }), '#ff8a7a'); }
+}
+/** Cell i holds a plant a slime eats: a wild plant, a berry bush, a fern, a sapling, or farmland with a seedling on it. */
+function plantEdible(i){
+    const b = Theaya.blocks[i], def = b && Blocks.get(b.id);
+    if(!def) return false;
+    if(def.kind === 'farmland') return !!(b.seeds && b.seeds.items.some(Boolean));
+    return ['plant', 'fern', 'sapling'].includes(def.kind);
+}
+/** Creature m eats the plant in cell i (a seedling, on farmland). You're told when it's at your crops. */
+function eatPlantAt(i, m){
+    const b = Theaya.blocks[i], def = b && Blocks.get(b.id), { x, y } = cellXY(i);
+    if(!def) return;
+    Mobs.fx.push({ kind:'poof', x: Theaya.zone.toWorld(x, y).x, y: Theaya.zone.toWorld(x, y).y, t0: performance.now(), dur: 400, color: def.color || '#5fae3f' });
+    if(def.kind === 'farmland'){
+        const k = b.seeds.items.findIndex(Boolean);
+        if(k < 0) return;
+        b.seeds.setSlot(k, null);
+        syncFarmland(b);
+        Theaya.dirty.add(i);
+        const pc = playerCell();
+        if(pc && hexDist(pc, { x, y }) <= 16 && Mobs.now - (eatPlantAt.at ?? -1e9) > 20){ eatPlantAt.at = Mobs.now; notify(T('slime.crops', { creature: Mobs.nameOf(m).toLowerCase() }), '#ffb070'); }
+        return;
+    }
+    setBlock(x, y, null);
+}
 
 /* ----- Combat -----
  * Left click (or the wheel's Attack) on a creature: if it's in range, attack;
@@ -10024,8 +12650,19 @@ function lineClear(a, b, stops){
     }
     return true;
 }
-/** What stops an arrow: solid blocks other than plants / farmland. */
-const blocksArrows = def => def.solid && !['plant', 'farmland', 'fern'].includes(def.kind);
+/**
+ * What stops an arrow (yours, and every creature's shot: archers, bolts): a solid block that nothing walks through. An arrow
+ * flies through or over anything some creature (or you) can pass, by its `passableFor` (trees, bushes, wild plants: zombies
+ * walk through them), except a door (passableFor:['player']: a shut door keeps arrows out) and birds and ghosts, which pass
+ * everything. It also flies over the low things: plants and saplings, farmland, fences and gates (`fence`; not the goblin palisade),
+ * glass, the stations and furniture (kind 'station': workbenches, chests, the cooking pot...) and campfires. Tents, banners,
+ * walls, stone and ore stop it.
+ */
+const ARROW_PASSES = ['plant', 'sapling', 'farmland', 'fern', 'glass', 'station', 'campfire'];
+/** What stops a body or a blast (a charge's straight run, a cone's reach, a fishing cast): solid blocks other than plants / farmland. */
+const blocksRun = def => def.solid && !['plant', 'farmland', 'fern'].includes(def.kind);
+const blocksArrows = def => def.solid && !(ARROW_PASSES.includes(def.kind) || def.fence
+    || (def.kind !== 'door' && passMovers(def).some(mv => mv !== 'bird')));
 /** What a creature can't see through: walls, doors and rock (a gate is a door it sees through, as any fence). */
 const blocksSight  = def => ['wall', 'door', 'stone', 'ore', 'ore_heart'].includes(def.kind) && !def.fence;
 /** Can an arrow fly from cell a to cell b? */
@@ -10067,10 +12704,13 @@ function startAttack(m){
 }
 /** One hit / shot. False when it couldn't (no arrows). */
 function attackMob(m, w){
+    if(!Afflict.tryAttack()) return false;   // (truly stunned: no attacks)
+    SpawnShield.end();   // (attacking ends your respawn protection)
     const pp = player.transform.position;
-    let dmg;
+    let dmg, used = w.item;   // (what hit it: the weapon, or the arrow. A ghost only feels cobalt)
     if(w.kind === 'ranged'){
         const arrow = bestArrow();
+        used = arrow;
         if(!arrow){ notify(T('combat.noArrowsFor', { weapon: w.name }), '#ff8a7a'); return false; }
         dmg = arrow.get('ammoStats').damage * w.power;
         arrow.removeCount(1);
@@ -10085,7 +12725,7 @@ function attackMob(m, w){
         if(w.item.isBroken){ player.inventory.removeRef(w.item); notify(T('notify.broke', { item: nameOf(w.item.id) }), '#ff8a7a'); }
     }
     TheayaAudio.emit('attack', 'player', { how: w.kind === 'ranged' ? 'arrow' : 'melee', item: w.item });
-    Mobs.hurt(m, dmg * (1 + 0.08 * skillLevel('brawler')), w.kind === 'ranged' ? 'arrow' : 'melee');   // Brawler
+    Mobs.hurt(m, dmg * (1 + 0.08 * skillLevel('brawler')) * Afflict.damageMult(), w.kind === 'ranged' ? 'arrow' : 'melee', used);   // Brawler; a hex weakens you
     return true;
 }
 function tickCombat(dt){
@@ -10100,7 +12740,7 @@ function tickCombat(dt){
     // already out of it); one standing in the cell next to you always is
     if(inAttackRange(pc, m, w) && (!melee || !m.next || meleeReaches(m))){
         if(zone.isMoving(player)) zone.stopMove(player);
-        if(Act.attackCd <= 0){
+        if(Act.attackCd <= 0 && Afflict.canAttack()){   // (truly stunned: it waits, and hits once the stun wears off)
             if(!attackMob(m, w)){ Act.combat = null; return; }
             Act.attackCd = w.cooldown;
         }
@@ -10116,14 +12756,14 @@ function tickCombat(dt){
     if(c.plan > 0 && c.key === key && zone.isMoving(player)) return;
     c.plan = 0.4; c.key = key;
     const spot = attackCellFor(goal, w);
-    if(!spot){ notify(T('combat.cantReach', { creature: m.def.name.toLowerCase() }), '#ffb070'); Act.combat = null; return; }
+    if(!spot){ notify(T('combat.cantReach', { creature: Mobs.nameOf(m).toLowerCase() }), '#ffb070'); Act.combat = null; return; }
     if(spot.x === pc.x && spot.y === pc.y) return;
     zone.moveTo(player, spot.x, spot.y, pathOpts());
 }
 /** Quick action for a creature under the cursor (any held item; weapons hit harder). */
 function attackActionFor(m){
     const w = weaponInfo(heldItem());
-    const label = T('combat.attack', { creature: m.def.name, weapon: w.name }) + (w.kind === 'ranged' ? T('combat.range', { n: w.range }) : '') + T('combat.attackEnd');
+    const label = T('combat.attack', { creature: Mobs.nameOf(m), weapon: w.name }) + (w.kind === 'ranged' ? T('combat.range', { n: w.range }) : '') + T('combat.attackEnd');
     if(w.kind === 'ranged' && !bestArrow()) return { label, reason: T('combat.noArrows'), mob: m };
     const pc = playerCell();
     if(!Settings.autoPath() && pc && !inAttackRange(pc, m, w)) return { label, reason: T('combat.outOfReach'), mob: m };   // (Settings: auto-pathing off)
@@ -10138,11 +12778,15 @@ function gameTick(dt){
     if(!Theaya.ready) return;
     TheayaAudio.hold(Menu.active || GameUI.paused);   // the pause menu / start menu: playing sounds wait (TheayaAudio, world_of_theaya_sounds.js)
     if(Menu.active){ handleMenuInput(); return; }   // the start menu: the world behind it waits
+    if(Despair.over){ handleGameOverInput(); TheayaAudio.tick(dt); return; }   // a Despair world has fallen: the world stands still (its last sounds play out)
     DevTools.tick();   // testing switches (_devSecrets): all off for players
     if(!GameUI.paused) openChoice();   // a level-up is waiting for its skill / upgrade pick
     handleInput();
     MobileUI.refit();   // (a mobile device: the backpack / a station just opened or closed, so the UI fits it before this frame is drawn)
-    if(GameUI.paused || GameUI.choice) return;   // the pause menu / level-up pick is open: nothing in the world moves
+    if(GameUI.paused || GameUI.choice){   // the pause menu / level-up pick is open: nothing in the world moves
+        if(!GameUI.paused) TheayaAudio.tick(dt);   // (but the level-up's own moments, player.levelup, sound now, not once the pick is made)
+        return;
+    }
     if(Tutorial.active) Tutorial.tick();
     // walking speed follows Active Runner and sneaking right away (not just when a walk starts)
     const walk = areaZones.home._linked && areaZones.home._linked.get(player);
@@ -10159,6 +12803,7 @@ function gameTick(dt){
     tickPlants(dt);
     tickForges(dt);
     tickHeartStones(dt);
+    CrackMend.tick(dt);   // cracked blocks mend by themselves (MEND)
     tickBarrels(dt);   // fermentation barrels age what's in them (FERMENT)
     Regrowth.tick(dt);
     if(!Tutorial.active){ Mobs.tick(dt); Structures.tick(dt); }   // (the tutorial world is calm: no monsters, and its camps stay empty)
@@ -10167,7 +12812,10 @@ function gameTick(dt){
     const pc = playerCell(), here = pc ? cellIndex(pc.x, pc.y) : -1;
     if(here !== GameUI.lastCell){
         if(GameUI.lastCell >= 0 && here >= 0 && hexDist(cellXY(GameUI.lastCell), cellXY(here)) === 1) GameNumbers.add('player.walked');   // (a step, not a teleport)
-        for(const i of [GameUI.lastCell, here]) if(i >= 0 && Theaya.blocks[i] && Blocks.get(Theaya.blocks[i].id).kind === 'door') Theaya.dirty.add(i);
+        for(const i of [GameUI.lastCell, here]) if(i >= 0 && Theaya.blocks[i] && Blocks.get(Theaya.blocks[i].id).kind === 'door'){
+            Theaya.dirty.add(i);
+            TheayaAudio.emit(i === here ? 'open' : 'close', Theaya.blocks[i], { id: Theaya.blocks[i].id });   // it swings open as you step in, shut as you leave (block[#door].open / .close)
+        }
         const door = here >= 0 && Theaya.blocks[here];
         if(door && Blocks.get(door.id).kind === 'door') TheayaAudio.emit('door', 'player', { x: pc.x, y: pc.y, id: door.id });   // walks into a door (player.door)
         GameUI.lastCell = here;
@@ -10210,8 +12858,8 @@ function gameTick(dt){
  *   To ship a change: bump GAME_VERSION and, when old saves need fixing up, add
  *   SAVE_PATCHES['<new version>'] = data => { ...edit data in place... }.
  */
-const GAME_VERSION = '1.1.63'; //user data patching  (1.1.6x "Food for the Journey"; patch numbers compare digit by digit, so 1.1.61 is newer than 1.1.6 and 1.1.53)
-const GAME_VERSION_NAME = 'Food for the Journey';   // 1.1.6x (1.1.5x: 'It comes to Life')
+const GAME_VERSION = '1.1.7'; //user data patching  (1.1.7x "A Growing Danger"; patch numbers compare digit by digit, so 1.1.7 is newer than 1.1.63 and 1.1.61)
+const GAME_VERSION_NAME = 'A Growing Danger';   // 1.1.7x (1.1.6x: 'Food for the Journey', 1.1.5x: 'It comes to Life')
 /** Save fix-ups by version: SAVE_PATCHES['1.1.0'] turns an older save into a 1.1.0 one (edits `data` in place). */
 const SAVE_PATCHES = {
     // 0.5.1: structures are saved as { list, gone } (gone = when each type ran out, so goblin camps can come back)
@@ -10224,6 +12872,10 @@ const SAVE_PATCHES = {
     // 1.1.6: chests can be upgraded (b.boxLvl, see BoxUpgrade); an older chest has no level, which reads as level 1,
     // so nothing to change
     '1.1.6': () => {},
+    // 1.1.7 "A Growing Danger": enemies have a level (m.lv), experience (m.exp) and evolutions, and you can have afflictions
+    // (player.effects). An older save has none of them: its creatures start at your level with no experience (Mobs.spawn),
+    // and you have no afflictions (Afflict.load). Nothing to change
+    '1.1.7': () => {},
 };
 const SaveVersion = {
     LEGACY: '0.5.0',
@@ -10270,13 +12922,17 @@ function saveErrorCode(e){
     if(e && codes[e.code]) return codes[e.code];
     return e && e.name === 'MALEncryptionError' ? 'damaged' : 'read';
 }
-/** Why decoded save data can't be loaded ('wrongGame' | 'newer' | 'older' | 'damaged'), or null when it can. */
+/** Why decoded save data can't be loaded ('wrongGame' | 'newer' | 'older' | 'damaged' | 'fallen'), or null when it can. */
 function saveProblem(data){
     if(!data || typeof data !== 'object' || data.game !== SAVE_FILE.game) return 'wrongGame';
     if(!(Number(data.version) <= SAVE_FILE.version)) return 'newer';
     const old = SaveVersion.problem(data);
     if(old) return old;
     if(!data.world || !Array.isArray(data.world.blocks) || !data.player || !Number.isFinite(Number(data.seed))) return 'damaged';
+    if(data.difficulty === 'despair'){   // a Despair world that has fallen: this save, or any copy of it (Despair, Fallen in section 1)
+        const d = data.despair || {};
+        if(d.fallen || Fallen.has(d.id)) return 'fallen';
+    }
     return null;
 }
 
@@ -10383,7 +13039,7 @@ window.addEventListener('pageshow', e => ReloadResume.onPageShow(e));
  *   (nothing)      the start menu: Tutorial / New Game / Load Saved Game
  *   #new           the start menu, already on the New Game screen
  *   #tutorial      the tutorial (a calm copy of the WORLD_SEED world)
- *   #seed=<int>    a new game on that seed
+ *   #seed=<int>    a new game on that seed (#seed=<int>&despair: a new Despair world, see Despair in section 1)
  *   #load          the save file in SaveStash: its seed's world, with the save laid over it (see "Saved games" below)
  * The world is made once at load, so the menu starts a game by setting the hash and reloading the page
  * (that also keeps Restart on the same seed, and works from file://).
@@ -10401,10 +13057,11 @@ const LAUNCH = (() => {
     }
     const loadError = SaveStash.takeError();
     if(h === 'new') return { mode:'menu', view:'new', seed: WORLD_SEED, loadError };
-    const m = /^seed=(-?\d+)$/.exec(h);
-    if(m) return { mode:'new', seed: Number(m[1]) | 0 };
+    const m = /^seed=(-?\d+)(&despair)?$/.exec(h);
+    if(m) return { mode:'new', seed: Number(m[1]) | 0, despair: !!m[2] };
     return { mode:'menu', view:'main', seed: WORLD_SEED, loadError };
 })();
+Despair.begin(LAUNCH);   // a new Despair world, or a Despair save being loaded: on before the world is generated
 /** Text from the seed box -> a whole number. Blank = random, digits = that number, anything else = a number made from the text. */
 function parseSeed(text){
     const t = String(text ?? '').trim();
@@ -10437,7 +13094,7 @@ const SaveGame = {
     busy: false,      // a save file is being read
     pendingSub: '',   // the loading screen's second line while the page reloads into a save
     _fresh: new Map(),
-    _mobSkip: new Set(['id', 'type', 'def', 'x', 'y', 'px', 'py', 'next', 'breaking', 'alive', 'hitAt', 'chasing', 'burning']),
+    _mobSkip: new Set(['id', 'type', 'def', 'x', 'y', 'px', 'py', 'next', 'breaking', 'alive', 'hitAt', 'chasing', 'burning', 'summoner']),   // (summoner: an id, new after a load)
 
     available(){ return typeof MALEngine_Encryption !== 'undefined'; },
     canSave(){ return this.available() && !Tutorial.active; },
@@ -10450,8 +13107,8 @@ const SaveGame = {
     download(){
         if(!this.canSave()) return;
         try {
-            const data = this.capture();
-            const { file } = MALEngine_Encryption.save(data, `world-of-theaya_v${GAME_VERSION}_day-${data.day}_seed-${data.seed}`, saveOpts());
+            const data = this.capture();   // (a Despair world's file says so: data.difficulty 'despair' and data.despair, sealed like the rest)
+            const { file } = MALEngine_Encryption.save(data, `world-of-theaya_v${GAME_VERSION}_day-${data.day}_seed-${data.seed}${Despair.on ? '_despair' : ''}`, saveOpts());
             this.flash(T('save.done', { file }), '#8fe39a', 10000);
         } catch(e){
             console.error('Saving the game failed:', e);
@@ -10470,6 +13127,7 @@ const SaveGame = {
             game: SAVE_FILE.game, version: SAVE_FILE.version, gameVersion: GAME_VERSION, savedAt: new Date().toISOString(),
             seed: LAUNCH.seed, day: Math.max(1, Clock.dayIndex - Clock.startDay + 1), map: [MAP_COLS, MAP_ROWS],
             difficulty: Difficulty.id,
+            despair: Despair.capture(),   // a Despair world: { id, fallen } (its difficulty is locked, and a fallen one never loads again)
             world: {
                 ground: perCell(Th.ground), biome: perCell(Th.biome), parentBiome: perCell(Th.parentBiome),
                 water: perCell(Th.water), origin: perCell(Th.origin),
@@ -10484,7 +13142,7 @@ const SaveGame = {
             player: {
                 cell: pc ? { x: pc.x, y: pc.y } : null,
                 health: player.health, maxHealth: player.maxHealth, hunger: player.hunger, thirst: player.thirst,
-                satruation: player.satruation, poison: player.poison, regenBuff: player.regenBuff,
+                satruation: player.satruation, poison: player.poison, regenBuff: player.regenBuff, effects: Afflict.capture(),
                 inventory: Array.from({ length: inv.slots }, (_, k) => this.packItem(inv[k + 1])),
                 gear, hotbar: GameUI.hotbar, boat: { aboard: Boat.aboard, cell: Boat.cell },
             },
@@ -10689,8 +13347,10 @@ const SaveGame = {
         Th.home = Number.isInteger(W.home) ? W.home : -1;
         for(let i = 0; i < N; i++){ const { x, y } = cellXY(i); syncCell(x, y); }
         Th.fullRedraw = true;
-        // the difficulty the world was saved on (it becomes the current setting; it can be changed in Settings)
-        if(DIFFICULTY[data.difficulty]) Difficulty.set(data.difficulty, true, true);
+        // the difficulty the world was saved on (it becomes the current setting; it can be changed in Settings). A Despair
+        // world's isn't a setting: it stays Despair for good (Despair.begin switched it on already, from LAUNCH)
+        if(data.difficulty === 'despair') Despair.load(data.despair);
+        else if(DIFFICULTY[data.difficulty]) Difficulty.set(data.difficulty, true, true);
         // time and weather
         const C = data.clock || {}, Wd = data.weather || {};
         Clock.elapsed = num(C.elapsed, Clock.elapsed);
@@ -10711,6 +13371,7 @@ const SaveGame = {
         for(const k of ['maxHealth', 'health', 'hunger', 'thirst', 'satruation']) player[k] = num(P[k], player[k]);
         player.poison = P.poison && Number.isFinite(P.poison.left) ? { left: P.poison.left, dps: num(P.poison.dps, 0) } : null;
         player.regenBuff = P.regenBuff && Number.isFinite(P.regenBuff.left) ? { left: P.regenBuff.left, rate: num(P.regenBuff.rate, 0) } : null;
+        Afflict.load(P.effects);   // bleeding, burning... from creatures' special attacks (an older save has none)
         const loadItem = p => {
             let it = null;
             try { it = this.unpackItem(p); } catch(e){ console.warn('SaveGame: an item couldn\'t be loaded:', p, e); }
@@ -10766,7 +13427,8 @@ const SaveGame = {
             return;
         }
         // the address bar names the seed now: Restart (or reloading the page) starts a fresh copy of it, not this save again
-        const hash = '#seed=' + LAUNCH.seed;
+        // (a Despair world's fresh copy is a new Despair world)
+        const hash = '#seed=' + LAUNCH.seed + (Despair.on ? '&despair' : '');
         try { history.replaceState(null, '', hash); } catch(e){ try { location.replace(hash); } catch(e2){} }
         notify(T('load.done', { day: data.day ?? 1 }), '#8fe39a', 5000);
         if(madeIn !== GAME_VERSION) notify(T('load.upgraded', { from: madeIn, to: GAME_VERSION }), '#a6d8ff', 8000);
@@ -10839,11 +13501,12 @@ const TheayaOnline = {
         const online = () => {
             if(this.client.signedIn && !this.client.presence.running) this.client.presence.start({ game: SAVE_FILE.game, installation: World.installation });
         };
-        this.client.on('signedIn', () => { SaveSlots.refresh(); online(); });
+        // (Fallen.sync: the account's fallen Despair worlds, so their copies are refused here too)
+        this.client.on('signedIn', () => { SaveSlots.refresh(); online(); Fallen.sync(); });
         this.client.on('signedOut', () => { SaveSlots.list = null; this.client.presence.stop(); });
         // the server turned the saved sign-in down (MALOnline checks it): saves stay in this browser until signing in again
         this.client.on('sessionExpired', () => notify(T('cloud.sessionExpired'), '#ffb070', 10000));
-        this.client.ready().then(() => { SaveSlots.refresh(); online(); });
+        this.client.ready().then(() => { SaveSlots.refresh(); online(); Fallen.sync(); });
         return this.client;
     },
     get signedIn(){ return !!(this.client && this.client.signedIn); },
@@ -10920,17 +13583,29 @@ const SaveSlots = {
     },
     /** The version a save was made with: from a slot's info, or from this browser's save meta. */
     versionOf(s){ return (s && ((s.meta && s.meta.gameVersion) || s.version || s.gameVersion)) || null; },
-    /** Why this game can't load a save (a slot's info or the browser's meta): 'newer' | 'older' | 'damaged', or null. */
+    /** Why this game can't load a save (a slot's info or the browser's meta): 'newer' | 'older' | 'damaged' | 'fallen' (a
+     *  Despair world that has fallen: the save says so, or Fallen knows its id), or null. */
     problem(s){
         if(!s) return null;
         const v = this.versionOf(s);
-        return SaveVersion.problem({ gameVersion: v == null ? undefined : String(v) });
+        const why = SaveVersion.problem({ gameVersion: v == null ? undefined : String(v) });
+        if(why) return why;
+        const m = s.meta || s;
+        if(m.difficulty === 'despair' && (m.fallen != null || Fallen.has(m.world))) return 'fallen';
+        return null;
+    },
+    /** The menus' line for a problem (see problem): 'slots.<why>' with the save's version and the day it fell (a copy from
+     *  before it fell doesn't know the day: 'slots.fallenCopy'). */
+    problemText(why, s){
+        const m = (s && (s.meta || s)) || {};
+        if(why === 'fallen' && m.fallen == null) why = 'fallenCopy';
+        return T('slots.' + why, { version: this.versionOf(s) || '?', day: m.fallen ?? '?' });
     },
     /** A save's details for the menus: 'Day 12 · Normal · v1.1.0 · local'. */
     details(m){
         m = m || {};
         const parts = [T('slots.day', { day: m.day ?? 1 })];
-        if(Difficulty.levels.includes(m.difficulty)) parts.push(T('difficulty.' + m.difficulty));
+        if(DIFFICULTY[m.difficulty]) parts.push(T('difficulty.' + m.difficulty));
         if(m.gameVersion) parts.push('v' + m.gameVersion);
         if(m.installation === 'local' || m.installation === 'global') parts.push(T('slots.where.' + m.installation));
         return parts.join(' · ');
@@ -11090,7 +13765,7 @@ const SaveSlots = {
  */
 const AutoSave = {
     KEY: 'theaya.save.' + World.installation,             // (World.installation: 'local' or 'global', where this copy runs)
-    META: 'theaya.save.' + World.installation + '.meta',  // { savedAt, day, seed, difficulty, gameVersion, installation, slot, known }
+    META: 'theaya.save.' + World.installation + '.meta',  // { savedAt, day, seed, difficulty, gameVersion, installation, slot, known, world?, fallen? (Despair) }
     LEGACY: 'theaya.autosave',                            // this browser's save before slots (1.0.x): read when there's no new one, never written
     LEGACY_META: 'theaya.autosave.meta',
     HIDE_GAP_MS: 10000,      // onHide skips a save this soon after the last one (pagehide right after leave())
@@ -11104,8 +13779,9 @@ const AutoSave = {
     _cloudWarned: false,
     _newerWarned: false,
 
-    /** A game is being played that can be saved (not the start menu, the tutorial, or a save that failed to load). */
-    can(){ return Theaya.ready && !Menu.active && SaveGame.canSave(); },
+    /** A game is being played that can be saved (not the start menu, the tutorial, a save that failed to load, or a Despair
+     *  world that has fallen: its last save is the one made as it fell, Despair.die). */
+    can(){ return Theaya.ready && !Menu.active && SaveGame.canSave() && !Despair.over; },
 
     /** Every game tick (after the clock moves): in-game midnight (00:00) saves the game. */
     tick(){
@@ -11126,9 +13802,12 @@ const AutoSave = {
         notify(T('autosave.cloudFailed', { n: SaveSlots.number(slot), why: SaveSlots.why(res) }), '#ffb070', 10000);
     },
 
-    /** What a save notes about itself (the menus show it): when, which day, version and where (World.installation). */
+    /** What a save notes about itself (the menus show it): when, which day, version and where (World.installation). A
+     *  Despair world's also notes its id (world) and, once it has fallen, the day it fell (fallen): SaveSlots.problem. */
     metaOf(data){
-        return { savedAt: data.savedAt, day: data.day, seed: data.seed, difficulty: data.difficulty, gameVersion: GAME_VERSION, installation: World.installation };
+        const d = data.despair;
+        return { savedAt: data.savedAt, day: data.day, seed: data.seed, difficulty: data.difficulty, gameVersion: GAME_VERSION, installation: World.installation,
+                 world: d ? d.id : undefined, fallen: d && d.fallen ? d.fallen.day || 1 : undefined };
     },
     /**
      * Saves the game being played now: in this browser, and in its online slot when it uses one. Returns { meta, slot
@@ -11418,7 +14097,7 @@ const GameUI = {
     pauseView: 'main',    // 'main' | 'restart' | 'slots' (Game Data > Online Save Slots) | 'load' (Game Data > Load Save) | 'profile' (My Profile, ProfileView)
     showHelp: false,      // the controls list on the right side of the HUD (off until turned on in the pause menu)
     settingsOpen: false,  // the settings menu (pause menu > Settings) is open
-    settingsView: null,   // a page of it: null (the settings themselves) | 'controls' | 'audio'
+    settingsView: null,   // a page of it: null (the categories) | 'general' | 'display' | 'controls' | 'audio' | 'binds' (Controls > key bindings), see drawSettingsMenu
     calendar: null,      // { year, month } the calendar under the clock shows (month -1 = new year day), null = folded up
 };
 const DevTools = {
@@ -11994,7 +14673,7 @@ const PadNav = {
     _cache: null,         // targets / groups of the last frame drawn (GameUI.regions is rebuilt every frame)
     /** A menu the controller can go through is open. */
     open(){
-        return !!(Menu.active || GameUI.paused || GameUI.choice || GameUI.wheel || GameUI.inventoryOpen || GameUI.station || GameUI.itemMenu || GameUI.confirmDelete);
+        return !!(Menu.active || Despair.over || GameUI.paused || GameUI.choice || GameUI.wheel || GameUI.inventoryOpen || GameUI.station || GameUI.itemMenu || GameUI.confirmDelete);
     },
     on(){ return Pad.active && !Binds.listening && (this.hud || this.open()); },
     /** The backpack / a station is the menu on top (nothing over it: no pop-up, wheel, pause or level-up pick). */
@@ -12188,7 +14867,7 @@ const PadNav = {
     /** Which menus are open, as a string (settle lands again when it changes; a pop-up open = it ends in '|true'). */
     menuKey(){
         const pop = !!(GameUI.itemMenu || GameUI.confirmDelete);
-        return [Menu.active && Menu.view, GameUI.paused && (GameUI.settingsOpen ? 'settings:' + (GameUI.settingsView || '') + ':' + (GameUI.controlsPage || '') : GameUI.pauseView),
+        return [Menu.active && Menu.view + (Menu.confirmDespair ? ':despair' : ''), Despair.over, GameUI.paused && (GameUI.settingsOpen ? 'settings:' + (GameUI.settingsView || '') + ':' + (GameUI.controlsPage || '') : GameUI.pauseView),
             !!GameUI.choice, !!GameUI.inventoryOpen, GameUI.station && GameUI.station.kind, pop].join('|');
     },
     /** Stay where the cursor is in this menu (snap mode switched on from inside it: no landing elsewhere). */
@@ -13171,6 +15850,8 @@ function quickActionFor(x, y, wx = null, wy = null){
             return { label, run: near(() => fillContainer(x, y)) };
         }
     }
+    // Fertilizer on farmland: spread it
+    if(held && held.id === 'fertilizer' && def && def.kind === 'farmland') return { label: T('wheel.fertilize'), run: near(() => fertilize(x, y)) };
     // Seeds on farmland: plant one
     if(held instanceof CropSeedItem && def && def.kind === 'farmland'){
         const why = plantReason(b, held), label = T('wheel.plant', { crop: nameOf(held.crop), n: b.seeds.items.filter(Boolean).length, max: FARM.slots });
@@ -13242,7 +15923,7 @@ function cancelAll(){
 /** The block of the open forge / chest, or null. */
 function openContainer(){
     const s = GameUI.station;
-    if(!s || CRAFT_STATIONS.includes(s.kind) || PANEL_STATIONS[s.kind]) return null;
+    if(!s || CRAFT_STATIONS.includes(s.kind) || (PANEL_STATIONS[s.kind] && !PANEL_STATIONS[s.kind].slots)) return null;   // (a panel with slots: the anvil)
     return blockAt(s.x, s.y);
 }
 /** Put on the armor at ref (swaps with what was worn). */
@@ -13289,6 +15970,8 @@ function quickMoveRef(ref){
     }
     else if(c.cask)   // fermentation barrel: a canteen / bucket into the water slot, food that ages into the aging slots
         targets = [c.tap.accepts(item) ? c.tap : null, c.cask.accepts(item) ? c.cask : null].filter(Boolean);
+    else if(c.anvil)  // anvil: the item to repair, then a second one of it
+        targets = c.anvil.accepts(item) ? [c.anvil] : [];
     else {
         const fuelOk = !(MACHINES[GameUI.station.kind] || {}).noFuel && c.fuel.accepts(item) && (!c.fuel.getSlot(0) || c.fuel.getSlot(0).canStackWith(item));
         targets = [fuelOk ? c.fuel : null, c.input.accepts(item) ? c.input : null].filter(Boolean);
@@ -13477,7 +16160,7 @@ function pauseOnLeave(){
     // until you come back: hold them now. gameTick lets them go on again when the game does.
     TheayaAudio.hold(true);
     MobileUI.uprightPause = false;   // (paused for being upright, then left: it stays paused when you come back, like any game you leave)
-    if(!Theaya.ready || Menu.active || GameUI.choice) return;   // start menu / level-up pick: nothing is running anyway
+    if(!Theaya.ready || Menu.active || GameUI.choice || Despair.over) return;   // start menu / level-up pick / game over: nothing is running anyway
     setPaused(true);
 }
 
@@ -13510,9 +16193,7 @@ function handlePausedInput(hit){
         if(MobileFullscreen.tip){ MobileFullscreen.closeTip(); return; }   // the iPhone's Home Screen pop-up (back to the game it paused)
         if(SaveSlots.confirm){ SaveSlots.confirm = null; return; }   // so does the "replace this save?" pop-up (Online Save Slots)
         if(ProfileView.confirm){ ProfileView.confirm = null; return; }   // and My Profile's "remove / block this player?"
-        if(GameUI.settingsOpen && GameUI.settingsView === 'audio') closeAudio();   // Audio and Controls go back to the settings
-        else if(GameUI.settingsOpen && GameUI.settingsView) closeControls();
-        else if(GameUI.settingsOpen) closeSettings();   // the settings menu goes back to the pause menu
+        if(GameUI.settingsOpen) settingsBack();   // up a level: key bindings -> Controls -> the categories -> the pause menu
         else if(GameUI.pauseView !== 'main') GameUI.pauseView = 'main';
         else setPaused(false);
         return;
@@ -14334,6 +17015,63 @@ function drawHeartRadius(){
     pop();
     cellOutline(c.x, c.y, '#ff9ab0', 3);   // the stone itself
 }
+/**
+ * Damage bars: a cracked block (b.cracks) has a red bar around its edge, just inside it: a dark track all the way round,
+ * and red over b.cracks of it, clockwise from the top corner. It shrinks as the block mends (the heart stone, CrackMend).
+ * Which blocks have one is Settings > Display > Block damage bars (Settings.damageBars): 'heart' (the default) the ones
+ * inside a heart stone's repair radius, 'always' every cracked block (CrackMend.cells), 'off' none. The cells are looked
+ * up every HEART_BARS.every ms. (Drawn under the sky layer, so a cave's cover hides the ones inside it.)
+ */
+const HEART_BARS = { every: 500, inset: 0.86, weight: 3.5, color: [235, 50, 50] };
+let _heartBarCells = [], _heartBarsAt = -1e9, _heartBarsMode = null;
+function drawHeartDamage(cam){
+    const mode = Settings.damageBars();
+    if(mode === 'off' || (mode === 'heart' && !Theaya.heartStones.size)) return;
+    const now = performance.now();
+    if(now - _heartBarsAt >= HEART_BARS.every || mode !== _heartBarsMode){
+        _heartBarsAt = now; _heartBarsMode = mode;
+        if(mode === 'always') _heartBarCells = [...CrackMend.cells];
+        else {
+            const all = new Set();
+            for(const i of Theaya.heartStones){ const b = Theaya.blocks[i]; if(b && b.id === 'heart_stone') for(const j of heartDamaged(i, heartStats(b).radius)) all.add(j); }
+            _heartBarCells = [...all];
+        }
+    }
+    if(!_heartBarCells.length) return;
+    const zone = Theaya.zone;
+    push(); noFill(); strokeCap(ROUND); strokeJoin(ROUND);
+    for(const i of _heartBarCells){
+        const b = Theaya.blocks[i], k = b && b.cracks;
+        if(!(k > 0)) continue;
+        const { x, y } = cellXY(i), w = zone.toWorld(x, y);
+        if(w.x < cam.left || w.x > cam.right || w.y < cam.top || w.y > cam.bottom) continue;
+        let poly = zone.cellPolygon(x, y);
+        if(poly.length < 3) continue;
+        poly = poly.map(p => ({ x: w.x + (p.x - w.x) * HEART_BARS.inset, y: w.y + (p.y - w.y) * HEART_BARS.inset }));
+        // clockwise on screen (y down), from the top corner
+        let area = 0;
+        for(let a = 0; a < poly.length; a++){ const p = poly[a], q = poly[(a + 1) % poly.length]; area += p.x * q.y - q.x * p.y; }
+        if(area < 0) poly.reverse();
+        let top = 0;
+        for(let a = 1; a < poly.length; a++) if(poly[a].y < poly[top].y - 0.01 || (Math.abs(poly[a].y - poly[top].y) <= 0.01 && poly[a].x < poly[top].x)) top = a;
+        poly = [...poly.slice(top), ...poly.slice(0, top)];
+        stroke(0, 0, 0, 110); strokeWeight(HEART_BARS.weight + 1.5);
+        beginShape(); for(const p of poly) vertex(p.x, p.y); endShape(CLOSE);
+        // red over k of the way round
+        const edges = poly.map((p, a) => { const q = poly[(a + 1) % poly.length]; return { p, q, len: Math.hypot(q.x - p.x, q.y - p.y) }; });
+        let left = Math.min(1, k) * edges.reduce((t, e) => t + e.len, 0);
+        stroke(...HEART_BARS.color); strokeWeight(HEART_BARS.weight);
+        beginShape(); vertex(poly[0].x, poly[0].y);
+        for(const e of edges){
+            if(left <= 0) break;
+            const f = Math.min(1, left / e.len);
+            vertex(e.p.x + (e.q.x - e.p.x) * f, e.p.y + (e.q.y - e.p.y) * f);
+            left -= e.len;
+        }
+        endShape();
+    }
+    pop();
+}
 function cellOutline(x, y, col, weight = 2){
     const poly = Theaya.zone.cellPolygon(x, y);
     if(!poly.length) return;
@@ -14494,6 +17232,7 @@ const worldOverlay = {
         }
         // hovered / targeted cells
         drawHeartRadius();
+        drawHeartDamage(cam);
         if(Tutorial.active) Tutorial.drawWorld();
         const snap = PadSnap.onCell();   // the controller's snap selection: brighter, it's all there is to see (no cursor)
         // (played by touch there's no hover: no cell is highlighted under the last touch, see MobileUI.hoverless)
@@ -14678,17 +17417,27 @@ function drawHeldItem(item, hx, hy, s, fx, fy, px, py, angle){
 /* ----- Drawing creatures (world space, under the tree canopies) ----- */
 /** A creature, in world space. view = this frame's { pc, held, hover } (mobLayer), for the livestock happiness bar. */
 function drawMob(m, view = null){
-    const d = m.def, s = d.size * 1.3, t = performance.now() / 1000;
+    const d = m.def, s = d.size * 1.3 * Queens.mult(m, 'size'), t = performance.now() / 1000;   // (a queen is bigger)
     const fx = Math.cos(m.facing), fy = Math.sin(m.facing), px = -fy, py = fx;   // forward / sideways
-    const lift = d.mover === 'bird' ? 10 + 2 * Math.sin(t * 6 + m.bob) : 0;
+    // its body: its own, another kind's (d.look: an orc shaman is drawn as an orc), or a vampire's bat while it's one
+    const look = m.form === 'bat' ? 'bat' : (d.look || m.type), floats = d.mover === 'bird' || look === 'bat' || look === 'ghost' || look === 'wraith';
+    const lift = floats ? (look === 'ghost' || look === 'wraith' ? 5 : 10) + 2 * Math.sin(t * (look === 'bat' ? 9 : 6) + m.bob) : 0;
     const x = m.px, y = m.py - lift;
-    noStroke(); fill(0, 0, 0, d.mover === 'bird' ? 30 : 55); ellipse(m.px + 2, m.py + s * 0.45, s * 1.6, s * 0.6);
-    const col = d.color, dark = shade(col, -0.35);
+    // a stealthy one (d.stealth) is hard to see until you're close (or fighting it)
+    const pc = view && view.pc, faint = !!d.stealth && !(pc && hexDist(m, pc) <= d.stealth) && !(Act.combat && Act.combat.mob === m);
+    if(faint) drawingContext.globalAlpha = 0.28;
+    noStroke(); fill(0, 0, 0, floats ? 30 : 55); ellipse(m.px + 2, m.py + s * 0.45, s * 1.6, s * 0.6);
+    const col = m.color || d.color, dark = shade(col, -0.35);   // (its own color: slimes come in several)
+    // in a rage: a red glow around it; winding up a telegraphed attack: its color pulses around it
+    if(MobSkills.rage(m)){ noFill(); stroke(255, 60, 40, 110 + 70 * Math.sin(t * 10)); strokeWeight(3); circle(x, y, s * 1.8); }
+    if(m.windup){ noFill(); stroke(d.accent || '#ff7040'); strokeWeight(2 + 2 * Math.abs(Math.sin(t * 14))); circle(x, y, s * 1.7); }
     stroke(dark); strokeWeight(1.2);
     const head = (k, r, c = col) => { fill(c); circle(x + fx * s * k, y + fy * s * k, r); };
+    const eyes = (k, spread, r, c) => { noStroke(); fill(c); for(const side of [-1, 1]) circle(x + fx * s * k + px * s * spread * side, y + fy * s * k + py * s * spread * side, r); };
     const mot = Textures.motion(m, m.px, m.py);
     const tex = Textures.pick(m.type, 'main', [mot.moving && 'moving']);
-    if(!tex || tex.s.over) switch(m.type){
+    if(look !== 'bat' && (!tex || tex.s.over)) drawMobMarks(m, x, y, s, fx, fy, px, py, t, 'under');   // a cape, wings: behind its body
+    if(!tex || tex.s.over) switch(look){
         case 'zombie': {
             stroke('#2f3f26'); strokeWeight(3);
             for(const side of [-1, 1]) line(x + px * s * 0.45 * side, y + py * s * 0.45 * side, x + px * s * 0.4 * side + fx * s * 0.95, y + py * s * 0.4 * side + fy * s * 0.95);
@@ -14699,13 +17448,15 @@ function drawMob(m, view = null){
             break;
         }
         case 'orc': {
-            // a club in the right hand, broad shoulders, tusks
+            // a club in the right hand (an orc shaman / warlock has none: its staff is a mark), broad shoulders, tusks
             const hx = x - px * s * 0.62 + fx * s * 0.35, hy = y - py * s * 0.62 + fy * s * 0.35;
-            stroke('#4a3220'); strokeWeight(4); line(hx, hy, hx + fx * s * 0.9 - px * s * 0.2, hy + fy * s * 0.9 - py * s * 0.2);
-            noStroke(); fill('#5a3d26'); circle(hx + fx * s * 0.95 - px * s * 0.22, hy + fy * s * 0.95 - py * s * 0.22, s * 0.38);
+            if(m.gear && m.gear.weapon){
+                stroke('#4a3220'); strokeWeight(4); line(hx, hy, hx + fx * s * 0.9 - px * s * 0.2, hy + fy * s * 0.9 - py * s * 0.2);
+                noStroke(); fill('#5a3d26'); circle(hx + fx * s * 0.95 - px * s * 0.22, hy + fy * s * 0.95 - py * s * 0.22, s * 0.38);
+            }
             stroke('#2e3f20'); strokeWeight(1.4); fill('#6b5a3a'); ellipse(x, y, s * 1.55, s * 1.25);   // leather
             fill(col); for(const side of [-1, 1]) circle(x + px * s * 0.62 * side, y + py * s * 0.62 * side, s * 0.48);   // shoulders
-            head(0.3, s * 0.72, '#6f8f4a');
+            head(0.3, s * 0.72, m.type === 'orc' ? '#6f8f4a' : shade(col, 0.15));
             noStroke(); fill('#f2ead2');
             for(const side of [-1, 1]) triangle(x + fx * s * 0.6 + px * s * 0.14 * side, y + fy * s * 0.6 + py * s * 0.14 * side,
                                                 x + fx * s * 0.6 + px * s * 0.24 * side, y + fy * s * 0.6 + py * s * 0.24 * side,
@@ -14808,17 +17559,171 @@ function drawMob(m, view = null){
             fill('#f0b030'); circle(x + fx * s * 0.85, y + fy * s * 0.85, 2.5);
             break;
         }
+        /* ----- 1.1.7 "A Growing Danger" ----- */
+        case 'ghoul': {   // hunched and bony, long clawed arms reaching out; a Ghast's eyes burn red
+            stroke(shade(col, -0.5)); strokeWeight(2.4);
+            for(const side of [-1, 1]){
+                const ax = x + px * s * 0.42 * side, ay = y + py * s * 0.42 * side, hx = ax + fx * s * 0.95, hy = ay + fy * s * 0.95;
+                line(ax, ay, hx, hy);
+                strokeWeight(1.2);
+                for(const k of [-1, 0, 1]) line(hx, hy, hx + fx * s * 0.2 + px * s * 0.08 * k, hy + fy * s * 0.2 + py * s * 0.08 * k);
+                strokeWeight(2.4);
+            }
+            strokeWeight(1.2); fill(shade(col, -0.2)); circle(x - fx * s * 0.05, y - fy * s * 0.05, s * 1.05);
+            stroke(shade(col, -0.45));
+            for(const k of [-0.25, 0, 0.25]) line(x + fx * s * k + px * s * 0.28, y + fy * s * k + py * s * 0.28, x + fx * s * k - px * s * 0.28, y + fy * s * k - py * s * 0.28);   // ribs
+            head(0.42, s * 0.6, shade(col, 0.15));
+            eyes(0.6, 0.11, 2.6, m.ai === 'genius' ? '#ff5a2a' : '#ffe14a');
+            break;
+        }
+        case 'skeleton': {   // bones and whatever it carries: a sword or a bow, its armor's colors
+            const gear = m.gear || {}, tint = it => it ? Items.look(it).color : null, w = gear.weapon, bow = !!(w && w.get && w.get('launcher'));
+            const bd = shade(col, -0.5), hx = x - px * s * 0.5 + fx * s * 0.3, hy = y - py * s * 0.5 + fy * s * 0.3;
+            stroke(bd); strokeWeight(2);
+            for(const side of [-1, 1]) line(x + px * s * 0.34 * side, y + py * s * 0.34 * side, x + px * s * 0.5 * side + fx * s * 0.3, y + py * s * 0.5 * side + fy * s * 0.3);
+            if(w && !bow){ const blade = tint(w) || '#b98d55'; stroke(shade(blade, -0.3)); strokeWeight(3); line(hx, hy, hx + fx * s * 1.05, hy + fy * s * 1.05); }
+            const body = tint(gear.chest);
+            strokeWeight(1.2); stroke(bd); fill(body || shade(col, -0.12)); ellipse(x, y, s * 0.95, s * 0.82);
+            if(!body) for(const k of [-0.2, 0, 0.2]) line(x + fx * s * k + px * s * 0.3, y + fy * s * k + py * s * 0.3, x + fx * s * k - px * s * 0.3, y + fy * s * k - py * s * 0.3);
+            if(bow){
+                const bx = x + fx * s * 0.62, by = y + fy * s * 0.62;
+                noFill(); stroke(shade(tint(w) || '#9a6b3a', -0.2)); strokeWeight(2.4); arc(bx, by, s * 1.3, s * 1.3, m.facing - 1.1, m.facing + 1.1);
+            }
+            const kx = x + fx * s * 0.32, ky = y + fy * s * 0.32;
+            stroke(bd); strokeWeight(1.2); fill(col); circle(kx, ky, s * 0.62);
+            if(gear.head){ fill(tint(gear.head)); arc(kx, ky, s * 0.66, s * 0.66, m.facing + Math.PI / 2, m.facing + Math.PI * 1.5, CHORD); }
+            noStroke(); fill('#141414');
+            for(const side of [-1, 1]) circle(kx + fx * s * 0.15 + px * s * 0.11 * side, ky + fy * s * 0.15 + py * s * 0.11 * side, 3.6);
+            break;
+        }
+        case 'vampire': {   // a cape flaring out behind it, red-lined; pale, red-eyed
+            noStroke(); fill(col);
+            beginShape();
+            vertex(x + px * s * 0.42, y + py * s * 0.42); vertex(x - fx * s * 0.8 + px * s * 0.75, y - fy * s * 0.8 + py * s * 0.75);
+            vertex(x - fx * s * 1.0, y - fy * s * 1.0); vertex(x - fx * s * 0.8 - px * s * 0.75, y - fy * s * 0.8 - py * s * 0.75);
+            vertex(x - px * s * 0.42, y - py * s * 0.42);
+            endShape(CLOSE);
+            stroke(shade(col, -0.4)); strokeWeight(1.2); fill(d.accent || '#a01830'); circle(x, y, s * 0.95);
+            fill('#2a1a24'); circle(x, y, s * 0.72);
+            head(0.3, s * 0.58, '#e8dcd8');
+            eyes(0.48, 0.1, 2.4, '#ff2a3a');
+            break;
+        }
+        case 'bat': {   // a vampire as a bat: beating wings
+            const flap = Math.sin(t * 16 + m.bob) * 0.6 + 0.6;
+            noStroke(); fill('#2a1a24');
+            for(const side of [-1, 1]){
+                const tx = x + px * s * (0.75 + flap * 0.45) * side, ty = y + py * s * (0.75 + flap * 0.45) * side;
+                triangle(x + fx * s * 0.2, y + fy * s * 0.2, tx, ty, x - fx * s * 0.25, y - fy * s * 0.25);
+                triangle(tx, ty, x + px * s * 0.45 * side - fx * s * 0.4, y + py * s * 0.45 * side - fy * s * 0.4, x - fx * s * 0.1, y - fy * s * 0.1);
+            }
+            fill('#3a2030'); circle(x, y, s * 0.5);
+            eyes(0.15, 0.08, 1.8, '#ff2a3a');
+            break;
+        }
+        case 'ghost': case 'wraith': {   // a see-through sheet trailing a wavy tail (a wraith: dark and tattered, eyes aglow)
+            const body = color(col); body.setAlpha(look === 'ghost' ? 160 : 190);
+            noStroke(); fill(body);
+            for(let k = 3; k >= 1; k--){
+                const sway = Math.sin(t * 4 + m.bob + k) * 0.14;
+                circle(x - fx * s * 0.3 * k + px * s * sway, y - fy * s * 0.3 * k + py * s * sway, s * (0.98 - k * 0.2));
+            }
+            circle(x, y, s * 1.02);
+            if(look === 'wraith'){ stroke(shade(col, -0.5)); strokeWeight(1); for(const side of [-1, 1]) line(x - px * s * 0.4 * side, y - py * s * 0.4 * side, x - fx * s * 0.9 - px * s * 0.55 * side, y - fy * s * 0.9 - py * s * 0.55 * side); }
+            const glow = look === 'ghost' ? '#1c2434' : (d.accent || '#7ab8ff');
+            if(look === 'wraith'){ noStroke(); const g = color(glow); g.setAlpha(70); fill(g); for(const side of [-1, 1]) circle(x + fx * s * 0.25 + px * s * 0.14 * side, y + fy * s * 0.25 + py * s * 0.14 * side, 9); }
+            eyes(0.25, 0.14, look === 'ghost' ? 4 : 3, glow);
+            break;
+        }
+        case 'lich': {   // a robed skull (its crown and staff are marks)
+            stroke(shade(col, -0.45)); strokeWeight(1.2); fill(col); circle(x - fx * s * 0.06, y - fy * s * 0.06, s * 1.22);
+            fill(shade(col, -0.3)); circle(x - fx * s * 0.06, y - fy * s * 0.06, s * 0.72);
+            head(0.3, s * 0.58, '#e8e2d0');
+            eyes(0.46, 0.1, 2.8, d.accent || '#7cf2c8');
+            break;
+        }
+        case 'kobold': {   // small and scaly: a swishing tail, a snout, little horns
+            const sw = Math.sin(t * 3 + m.bob) * 0.18;
+            stroke(shade(col, -0.25)); strokeWeight(3.2); line(x - fx * s * 0.3, y - fy * s * 0.3, x - fx * s * 0.95 + px * s * sw, y - fy * s * 0.95 + py * s * sw);
+            stroke(dark); strokeWeight(1.2); fill(col); circle(x, y, s * 0.92);
+            noStroke(); fill(shade(col, 0.3)); circle(x + fx * s * 0.04, y + fy * s * 0.04, s * 0.45);
+            const kx = x + fx * s * 0.36, ky = y + fy * s * 0.36;
+            stroke(dark); strokeWeight(1.2); fill(col); circle(kx, ky, s * 0.55); circle(kx + fx * s * 0.22, ky + fy * s * 0.22, s * 0.3);
+            noStroke(); fill('#e8dcc0');
+            for(const side of [-1, 1]) triangle(kx - fx * s * 0.1 + px * s * 0.12 * side, ky - fy * s * 0.1 + py * s * 0.12 * side, kx - fx * s * 0.1 + px * s * 0.22 * side, ky - fy * s * 0.1 + py * s * 0.22 * side, kx - fx * s * 0.38 + px * s * 0.2 * side, ky - fy * s * 0.38 + py * s * 0.2 * side);
+            eyes(0.5, 0.1, 2.2, '#ffe14a');
+            break;
+        }
+        case 'slime': {   // a wobbling blob; fire ones flicker, frost ones grow ice, acid ones bubble
+            const jig = 1 + 0.08 * Math.sin(t * 6 + m.bob), body = color(col); body.setAlpha(215);
+            stroke(shade(col, -0.35)); strokeWeight(1.2); fill(body); ellipse(x, y + s * 0.08, s * 1.2 * jig, s * 1.0 / jig);
+            noStroke(); fill(shade(col, -0.25)); circle(x, y + s * 0.12, s * 0.38);
+            fill(255, 255, 255, 90); ellipse(x - s * 0.22, y - s * 0.12, s * 0.34, s * 0.2);
+            const fam = m.type;
+            if(fam === 'fire_slime' || fam === 'magma_slime'){ fill(255, 200, 80, 180); for(let k = 0; k < 3; k++){ const ph = (t * 1.5 + k / 3 + m.bob) % 1; circle(x + (k - 1) * s * 0.25, y - s * 0.2 - ph * s * 0.6, 3.5 * (1 - ph)); } }
+            if(fam === 'frost_slime' || fam === 'glacier_slime'){ fill(235, 248, 255, 220); for(const k of [-1, 0, 1]) triangle(x + k * s * 0.25 - 3, y - s * 0.3, x + k * s * 0.25 + 3, y - s * 0.3, x + k * s * 0.25, y - s * 0.55 - (k === 0 ? 3 : 0)); }
+            if(fam === 'acid_slime' || fam === 'corrosive_slime'){ fill(220, 255, 120, 160); for(let k = 0; k < 3; k++){ const ph = (t * 0.8 + k / 3 + m.bob) % 1; circle(x + Math.sin(k * 2.1 + m.bob) * s * 0.3, y + s * 0.2 - ph * s * 0.5, 2.5 + 2 * ph); } }
+            eyes(0.22, 0.15, 3, shade(col, -0.6));
+            break;
+        }
+        case 'spider': {   // eight legs that scuttle as it moves, a round body behind, a cluster of eyes
+            const step = Math.sin(t * 12 + m.bob) * (mot.moving ? 0.18 : 0.04);
+            const legDir = (side, th) => ({ x: px * side * Math.cos(th) + fx * Math.sin(th), y: py * side * Math.cos(th) + fy * Math.sin(th) });
+            stroke(shade(col, -0.45)); strokeWeight(1.6);
+            for(const side of [-1, 1]) [0.95, 0.4, -0.15, -0.7].forEach((th0, k) => {
+                const th = th0 + ((k + (side > 0 ? 0 : 1)) % 2 ? step : -step), v1 = legDir(side, th), v2 = legDir(side, th * 1.3 - 0.25);
+                const bx = x + fx * s * 0.05, by = y + fy * s * 0.05, kx = bx + v1.x * s * 0.55, ky = by + v1.y * s * 0.55;
+                line(bx, by, kx, ky); line(kx, ky, kx + v2.x * s * 0.45, ky + v2.y * s * 0.45);
+            });
+            strokeWeight(1.2); fill(col); circle(x - fx * s * 0.32, y - fy * s * 0.32, s * 0.9);
+            noStroke(); fill(d.accent || shade(col, 0.3)); circle(x - fx * s * 0.38, y - fy * s * 0.38, s * 0.26);
+            stroke(shade(col, -0.45)); fill(shade(col, 0.12)); circle(x + fx * s * 0.2, y + fy * s * 0.2, s * 0.5);
+            noStroke(); fill(m.type === 'spider' ? '#ff3030' : (d.accent || '#ff3030'));
+            for(const side of [-1, 1]) for(const k of [0.36, 0.28]) circle(x + fx * s * k + px * s * (k === 0.36 ? 0.06 : 0.12) * side, y + fy * s * k + py * s * (k === 0.36 ? 0.06 : 0.12) * side, 2);
+            break;
+        }
+        case 'wolf': {   // lean and grey: pointed ears, a snout, a bushy tail
+            const sw = Math.sin(t * 4 + m.bob) * 0.12;   // a bushy tail, swishing
+            noStroke(); fill(shade(col, -0.12));
+            ellipse(x - fx * s * 0.78 + px * s * sw * 0.5, y - fy * s * 0.78 + py * s * sw * 0.5, s * 0.34, s * 0.34);
+            fill(shade(col, 0.25)); circle(x - fx * s * 0.95 + px * s * sw, y - fy * s * 0.95 + py * s * sw, s * 0.2);
+            stroke(dark); strokeWeight(1.2);
+            fill(col); ellipse(x, y, s * 1.45, s * 0.95);
+            const hx = x + fx * s * 0.62, hy = y + fy * s * 0.62;
+            fill(shade(col, 0.08)); circle(hx, hy, s * 0.62);
+            for(const side of [-1, 1]) triangle(hx - fx * s * 0.05 + px * s * 0.12 * side, hy - fy * s * 0.05 + py * s * 0.12 * side, hx - fx * s * 0.05 + px * s * 0.3 * side, hy - fy * s * 0.05 + py * s * 0.3 * side, hx - fx * s * 0.32 + px * s * 0.24 * side, hy - fy * s * 0.32 + py * s * 0.24 * side);
+            fill(shade(col, 0.22)); circle(x + fx * s * 0.92, y + fy * s * 0.92, s * 0.3);
+            noStroke(); fill('#1a1a1a'); circle(x + fx * s * 1.04, y + fy * s * 1.04, 2.6);
+            eyes(0.72, 0.12, 2.3, d.accent || '#ffd23a');
+            break;
+        }
         default:
             fill(col); circle(x, y, s);
     }
+    if(look !== 'bat' && (!tex || tex.s.over)) drawMobMarks(m, x, y, s, fx, fy, px, py, t, 'over');   // crowns, staves, shields... (its spec's `marks`)
     if(tex) Textures.draw(null, tex, x, y, s * 2, s * 2, { angle: m.facing, animate: true });
     const since = performance.now() - m.hitAt;
     if(since < 160){ noStroke(); fill(255, 40, 40, 140 * (1 - since / 160)); circle(x, y, s * 1.6); }
-    if(m.hp < m.def.hp){
+    const max = Mobs.maxHp(m);
+    if(m.hp < max){
         const w = Math.max(18, s * 1.6), bx = x - w / 2, by = y - s - 10;
         noStroke(); fill(0, 0, 0, 150); rect(bx, by, w, 4, 2);
-        fill(Mobs.isHostile(m) ? '#ff6a5a' : '#7ddc6a'); rect(bx, by, w * Math.max(0, m.hp / m.def.hp), 4, 2);
+        fill(Mobs.isHostile(m) ? '#ff6a5a' : '#7ddc6a'); rect(bx, by, w * Math.max(0, m.hp / max), 4, 2);
     }
+    // A Growing Danger: an evolved one's tier as stars over it; its experience toward its next evolution as a thin purple
+    // bar, on the one you point at or fight, and on any about to evolve (EVOLVE); on all of them with Settings > Display >
+    // Always show evolution bars (Settings.evolveBars)
+    if(d.tier > 0){
+        noStroke(); fill('#ffd75e');
+        for(let k = 0; k < d.tier; k++) drawTinyStar(x + (k - (d.tier - 1) / 2) * 8, y - s - (m.hp < max ? 17 : 11), 3.2);
+    }
+    const ex = Evolve.share(m);
+    if(ex > 0 && view && (view.allExp || m === view.hover || (Act.combat && Act.combat.mob === m) || ex >= 0.75)){
+        const w = Math.max(18, s * 1.6), bx = x - w / 2, by = y - s - 4.5;
+        noStroke(); fill(0, 0, 0, 150); rect(bx, by, w, 2.5, 1.2);
+        fill(ex >= 1 ? '#e8b6ff' : '#b07aff'); rect(bx, by, w * ex, 2.5, 1.2);
+    }
+    if(faint) drawingContext.globalAlpha = 1;
     // livestock (LIVESTOCK): its happiness in pink, over the health bar, while it matters to you (Mobs.happyShown); a heart on a tame one
     if(m.def.livestock && view){
         const w = Math.max(18, s * 1.6), bx = x - w / 2, by = y - s - (m.hp < m.def.hp ? 16 : 10);
@@ -14828,6 +17733,96 @@ function drawMob(m, view = null){
         }
         if(m.tame) drawTinyHeart(x + s * 0.8, y - s * 0.75, 8);
     }
+}
+/**
+ * What a creature wears and carries over its body (its spec's `marks`, in its `accent` color): crown, horns, cape, staff
+ * (a glowing orb on top), paint (war paint), mask, feathers, shield, spear, hood, wings. x, y = its body's center, (fx, fy)
+ * where it faces, (px, py) its left side (its right hand is on -p). layer 'under' = what hangs behind its body (cape,
+ * wings: drawn before it), 'over' = the rest (drawn after it).
+ */
+const MARKS_UNDER = ['cape', 'wings'];
+function drawMobMarks(m, x, y, s, fx, fy, px, py, t, layer = 'over'){
+    const d = m.def, marks = m.queen || m.matriarch ? [...(d.marks || []), 'crown'] : d.marks;   // (a queen wears a crown)
+    if(!marks || !marks.length) return;
+    const acc = d.accent || '#c0392b', hx = x + fx * s * 0.3, hy = y + fy * s * 0.3;   // about where its head is
+    const at = (f, side) => ({ x: x + fx * s * f + px * s * side, y: y + fy * s * f + py * s * side });
+    for(const k of marks) if(MARKS_UNDER.includes(k) === (layer === 'under')) switch(k){
+        case 'cape': {   // from its shoulders down its back, flaring out and swaying a little
+            const sw = Math.sin(t * 3 + m.bob) * 0.07, c = color(acc);
+            stroke(shade(acc, -0.4)); strokeWeight(1); fill(c);
+            const a = at(0.1, 0.42), b = at(0.1, -0.42), e = at(-0.9, -0.6 + sw), f = at(-0.9, 0.6 + sw);
+            quad(a.x, a.y, b.x, b.y, e.x, e.y, f.x, f.y);
+            break;
+        }
+        case 'wings': {   // small leathery wings on its back
+            noStroke(); fill(shade(acc, -0.25));
+            for(const side of [-1, 1]){ const r = at(-0.1, 0.25 * side), tip = at(-0.55, 0.95 * side), low = at(-0.65, 0.35 * side); triangle(r.x, r.y, tip.x, tip.y, low.x, low.y); }
+            break;
+        }
+        case 'shield': {   // round, on its left arm
+            const c = at(0.2, 0.62);
+            stroke('#4a3220'); strokeWeight(1.2); fill('#8a6a3a'); circle(c.x, c.y, s * 0.6);
+            noStroke(); fill(acc); circle(c.x, c.y, s * 0.2);
+            break;
+        }
+        case 'spear': {   // a long spear in its right hand
+            const h = at(0.3, -0.55), tip = { x: h.x + fx * s * 1.35, y: h.y + fy * s * 1.35 };
+            stroke('#6b4a2a'); strokeWeight(2.2); line(h.x - fx * s * 0.3, h.y - fy * s * 0.3, tip.x, tip.y);
+            noStroke(); fill('#c8c8d0');
+            triangle(tip.x + fx * s * 0.28, tip.y + fy * s * 0.28, tip.x + px * s * 0.09, tip.y + py * s * 0.09, tip.x - px * s * 0.09, tip.y - py * s * 0.09);
+            break;
+        }
+        case 'staff': {   // in its left hand, a glowing orb on top
+            const h = at(0.25, 0.6), top = { x: h.x + fx * s * 0.85, y: h.y + fy * s * 0.85 }, glow = color(acc);
+            stroke('#5a3d26'); strokeWeight(2.4); line(h.x - fx * s * 0.35, h.y - fy * s * 0.35, top.x, top.y);
+            glow.setAlpha(70 + 40 * Math.sin(t * 4 + m.bob)); noStroke(); fill(glow); circle(top.x, top.y, s * 0.55);
+            fill(acc); circle(top.x, top.y, s * 0.24);
+            break;
+        }
+        case 'hood': {   // over the back of its head
+            noStroke(); fill(shade(acc, -0.35));
+            arc(hx, hy, s * 0.7, s * 0.7, m.facing + Math.PI / 2, m.facing + Math.PI * 1.5, CHORD);
+            break;
+        }
+        case 'crown': {   // a ring of gold points
+            noFill(); stroke('#d9a628'); strokeWeight(2.2); circle(hx, hy, s * 0.55);
+            noStroke(); fill('#ffd23a');
+            for(let i = 0; i < 5; i++){
+                const a = m.facing + i * Math.PI * 2 / 5, cx = hx + Math.cos(a) * s * 0.27, cy = hy + Math.sin(a) * s * 0.27;
+                triangle(cx + Math.cos(a + 1.6) * 2.5, cy + Math.sin(a + 1.6) * 2.5, cx - Math.cos(a + 1.6) * 2.5, cy - Math.sin(a + 1.6) * 2.5, cx + Math.cos(a) * 5, cy + Math.sin(a) * 5);
+            }
+            break;
+        }
+        case 'horns': {   // curving out from the sides of its head
+            stroke('#e8dcc0'); strokeWeight(3);
+            for(const side of [-1, 1]){ const a = { x: hx + px * s * 0.2 * side, y: hy + py * s * 0.2 * side }; line(a.x, a.y, a.x + px * s * 0.28 * side - fx * s * 0.18, a.y + py * s * 0.28 * side - fy * s * 0.18); }
+            break;
+        }
+        case 'paint': {   // war paint: stripes across its head and shoulders
+            stroke(acc); strokeWeight(2);
+            for(const side of [-1, 1]){ const a = at(0.05, 0.5 * side), b = at(0.3, 0.72 * side); line(a.x, a.y, b.x, b.y); }
+            line(hx - px * s * 0.18, hy - py * s * 0.18, hx + px * s * 0.18, hy + py * s * 0.18);
+            break;
+        }
+        case 'mask': {   // a carved wooden mask over its face
+            const c = { x: hx + fx * s * 0.12, y: hy + fy * s * 0.12 };
+            stroke('#5a3d26'); strokeWeight(1); fill('#c9a46a'); circle(c.x, c.y, s * 0.46);
+            noStroke(); fill(acc); circle(c.x - fx * s * 0.08, c.y - fy * s * 0.08, s * 0.12);
+            fill('#2a1a10'); for(const side of [-1, 1]) circle(c.x + fx * s * 0.08 + px * s * 0.1 * side, c.y + fy * s * 0.08 + py * s * 0.1 * side, 2.6);
+            break;
+        }
+        case 'feathers': {   // a few feathers sticking up from the back of its head
+            stroke(shade(acc, -0.3)); strokeWeight(1); fill(acc);
+            for(const side of [-1, 0, 1]){ const b = { x: hx - fx * s * 0.2 + px * s * 0.1 * side, y: hy - fy * s * 0.2 + py * s * 0.1 * side }; ellipse(b.x - fx * s * 0.22 + px * s * 0.06 * side, b.y - fy * s * 0.22 + py * s * 0.06 * side, s * 0.18, s * 0.18); }
+            break;
+        }
+    }
+}
+/** A small five-pointed star centered at (x, y), radius r (an evolved creature's tier). */
+function drawTinyStar(x, y, r){
+    beginShape();
+    for(let i = 0; i < 10; i++){ const a = -Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? r * 0.45 : r; vertex(x + Math.cos(a) * rr, y + Math.sin(a) * rr); }
+    endShape(CLOSE);
 }
 /** A small pink heart centered at (x, y), `size` px wide (a tame animal's mark). */
 function drawTinyHeart(x, y, size){
@@ -14842,8 +17837,37 @@ function drawTinyHeart(x, y, size){
 function drawCombatFx(){
     const now = performance.now(), cam = World.camera;
     for(const f of Mobs.fx){
-        const k = (now - f.t0) / f.dur;
-        if(f.kind === 'arrow' ? !cam.inRenderRange(f.x0 + (f.x1 - f.x0) * k, f.y0 + (f.y1 - f.y0) * k, 20) : !cam.inRenderRange(f.x, f.y, 40)) continue;   // outside the render range
+        const k = (now - f.t0) / f.dur, flies = f.kind === 'arrow' || f.kind === 'bolt';
+        if(f.kind === 'slam'){ drawSlamFx(f, k); continue; }   // (cells: drawn wherever they are)
+        if(flies ? !cam.inRenderRange(f.x0 + (f.x1 - f.x0) * k, f.y0 + (f.y1 - f.y0) * k, 20) : !cam.inRenderRange(f.x, f.y, (f.r || 0) + 40)) continue;   // outside the render range
+        if(f.kind === 'bolt'){   // a ball of magic / spit / web, with a short trail
+            const bx = f.x0 + (f.x1 - f.x0) * k, by = f.y0 + (f.y1 - f.y0) * k, c = color(f.color);
+            noStroke();
+            for(let j = 3; j >= 1; j--){ const tk = Math.max(0, k - j * 0.06); c.setAlpha(60 + 30 * (3 - j)); fill(c); circle(f.x0 + (f.x1 - f.x0) * tk, f.y0 + (f.y1 - f.y0) * tk, 5 + 2 * (3 - j)); }
+            c.setAlpha(255); fill(c); circle(bx, by, 9); fill(255, 255, 255, 200); circle(bx, by, 4);
+            continue;
+        }
+        if(f.kind === 'heal'){   // little crosses rising
+            const c = color(f.color); c.setAlpha(230 * (1 - k)); stroke(c); strokeWeight(2);
+            for(const j of [-1, 0, 1]){ const cx = f.x + j * 10, cy = f.y - 8 - k * 26 - Math.abs(j) * 6; line(cx - 3, cy, cx + 3, cy); line(cx, cy - 3, cx, cy + 3); }
+            continue;
+        }
+        if(f.kind === 'ring'){   // a war cry / howl spreading out
+            const c = color(f.color); c.setAlpha(200 * (1 - k)); noFill(); stroke(c); strokeWeight(3 * (1 - k) + 1);
+            circle(f.x, f.y, 2 * (f.r || 120) * k);
+            continue;
+        }
+        if(f.kind === 'evolve'){   // rising sparks in a spiral around it, and a ring
+            const c = color(f.color); noStroke();
+            for(let j = 0; j < 8; j++){ const a = j * Math.PI / 4 + k * 6, r = 14 + 10 * k; c.setAlpha(255 * (1 - k)); fill(c); circle(f.x + Math.cos(a) * r, f.y + Math.sin(a) * r * 0.6 - k * 30, 4 * (1 - k) + 1.5); }
+            noFill(); stroke(255, 255, 255, 180 * (1 - k)); strokeWeight(2); circle(f.x, f.y, 20 + 40 * k);
+            continue;
+        }
+        if(f.kind === 'dash' || f.kind === 'splash'){   // a rush starting: a burst of streaks; water thrown: droplets
+            const c = color(f.color); c.setAlpha(220 * (1 - k)); stroke(c); strokeWeight(2);
+            for(let j = 0; j < 7; j++){ const a = j * Math.PI * 2 / 7, r0 = 6 + 14 * k, r1 = r0 + 8; line(f.x + Math.cos(a) * r0, f.y + Math.sin(a) * r0, f.x + Math.cos(a) * r1, f.y + Math.sin(a) * r1); }
+            continue;
+        }
         if(f.kind === 'arrow'){
             const x = f.x0 + (f.x1 - f.x0) * k, y = f.y0 + (f.y1 - f.y0) * k, a = Math.atan2(f.y1 - f.y0, f.x1 - f.x0);
             const tex = f.item && Textures.pick(f.item);   // the arrow item's texture (pointing right = angle 0)
@@ -14864,6 +17888,49 @@ function drawCombatFx(){
         }
     }
 }
+/** A telegraphed attack landing (a slam, a fire breath): its cells flash. */
+function drawSlamFx(f, k){
+    const c = color(f.color);
+    for(const i of f.cells){
+        const { x, y } = cellXY(i), w = Theaya.zone.toWorld(x, y);
+        if(!World.camera.inRenderRange(w.x, w.y, HEX_W)) continue;
+        const poly = Theaya.zone.cellPolygon(x, y);
+        c.setAlpha(170 * (1 - k)); noStroke(); fill(c);
+        beginShape(); for(const p of poly) vertex(p.x, p.y); endShape(CLOSE);
+    }
+}
+/**
+ * Telegraphed attacks being wound up (MobSkills 'cone': the orc's slam, a fire breath, a ghost's wail): the cells they'll
+ * land on glow red, brighter as the moment comes, so you can step out of them. Drawn under the creatures.
+ */
+function drawWindups(){
+    const cam = World.camera;
+    for(const m of Mobs.list){
+        const w = m.windup;
+        if(!w || !cam.inRenderRange(m.px, m.py, HEX_W * 4)) continue;
+        const k = Math.max(0, Math.min(1, 1 - (w.until - Mobs.now) / Math.max(0.05, w.s.windup ?? 0.6))), c = color(w.s.color || '#ff5a3a');
+        for(const i of w.cells){
+            const { x, y } = cellXY(i), poly = Theaya.zone.cellPolygon(x, y);
+            c.setAlpha(50 + 110 * k); noStroke(); fill(c);
+            beginShape(); for(const p of poly) vertex(p.x, p.y); endShape(CLOSE);
+            c.setAlpha(200); noFill(); stroke(c); strokeWeight(1.5);
+            beginShape(); for(const p of poly) vertex(p.x, p.y); endShape(CLOSE);
+        }
+    }
+}
+/** Your afflictions around you (Afflict): drops of blood, flames, frost, a web. World space. */
+function drawAfflictions(){
+    const fx = player.effects;
+    if(!fx || !Object.keys(fx).length) return;
+    const p = player.transform.position, t = performance.now() / 1000;
+    noStroke();
+    if(fx.bleed){ fill(200, 30, 40, 200); for(let j = 0; j < 3; j++){ const ph = (t * 0.9 + j / 3) % 1; circle(p.x + (j - 1) * 7, p.y - 6 + ph * 18, 3.2 * (1 - ph) + 1); } }
+    if(fx.burn){ for(let j = 0; j < 4; j++){ const ph = (t * 1.6 + j / 4) % 1; fill(255, 150 - 90 * ph, 40, 220 * (1 - ph)); circle(p.x + Math.sin(j * 1.7 + t * 3) * 9, p.y - 4 - ph * 26, 6 * (1 - ph) + 1.5); } }
+    if(fx.stun){ noStroke(); fill(255, 215, 94, 230); for(let j = 0; j < 3; j++){ const a = t * 4 + j * Math.PI * 2 / 3; drawTinyStar(p.x + Math.cos(a) * 12, p.y - 24 + Math.sin(a) * 4, 3.5); } }   // dizzy stars
+    if(fx.chill){ noFill(); stroke(160, 220, 255, 150); strokeWeight(2); circle(p.x, p.y, 34 + 3 * Math.sin(t * 3)); }
+    if(fx.root){ stroke(240, 240, 240, 200); strokeWeight(1); for(let j = 0; j < 6; j++){ const a = j * Math.PI / 3; line(p.x, p.y + 6, p.x + Math.cos(a) * 18, p.y + 6 + Math.sin(a) * 9); } noFill(); ellipse(p.x, p.y + 6, 22, 11); ellipse(p.x, p.y + 6, 34, 17); }
+    if(fx.weaken){ noFill(); stroke(190, 140, 255, 140); strokeWeight(1.5); circle(p.x, p.y - 2, 28 + 4 * Math.sin(t * 5)); }
+}
 const mobLayer = {
     id: 'theaya_mobs', scenes: [SCENE_ID], layer: 6, deleted: false, tags: [],
     render(){
@@ -14872,8 +17939,10 @@ const mobLayer = {
         resetDrawModes();
         // only the creatures in the render range are drawn (and their textures picked); the rest still move, think and fight (Mobs.tick)
         const cam = World.camera;
+        drawWindups();   // (under the creatures: where a slam is about to land)
         // (what the livestock happiness bars go by: Mobs.happyShown. Played by touch nothing is pointed at)
-        const view = { pc: playerCell(), held: heldItem(), hover: MobileUI.hoverless() ? null : Mobs.nearPoint(mouse.x, mouse.y) };
+        const view = { pc: playerCell(), held: heldItem(), hover: MobileUI.hoverless() ? null : Mobs.nearPoint(mouse.x, mouse.y),
+                       allExp: Settings.evolveBars() };   // (every evolution bar shows: Settings > Display)
         for(const m of Mobs.list){
             if(!cam.inRenderRange(m.px, m.py, m.def.size * 2)) continue;
             drawMob(m, view);
@@ -14881,6 +17950,7 @@ const mobLayer = {
         // the creature you're fighting
         const c = Act.combat;
         if(c && c.mob.alive){ noFill(); stroke(255, 90, 74, 200); strokeWeight(2); circle(c.mob.px, c.mob.py, c.mob.def.size * 2.2); }
+        drawAfflictions();   // bleeding, burning... on you
         drawCombatFx();
         drawFishingLine();
         pop();
@@ -15059,7 +18129,7 @@ const skyLayer = {
     },
     _darkness(){
         const pcD = playerCell(), iD = pcD ? cellIndex(pcD.x, pcD.y) : -1, inCaveD = iD >= 0 && Theaya.biome[iD] === 'cave' && !isFoundation(iD);
-        const dark = Math.min(0.82, (1 - Clock.light()) * 0.74 + (inCaveD ? 0 : Weather.param('darkness', 0)));   // storm clouds don't darken a cave (a foundation laid in one: they do, as on any foundation)
+        const dark = Math.min(0.82, (1 - Clock.light()) * 0.74 + (inCaveD ? 0 : Weather.darkness()));   // storm clouds don't darken a cave (a foundation laid in one: they do, as on any foundation)
         // caves stay dark in daytime too: find the cave cells on screen
         const zone = Theaya.zone, cam = World.camera.getBounds(HEX_W), caves = [], outside = [];
         // standing in a cave: the world outside it fades toward black, more the deeper in you are (and fades back in when you leave)
@@ -16601,6 +19671,13 @@ function drawItemIcon(item, cx, cy, s){
             noStroke(); fill('#e0c060'); circle(cx + r * 0.36, cy + r * 0.03, r * 0.22);
             break;
         }
+        case 'anvil': {   // like the placed block: an anvil on a stump
+            fill('#7a5532'); rect(cx - r * 0.3, cy + r * 0.05, r * 0.6, r * 0.55, 2);
+            fill(col); stroke(shade(col, -0.5)); strokeWeight(1.2);
+            beginShape(); vertex(cx - r * 0.8, cy - r * 0.45); vertex(cx + r * 0.45, cy - r * 0.45); vertex(cx + r * 0.85, cy - r * 0.28); vertex(cx + r * 0.45, cy - r * 0.12);
+            vertex(cx + r * 0.25, cy - r * 0.12); vertex(cx + r * 0.25, cy + r * 0.1); vertex(cx - r * 0.35, cy + r * 0.1); vertex(cx - r * 0.35, cy - r * 0.12); vertex(cx - r * 0.7, cy - r * 0.18); endShape(CLOSE);
+            break;
+        }
         case 'heart_stone': {   // like the placed block: a stone plinth with a glowing heart crystal on top
             const ac = look.accent || '#e0506e';
             fill(shade(col, -0.15)); rect(cx - r * 0.62, cy + r * 0.14, r * 1.24, r * 0.5, 3);
@@ -16716,6 +19793,33 @@ function drawItemIcon(item, cx, cy, s){
             vertex(cx + r * 0.55, cy); vertex(cx + r * 0.75, cy + r * 0.5); vertex(cx + r * 0.1, cy + r * 0.4); vertex(cx - r * 0.3, cy + r * 0.6); vertex(cx - r * 0.5, cy + r * 0.1); endShape(CLOSE);
             if(look.accent){ noStroke(); fill(look.accent + '55'); ellipse(cx, cy, r * 0.9, r * 0.5); }
             break;
+        case 'jelly': {   // a wobbly see-through dome of jelly, a darker heart and a shine (slime jelly)
+            const c = color(col); c.setAlpha(215); fill(c); stroke(dk);
+            beginShape();
+            vertex(cx - r * 0.7, cy + r * 0.45);
+            bezierVertex(cx - r * 0.78, cy - r * 0.2, cx - r * 0.35, cy - r * 0.62, cx, cy - r * 0.56);
+            bezierVertex(cx + r * 0.35, cy - r * 0.62, cx + r * 0.78, cy - r * 0.2, cx + r * 0.7, cy + r * 0.45);
+            endShape(CLOSE);
+            noStroke(); fill(shade(col, -0.22)); ellipse(cx + r * 0.05, cy + r * 0.12, r * 0.5, r * 0.32);
+            fill(255, 255, 255, 160); ellipse(cx - r * 0.3, cy - r * 0.2, r * 0.3, r * 0.17);
+            break;
+        }
+        case 'fertilizer': {   // a tied sack, a green sprout on it
+            fill(col); stroke(dk);
+            beginShape(); vertex(cx - r * 0.55, cy + r * 0.62); vertex(cx - r * 0.62, cy - r * 0.05); vertex(cx - r * 0.25, cy - r * 0.42);
+            vertex(cx + r * 0.25, cy - r * 0.42); vertex(cx + r * 0.62, cy - r * 0.05); vertex(cx + r * 0.55, cy + r * 0.62); endShape(CLOSE);
+            stroke(shade(col, -0.4)); line(cx - r * 0.3, cy - r * 0.42, cx + r * 0.3, cy - r * 0.42);
+            noStroke(); fill(look.accent || '#8fbf4a'); ellipse(cx - r * 0.12, cy + r * 0.05, r * 0.3, r * 0.16); ellipse(cx + r * 0.14, cy - r * 0.02, r * 0.3, r * 0.16);
+            stroke(look.accent || '#8fbf4a'); strokeWeight(1.5); line(cx, cy + r * 0.3, cx, cy);
+            break;
+        }
+        case 'balloon': {   // a round rubber balloon full of water, a knot at the bottom and a shine
+            const c = color(col); c.setAlpha(225); fill(c); stroke(dk);
+            ellipse(cx, cy - r * 0.1, r * 1.25, r * 1.35);
+            fill(shade(col, -0.25)); triangle(cx - r * 0.12, cy + r * 0.62, cx + r * 0.12, cy + r * 0.62, cx, cy + r * 0.52);
+            noStroke(); fill(255, 255, 255, 170); ellipse(cx - r * 0.25, cy - r * 0.38, r * 0.28, r * 0.4);
+            break;
+        }
         case 'rubber':
             fill(col); rect(cx - r * 0.6, cy - r * 0.35, r * 1.2, r * 0.7, r * 0.3);
             noStroke(); fill(255, 255, 255, 60); ellipse(cx - r * 0.2, cy - r * 0.15, r * 0.5, r * 0.18);
@@ -16769,10 +19873,7 @@ function drawSlot(x, y, ref, opts = {}){
             fill(255); text(item.count, x + SLOT - 4, y + SLOT - 2);
         }
         const d = item.get('durability');
-        if(d && d.value < d.max){
-            noStroke(); fill(0, 0, 0, 160); rect(x + 5, y + SLOT - 7, SLOT - 10, 3);
-            fill(lerpColor(color('#e04a3a'), color('#5ad15a'), d.value / d.max)); rect(x + 5, y + SLOT - 7, (SLOT - 10) * d.value / d.max, 3);
-        }
+        if(d) drawDurabilityBar(item, d, x + 5, y + SLOT - 7, SLOT - 10, 3);
         const bd = player.bandageCd > 0 && item.get('bandage');
         if(bd){   // cooling down: a shade that shrinks, and the seconds left
             noStroke(); fill(18, 22, 30, 170); const sh = SLOT * Math.min(1, player.bandageCd / bd.cooldown); rect(x, y + SLOT - sh, SLOT, sh, 7);
@@ -16799,11 +19900,22 @@ function drawStats(){
     if(rate > 0) extra.push([T('hud.starving', { rate: rate.toFixed(2) }), '#ff8a7a']);
     if(isSneaking()) extra.push([T('hud.sneaking', { pct: pct(1 - stealthSight(skillLevel('hunter'))) }), '#c9a86a']);
     if(p.poison) extra.push([T('hud.poisoned', { rate: p.poison.dps.toFixed(1), secs: Math.ceil(p.poison.left) }), '#c6ff6a']);
-    if(p.regenBuff) extra.push([T('hud.wellFed', { rate: p.regenBuff.rate.toFixed(1), secs: Math.ceil(p.regenBuff.left) }), '#ff9ac0']);
+    extra.push(...Afflict.hud());   // bleeding, burning, chilled, stuck, hexed (creatures' special attacks)
+    if(p.regenBuff) extra.push([T('hud.wellFed', { rate: p.regenBuff.rate.toFixed(1) }), '#ff9ac0']);
     if(def > 0) extra.push([T('hud.armor', { def, pct: Math.round(100 - 100 * ARMOR_SCALE / (ARMOR_SCALE + def)) }), '#bcd6ff']);
     const bottom = 12 + 140 + extra.length * 18;
     panel(12, 12, 248, 140 + extra.length * 18);
-    statBar(24, 24, 150, T('hud.health'), p.health, p.maxHealth, '#e05555');
+    // a Despair world (one life): the health bar is darker, and trembles when it gets low (DESPAIR_HUD)
+    const H = DESPAIR_HUD, hk = p.maxHealth > 0 ? Math.max(0, p.health / p.maxHealth) : 1;
+    let jx = 0, jy = 0;
+    if(Despair.on && hk < H.shakeBelow){
+        const a = H.shakeMin + (H.shakeMax - H.shakeMin) * (1 - hk / H.shakeBelow), t = performance.now() / 1000 * H.shakeSpeed;
+        jx = a * (0.6 * Math.sin(t * 2.3) + 0.4 * Math.sin(t * 5.1 + 1));
+        jy = a * (0.6 * Math.sin(t * 1.9 + 2) + 0.4 * Math.sin(t * 4.3 + 4)) * 0.6;
+    }
+    push(); translate(jx, jy);
+    statBar(24, 24, 150, T('hud.health'), p.health, p.maxHealth, Despair.on ? H.health : '#e05555');
+    pop();
     statBar(24, 46, 150, T('hud.hunger'), p.hunger, 100, '#e0a040', p.satruation, R.hunger.threshold);
     statBar(24, 68, 150, T('hud.thirst'), p.thirst, 100, '#4aa3ff', 0, R.thirst.threshold);
     // experience: the bar fills toward the next level
@@ -16825,6 +19937,37 @@ function drawStats(){
         .map(([x, y, w, h]) => Smaller.cur ? Smaller.rect({ x, y, w, h }, Smaller.cur) : { x, y, w, h });
     return bottom;   // y of the panel's bottom edge
 }
+/**
+ * A Despair world below DESPAIR_HUD.flashBelow health: the screen's edges pulse red, faster and stronger the lower it gets
+ * (hudLayer.render draws it first, so the HUD stays on top). An ellipse the screen's shape: clear in the middle, red from
+ * `flashInner` of the way to the edge outward. Not while paused or on the game over screen. Its beat is counted per frame
+ * (phase), so a change in health changes its speed without a jump.
+ */
+const DespairFlash = {
+    phase: 0,
+    _at: 0,
+    draw(){
+        const H = DESPAIR_HUD, p = player, k = p.maxHealth > 0 ? Math.max(0, p.health / p.maxHealth) : 1;
+        const now = performance.now(), dt = Math.min(0.1, (now - (this._at || now)) / 1000);
+        this._at = now;
+        if(!Despair.on || Despair.over || GameUI.paused || k >= H.flashBelow){ this.phase = 0; return; }
+        const low = 1 - k / H.flashBelow;   // 0 at flashBelow .. 1 at no health left
+        this.phase = (this.phase + dt / (H.flashPeriod[0] + (H.flashPeriod[1] - H.flashPeriod[0]) * low)) % 1;
+        const pulse = Math.pow(Math.sin(Math.PI * this.phase), 2);   // a smooth beat: 0 -> 1 -> 0
+        const a = (H.flashAlpha[0] + (H.flashAlpha[1] - H.flashAlpha[0]) * low) * (0.25 + 0.75 * pulse);
+        const [r, g, b] = H.flashColor, ctx = drawingContext, outer = Math.SQRT2;   // (the corners are SQRT2 out)
+        ctx.save();
+        ctx.translate(width / 2, height / 2);
+        ctx.scale(width / 2, height / 2);   // a unit circle is now the ellipse touching the screen's sides
+        const grad = ctx.createRadialGradient(0, 0, H.flashInner, 0, 0, outer);
+        grad.addColorStop(0, `rgba(${r},${g},${b},0)`);
+        grad.addColorStop((1 - H.flashInner) / (outer - H.flashInner), `rgba(${r},${g},${b},${a})`);   // full at the sides' middle
+        grad.addColorStop(1, `rgba(${r},${g},${b},${a})`);
+        ctx.fillStyle = grad;
+        ctx.fillRect(-1, -1, 2, 2);
+        ctx.restore();
+    },
+};
 /** The level-up pick: three cards over a dimmed world. Click one or press 1 / 2 / 3. */
 /** A coloured button for the item menu / confirm pop-up. */
 function colorButton(x, y, w, h, label, enabled, onClick, base){
@@ -17282,7 +20425,8 @@ function drawFarmlandPanel(s, b, L){
     const seedlings = farmSeedlings(b), byK = {};
     for(const e of seedlings) byK[e.k] = e;
     const crop = farmCrop(b);
-    panel(L.x, L.y, L.w, L.h, nameOf('farmland') + (crop ? T('farmPanel.crop', { crop: nameOf(crop) }) : ''));
+    panel(L.x, L.y, L.w, L.h, nameOf('farmland') + (crop ? T('farmPanel.crop', { crop: nameOf(crop) }) : '')
+        + (fertilized(b) ? T('farmPanel.fertilized', { t: Clock.speed > 0 ? mmss((b.fertUntil - Clock.elapsed) / Clock.speed) : '--' }) : ''));   // (fertilizer: real time left)
     noStroke(); fill(170); textSize(11); textAlign(RIGHT, TOP); text(stationCloseText(), L.x + L.w - 42, L.y + 13);
     const top = L.y + 40, row = SLOT + SLOT_GAP, wx = L.x + 16 + FARM.slots * row + 22;
     fill(200); textSize(11); textAlign(LEFT, TOP);
@@ -17363,6 +20507,56 @@ function drawBarrelPanel(s, b, L){
     });
 }
 
+/**
+ * An item's durability bar (slots, the anvil): what's left, the part used up dark, and the max it lost to repairs red at
+ * the end (Anvil.baseMax, ANVIL.wear). Drawn only when it's damaged or worn.
+ */
+function drawDurabilityBar(item, d, x, y, w, h){
+    const base = Math.max(d.max, Anvil.baseMax(item));
+    if(d.value >= d.max - 1e-6 && d.max >= base - 1e-6) return;
+    noStroke(); fill(0, 0, 0, 160); rect(x, y, w, h);
+    fill(lerpColor(color('#e04a3a'), color('#5ad15a'), d.value / d.max)); rect(x, y, w * d.value / base, h);
+    if(d.max < base - 1e-6){ fill('#b8282a'); rect(x + w * d.max / base, y, w * (1 - d.max / base), h); }
+}
+/** The anvil's panel: the item, its bar, its material and the repair buttons; a second one of it to combine. */
+function drawAnvilPanel(s, b, L){
+    panel(L.x, L.y, L.w, L.h, STATION_TITLES[s.kind]);
+    noStroke(); fill(170); textSize(11); textAlign(RIGHT, TOP); text(stationCloseText(), L.x + L.w - 42, L.y + 13);
+    let y = L.y + 40;
+    fill(150); textSize(10.5); textAlign(LEFT, TOP); text(T('anvil.blurb', { pct: Math.round(ANVIL.wear * 100) }), L.x + 16, y, L.w - 32); y += 48;
+    const it = b.anvil.getSlot(0), d = it && it.get('durability');
+    fill(200); textSize(11); text(T('anvil.item'), L.x + 16, y);
+    drawSlot(L.x + 16, y + 16, slotRef(b.anvil, 0));
+    const bx = L.x + 16 + SLOT + 14, bw = L.w - 32 - SLOT - 14;
+    if(it){
+        fill(235); textSize(12.5); text(nameOf(it.id), bx, y + 16);
+        drawDurabilityBar(it, d, bx, y + 36, bw, 8);
+        if(d.value >= d.max - 1e-6 && d.max >= Anvil.baseMax(it) - 1e-6){ noStroke(); fill('#5ad15a'); rect(bx, y + 36, bw, 8); }
+        fill(200); textSize(10.5);
+        const worn = Anvil.baseMax(it) - d.max;
+        text(T('tip.durability', { v: Math.ceil(d.value), max: Math.round(d.max) }) + (worn >= 1 ? T('tip.durabilityWorn', { n: Math.round(worn) }) : ''), bx, y + 48);
+    } else { fill(140); textSize(11); text(T('anvil.empty'), bx, y + 24, bw); }
+    y += 16 + SLOT + 16;
+    // repair with its material
+    const m = it && Anvil.material(it), have = m ? player.inventory.countOf(m.key) : 0, full = it ? Anvil.unitsToFull(it) : 0;
+    noStroke(); fill(255, 255, 255, 12); rect(L.x + 10, y, L.w - 20, 64, 6);
+    fill(220); textSize(11.5); textAlign(LEFT, TOP);
+    if(m){
+        fitLine(T('anvil.material', { name: Recipe.label(m.key), n: Math.round(Anvil.perUnit(it)), have }), L.x + 18, y + 8, L.w - 36);
+        fill(full ? '#bcd6ff' : '#8fe39a'); textSize(10.5);
+        text(full ? T('anvil.toFull', { n: full }) : T('anvil.full'), L.x + 18, y + 26);
+    } else { fill(150); text(T('anvil.noItem'), L.x + 18, y + 8); }
+    button(L.x + 18, y + 40 - 2, 130, 22, T('anvil.repairOne'), !!full && have >= 1, () => Anvil.repair(b, 1), true);
+    button(L.x + 156, y + 40 - 2, 160, 22, T('anvil.repairAll', { n: Math.min(full, have) }), !!full && have >= 1, () => Anvil.repair(b, Infinity), true);
+    y += 74;
+    // or combine with a second one
+    fill(200); textSize(11); textAlign(LEFT, TOP); text(T('anvil.second'), L.x + 16, y);
+    drawSlot(L.x + 16, y + 16, slotRef(b.anvil, 1));
+    const c = b.anvil.getSlot(1), ok = Anvil.canCombine(it, c);
+    fill(c && it && c.id !== it.id ? '#ff8a7a' : 160); textSize(10.5);
+    text(c && it && c.id !== it.id ? T('anvil.notSame') : T('anvil.combineInfo', { pct: Math.round(ANVIL.combineBonus * 100) }), bx, y + 18, bw - 110);
+    button(L.x + L.w - 112, y + 16 + SLOT / 2 - 11, 96, 22, T('anvil.combine'), ok, () => Anvil.combine(b), true);
+}
 /** The heart stone panel: spawn point, what it's repairing, and the radius / speed upgrades with their costs. */
 function drawHeartStonePanel(s, b, L){
     const st = heartStats(b), H = HEART_STONE, i = cellIndex(s.x, s.y), home = Theaya.home === i;
@@ -17531,7 +20725,7 @@ function drawWheel(){
     const opts = wl.options, n = opts.length;
     // center: what's in the cell
     const def = blockDefAt(wl.x, wl.y), g = groundAt(wl.x, wl.y);
-    const title = def ? def.name : g ? g.name : '';
+    const title = def ? def.name : g ? groundName(wl.x, wl.y) : '';
     textSize(12); const tw = textWidth(title) + 16;
     const titleBox = { x: cx - tw / 2, y: cy - 11, w: tw, h: 22 };
     // every option's size, then each one placed on its own: it starts on a small ring at its angle, and only
@@ -17603,6 +20797,33 @@ function toastBaseY(){
 }
 /** How many toasts are kept at once: on a mobile device fewer, so they don't pile up over its small screen. */
 const toastsMax = () => MobileUI.active ? 3 : 5;
+/**
+ * While you're truly stunned (Afflict, true_stun: the orcs' slam), a big banner above you (the middle of the screen) says
+ * you can't attack, with a bar for the time left. It pulses, and shakes when you try to attack anyway (Afflict.tryAttack).
+ */
+function drawStunBanner(){
+    const e = player.effects && player.effects.true_stun;
+    if(!e || !(e.left > 0)) return;
+    const now = performance.now(), k = MobileUI.sideScale ? MobileUI.sideScale() : 1;
+    const shake = Math.max(0, 1 - (now - Afflict.blockedAt) / 400), dx = shake * 7 * Math.sin(now / 22);
+    const y = height / 2 - 100 * k;   // (above the player)
+    // as wide as fits between the stats panel and the clock (360 at most, 240 at least)
+    const sr = GameUI.statsRect, cr = GameUI.clockRect, side = Math.max(sr ? sr.x + sr.w : 0, cr ? width - cr.x : 0);
+    const w = Math.max(240, Math.min(360, (width - 2 * side - 16) / k));
+    drawSmaller(k, width / 2, y, () => {
+        const cx = width / 2 + dx, cy = y, h = 96, pulse = 0.5 + 0.5 * Math.sin(now / 140);
+        push();
+        noStroke(); fill(30, 22, 8, 225); rect(cx - w / 2, cy - h / 2, w, h, 16);
+        stroke(255, 225, 74, 150 + 105 * Math.max(pulse, shake)); strokeWeight(3 + 2 * shake); noFill(); rect(cx - w / 2, cy - h / 2, w, h, 16);
+        noStroke(); textAlign(CENTER, CENTER);
+        fill(255, 225, 74); textSize(34); textStyle(BOLD); text(T('stun.banner'), cx, cy - 18);
+        textStyle(NORMAL); fill(255, 244, 210); textSize(15); text(T('stun.bannerSub', { secs: e.left.toFixed(1) }), cx, cy + 14);
+        const bw = w - 40, f = Math.max(0, Math.min(1, e.left / (Afflict.secs || 2)));
+        fill(80, 62, 20); rect(cx - bw / 2, cy + 32, bw, 6, 3);
+        fill(255, 225, 74); rect(cx - bw / 2, cy + 32, bw * f, 6, 3);
+        pop();
+    });
+}
 function drawToasts(){
     const now = performance.now();
     const pp = player.transform.position;
@@ -17659,7 +20880,7 @@ function drawHelp(top = 12){
 }
 
 /*
- * The Controls panel (pause menu > Settings > Controls): two pages, picked with the tabs at the top: keyboard & mouse, and
+ * The Key bindings panel (pause menu > Settings > Controls > Key bindings): two pages, picked with the tabs at the top: keyboard & mouse, and
  * controller. Click a bind, then press the new key / mouse button (or controller button) (Binds.listen /
  * Binds.capture). Rows marked `fixed` can't be changed: using a held item and attacking a creature follow the
  * Selection (`move`) bind, and the mouse wheel always changes the hotbar slot. The controller page also has the
@@ -17695,7 +20916,7 @@ function drawControlsBody(x, y, L){
     const { page, columns, rows, colW, w, h, top, rowH, extra } = L;
     panel(x, y, w, h);
     noStroke(); fill(255); textAlign(CENTER, TOP); textStyle(BOLD); textSize(22);
-    text(T('pause.controlsTitle'), x + w / 2, y + 16);
+    text(T('settings.keyBinds'), x + w / 2, y + 16);
     textStyle(NORMAL);
     // the tabs
     const tw = 200;
@@ -17875,6 +21096,45 @@ function drawPausePanel(x, y, w, h, view, buttons){
 /** A pause menu button's height (the Game Data options are a little shorter). */
 function pauseButtonH(b){ return b[3] && b[3].sub ? 30 : 34; }
 
+/* ----- Game over: a Despair world has fallen (Despair, section 1). The world stands still behind it; Main Menu is all
+ * that's left (it waits for the fallen save's online copy first, Despair.saving). ----- */
+function handleGameOverInput(){
+    Keys.update();
+    const hit = uiHit(mouse.rawX, mouse.rawY);
+    if(_wheelInput.dx || _wheelInput.dy) MenuView.wheel(_wheelInput.dx, _wheelInput.dy, Keys.down('key@shift'));
+    _wheelInput.steps = 0; _wheelInput.dx = _wheelInput.dy = 0;
+    if(MenuView.drag){
+        if(Keys.down('mouse@left')) MenuView.dragTo(mouse.rawX, mouse.rawY);
+        else MenuView.drag = null;
+        return;
+    }
+    if(Keys.pressed('mouse@left') && hit && hit.kind === 'menuScroll'){ MenuView.grab(hit, mouse.rawX, mouse.rawY); return; }
+    if(Keys.pressed('mouse@left') && hit && hit.kind === 'button' && hit.enabled !== false) hit.onClick(false);
+}
+function drawGameOver(){
+    const t = Math.min(1, (performance.now() - (Despair.overAt || 0)) / 1400);   // (it fades in)
+    noStroke(); fill(26, 3, 6, 120 + 95 * t); rect(0, 0, width, height);
+    region(0, 0, width, height, { kind:'pauseScreen' });   // nothing under it reacts to the mouse
+    const f = Despair.fallen || {}, w = 440;
+    const sub = f.elsewhere ? T('despair.elsewhere') : f.by ? T('despair.dayBy', { day: f.day ?? 1, name: f.by }) : T('despair.dayOnly', { day: f.day ?? 1 });
+    const body = T('despair.over'), bodyH = settingsHelpLines(body, w - 60, 13) * 18;
+    const h = 150 + bodyH + 60;
+    MenuView.draw('gameover', w, h, (x, y) => {
+        push();
+        drawingContext.globalAlpha = 0.25 + 0.75 * t;
+        noStroke(); fill('#e04848'); textAlign(CENTER, TOP); textStyle(BOLD); textSize(38);
+        text(T('despair.title'), x + w / 2, y + 26);
+        textStyle(NORMAL); fill('#f0c8c0'); textSize(15);
+        text(sub, x + 20, y + 84, w - 40);
+        stroke(224, 72, 72, 90); strokeWeight(1); line(x + 60, y + 124, x + w - 60, y + 124); noStroke();
+        fill(205); textSize(13); textLeading(18);
+        text(body, x + 30, y + 140, w - 60, bodyH + 6);
+        pop();
+        const bw = 220, saving = !!Despair.saving;
+        colorButton(x + (w - bw) / 2, y + h - 54, bw, 36, saving ? T('autosave.saving') : T('pause.mainMenu'), !saving && !Menu.launching, () => relaunch(''), '#6e2a2a');
+    });
+}
+
 /* ----- The slot lists: pause menu > Game Data > Online Save Slots ('save') and Load Save ('load'), and start menu >
  * Load Saved Game ('load'). What's in them and the rules are in SaveSlots (section 8). ----- */
 /** Opens a pause menu slot list: 'save' (Online Save Slots) or 'load' (Load Save). */
@@ -17945,7 +21205,7 @@ function drawSlotCard(x, y, w, id, mode){
         const m = info.meta || {};
         line2 = S.details(Object.assign({ gameVersion: S.versionOf(info) }, m));
         problem = S.problem(info);
-        if(problem){ line3 = T('slots.' + problem, { version: S.versionOf(info) || '?' }); warn = true; }
+        if(problem){ line3 = S.problemText(problem, info); warn = true; }
         else line3 = T(info.legacy ? 'slots.legacy' : 'slots.when', { when: S.when(m.savedAt || info.updatedAt) });
     }
     const b = slotCard(x, y, w, S.name(id), inUse ? T('slots.inUse') : null, line2, line3, warn);
@@ -17967,7 +21227,7 @@ function drawBrowserCard(x, y, w){
     if(m){
         line2 = SaveSlots.details(m);
         problem = SaveSlots.problem(m);
-        if(problem){ line3 = T('slots.' + problem, { version: m.gameVersion || '?' }); warn = true; }
+        if(problem){ line3 = SaveSlots.problemText(problem, m); warn = true; }
         else line3 = T('slots.when', { when: SaveSlots.when(m.savedAt) }) + (!m.legacy && SaveSlots.IDS.includes(m.slot) ? ' · ' + T('slots.linked', { n: SaveSlots.number(m.slot) }) : '');
     }
     const b = slotCard(x, y, w, T('slots.browser'), null, line2, line3, warn);
@@ -17998,21 +21258,172 @@ function drawSlotConfirm(){
     colorButton(x + 28 + bw, by, bw, 34, T('ui.cancel'), true, () => { SaveSlots.confirm = null; }, '#4a5568');
 }
 
-/* ----- Settings (pause menu > Settings): its own menu, the game stays paused while it's open ----- */
+/* ----- Settings (pause menu > Settings): its own menu, the game stays paused while it's open. Saved between visits (see
+ * Settings). Its first page lists the categories (SETTINGS_CATEGORIES, drawSettingsCategories); each opens a page of its
+ * own (GameUI.settingsView = the category's id): General, Display and Controls are lists of rows (SETTINGS_ROWS,
+ * drawSettingsPage), Audio is drawAudioPanel. Controls leads on to the key bindings (settingsView 'binds',
+ * drawControlsPanel). Back and the close bind go up a level (settingsBack). A new setting is a row in its category's
+ * list: settingToggleRow (on / off), settingChoiceRow (one of a few), settingSliderRow (a SLIDERS entry), or
+ * { h, draw(x, y, w) } of its own. Every page scrolls when it doesn't fit the window (MenuView). ----- */
+const SETTINGS_CATEGORIES = ['general', 'display', 'controls', 'audio'];
+const SETTINGS_W = 440, SETTINGS_PAD = 30;   // a page's width, and its rows' margin on each side
 function openSettings(){ GameUI.settingsOpen = true; GameUI.settingsView = null; }
 function closeSettings(){ GameUI.settingsOpen = false; GameUI.settingsView = null; }   // back to the pause menu
-/** Settings > Controls (drawControlsPanel): opens on the device in use. */
-function openControls(){ GameUI.settingsView = 'controls'; GameUI.controlsPage = Pad.active ? 'controller' : 'keyboard'; }
-function closeControls(){ Binds.cancel(); GameUI.settingsView = null; }   // back to the settings
-/** The settings menu: language, input device, difficulty, the on-screen controls list, and the Audio and Controls panels. Saved between visits, see Settings. */
+/** Up a level: the key bindings go back to the Controls page, a category back to the list, the list to the pause menu. */
+function settingsBack(){
+    const v = GameUI.settingsView;
+    if(v === 'binds') closeControls();
+    else if(v) GameUI.settingsView = null;
+    else closeSettings();
+}
+/** Settings > Controls > Key bindings (drawControlsPanel): on `page` ('keyboard' / 'controller'), else on the device in use. */
+function openControls(page){ GameUI.settingsView = 'binds'; GameUI.controlsPage = page || (Pad.active ? 'controller' : 'keyboard'); }
+function closeControls(){ Binds.cancel(); GameUI.settingsView = 'controls'; }   // back to the Controls page
+/** The settings menu: the category list, or the page that's open. */
 function drawSettingsMenu(){
     noStroke(); fill(6, 8, 14, 185); rect(0, 0, width, height);
     region(0, 0, width, height, { kind:'pauseScreen' });   // nothing under the menu reacts to the mouse
-    if(GameUI.settingsView === 'controls'){ drawControlsPanel(); return; }
-    if(GameUI.settingsView === 'audio'){ drawAudioPanel(); return; }
-    const w = 440, rowH = 40, uiH = 84, devH = 126, diffH = 104, pathH = 100, h = 240 + rowH + uiH + devH + diffH + pathH;   // (the show-controls button: 34 px, where a slider took 78)
-    MenuView.draw('settings', w, h, (x, y) => drawSettingsPanel(x, y, w, h, rowH, devH, diffH, uiH));   // (scrolls when it doesn't fit the window)
+    const v = GameUI.settingsView;
+    if(v === 'binds'){ drawControlsPanel(); return; }
+    if(v === 'audio'){ drawAudioPanel(); return; }
+    if(SETTINGS_ROWS[v]){ drawSettingsPage(v); return; }
+    drawSettingsCategories();
 }
+/** About how many lines `s` wraps to in a box w px wide at text size `size` (for sizing a row before it's drawn). */
+function settingsHelpLines(s, w, size = 10.5){
+    if(!s) return 0;
+    push(); textSize(size); const n = Math.max(1, Math.ceil(textWidth(s) * 1.1 / w)); pop();
+    return n;
+}
+/** The first page: a button per category, with a line under it saying what's in it. */
+function drawSettingsCategories(){
+    const w = SETTINGS_W, bw = w - 2 * SETTINGS_PAD, top = 60;
+    const rows = SETTINGS_CATEGORIES.map(id => {
+        const help = T('settings.cat.' + id + 'Help');
+        return { id, help, h: 40 + 6 + settingsHelpLines(help, bw) * 13 + 14 };
+    });
+    const h = top + rows.reduce((s, r) => s + r.h, 0) + 52;
+    MenuView.draw('settings', w, h, (x, y) => {   // (scrolls when it doesn't fit the window)
+        panel(x, y, w, h);
+        noStroke(); fill(255); textAlign(CENTER, TOP); textStyle(BOLD); textSize(22);
+        text(T('settings.title'), x + w / 2, y + 16);
+        textStyle(NORMAL);
+        let cy = y + top;
+        for(const r of rows){
+            button(x + SETTINGS_PAD, cy, bw, 40, T('settings.cat.' + r.id), true, () => { GameUI.settingsView = r.id; }, true);
+            noStroke(); fill(140); textSize(10.5); textAlign(CENTER, TOP); text(r.help, x + SETTINGS_PAD, cy + 46, bw);
+            cy += r.h;
+        }
+        button(x + SETTINGS_PAD, y + h - 48, bw, 34, T('ui.back'), true, () => closeSettings(), true);
+    });
+}
+/** A category's page (SETTINGS_ROWS[id]): its name, its rows one under the other with a faint line between them, and Back. */
+function drawSettingsPage(id){
+    const rows = SETTINGS_ROWS[id](), w = SETTINGS_W, top = 62;
+    const h = top + rows.reduce((s, r) => s + r.h, 0) + 52;
+    MenuView.draw('settings.' + id, w, h, (x, y) => {   // (scrolls when it doesn't fit the window)
+        panel(x, y, w, h);
+        noStroke(); fill(255); textAlign(CENTER, TOP); textStyle(BOLD); textSize(22);
+        text(T('settings.cat.' + id), x + w / 2, y + 16);
+        textStyle(NORMAL);
+        let cy = y + top;
+        rows.forEach((r, k) => {
+            if(k){ stroke(255, 255, 255, 22); strokeWeight(1); line(x + SETTINGS_PAD, cy - 9, x + w - SETTINGS_PAD, cy - 9); noStroke(); }
+            r.draw(x + SETTINGS_PAD, cy, w - 2 * SETTINGS_PAD);
+            cy += r.h;
+        });
+        button(x + SETTINGS_PAD, y + h - 48, w - 2 * SETTINGS_PAD, 34, T('ui.back'), true, () => settingsBack(), true);
+        if(id === 'general') drawLanguageList();   // (the language drop down's open list, on top of everything)
+    });
+}
+/** A row's name and its help line under it (help w px wide); the help's top is 19 px under the name. */
+function settingLabel(x, y, w, label, help){
+    noStroke(); fill(220); textSize(13); textAlign(LEFT, TOP); text(label, x, y);
+    if(help){ fill(140); textSize(10.5); text(help, x, y + 19, w); }
+}
+/** An on / off row: the name and help on the left, a button on the right (green: on, red: off) that calls flip(). */
+function settingToggleRow(label, help, on, flip){
+    const bw = 96, hw = SETTINGS_W - 2 * SETTINGS_PAD - bw - 14;
+    return {
+        h: Math.max(34, 19 + settingsHelpLines(help, hw) * 13) + 18,
+        draw(x, y, w){
+            settingLabel(x, y, w - bw - 14, label, help);
+            colorButton(x + w - bw, y + 2, bw, 30, T(on ? 'settings.on' : 'settings.off'), true, flip, on ? '#3d7347' : '#8a3434');
+        },
+    };
+}
+/**
+ * A row that picks one of a few: the name, a help line (`help(current)`, so it can say what the picked one does), then a
+ * button per option ([id, name]) with the picked one drawn like a selected tab. `extra` ({ h, draw(x, y, w) }) goes under
+ * the buttons (the input device's "controller connected" line).
+ */
+function settingChoiceRow(label, help, options, current, pick, extra = null){
+    const helpText = help(current), top = 19 + settingsHelpLines(helpText, SETTINGS_W - 2 * SETTINGS_PAD) * 13 + 8;
+    return {
+        h: top + 30 + (extra ? extra.h : 0) + 18,
+        draw(x, y, w){
+            settingLabel(x, y, w, label, helpText);
+            const n = options.length, sw = (w - 8 * (n - 1)) / n;
+            options.forEach(([id, name], k) => {
+                const sx = x + k * (sw + 8), sy = y + top;
+                if(id !== current){ colorButton(sx, sy, sw, 30, name, true, () => pick(id), '#4a5160'); return; }
+                noStroke(); fill('#3d7347'); rect(sx, sy, sw, 30, 6);
+                fill(255); textSize(12); textAlign(CENTER, CENTER); text(name, sx + sw / 2, sy + 16);
+            });
+            if(extra) extra.draw(x, y + top + 38, w);
+        },
+    };
+}
+/** A SLIDERS entry as a row (drawSettingSlider). */
+function settingSliderRow(id, label, help){ return { h: 92, draw: (x, y, w) => drawSettingSlider(id, x, y, w, label, help) }; }
+/** Settings > Controls: the key bindings, a button per device (opens drawControlsPanel on that page). */
+function settingBindsRow(){
+    const help = T('settings.keyBindsHelp');
+    const top = 19 + settingsHelpLines(help, SETTINGS_W - 2 * SETTINGS_PAD) * 13 + 8;
+    return {
+        h: top + 34 + 18,
+        draw(x, y, w){
+            settingLabel(x, y, w, T('settings.keyBinds'), help);
+            const half = (w - 10) / 2;
+            button(x, y + top, half, 34, T('controls.tab.keyboard'), true, () => openControls('keyboard'), true);
+            button(x + half + 10, y + top, half, 34, T('controls.tab.controller'), true, () => openControls('controller'), true);
+        },
+    };
+}
+/** Settings > Controls, under the input device with 'controller' picked: is there a controller to listen to? (Without one the keyboard and mouse stay on.) */
+function padConnectedLine(){
+    if(InputDevice.mode !== 'controller') return null;
+    const on = Pad.connected();
+    const s = on ? T('pad.connected', { name: String(controller.id || '').replace(/\s*\(.*$/, '') || T('pad.generic') }) : T('settings.deviceNoPad');
+    return {
+        h: settingsHelpLines(s, SETTINGS_W - 2 * SETTINGS_PAD) * 13 + 2,
+        draw(x, y, w){ noStroke(); fill(on ? '#8fe39a' : '#ffb070'); textSize(10.5); textAlign(LEFT, TOP); text(s, x, y, w); },
+    };
+}
+/** What each category page holds, built every frame (so the texts follow the language and the rows the settings). */
+const SETTINGS_ROWS = {
+    // General: the language and the difficulty
+    general: () => [
+        { h: 88, draw(x, y, w){ settingLabel(x, y, w, T('settings.language'), T('settings.languageHelp')); drawLanguagePicker(x, y + 38, w); } },   // (its open list is drawn last, on top)
+        { h: 104, draw: (x, y, w) => drawDifficultyPicker(x, y, w) },
+    ],
+    // Display: how big the UI is, and what the HUD and the world show
+    display: () => [
+        settingSliderRow('uiScale', T('settings.uiScale'), T('settings.uiScaleHelp')),
+        settingToggleRow(T('settings.showControls'), T('settings.showControlsHelp'), GameUI.showHelp, () => { GameUI.showHelp = !GameUI.showHelp; }),
+        settingToggleRow(T('settings.pathPreviewName'), T('settings.pathPreviewHelp'), Settings.pathPreview(), () => Settings.toggle('pathPreview')),
+        settingToggleRow(T('settings.evolveBars'), T('settings.evolveBarsHelp'), Settings.evolveBars(), () => Settings.set('evolveBars', !Settings.evolveBars())),
+        settingChoiceRow(T('settings.damageBars'), mode => T('settings.damageBarsHelp.' + mode),
+            Settings.damageBarModes.map(m => [m, T('settings.damageBars.' + m)]), Settings.damageBars(), m => Settings.set('damageBars', m)),
+    ],
+    // Controls: what the game listens to, how clicks on creatures walk, and the key bindings
+    controls: () => [
+        settingChoiceRow(T('settings.inputDevice'), mode => T('settings.deviceHelp.' + mode),
+            InputDevice.modes.map(m => [m, T(InputDevice.labels[m])]), InputDevice.mode, m => InputDevice.set(m), padConnectedLine()),
+        settingToggleRow(T('settings.autoPathName'), T('settings.autoPathHelp'), Settings.autoPath(), () => Settings.toggle('autoPath')),
+        settingBindsRow(),
+    ],
+};
 /**
  * The language drop down (Settings menu): an engine dropDown (male/objects.js) drawn by hand in the panel
  * (inPlace, so it follows the settings menu's scrolling, see MenuView). Its clicks go through the HUD regions
@@ -18023,7 +21434,7 @@ const LanguagePicker = new dropDown(0, 0, 200, 32, {
     options: LANGUAGES.map(l => ({ value: l.id, label: l.label })),
     autoMouse: false, inPlace: true, maxVisible: 6,
     format: { text: { size: 13 } },
-}, 'theaya_hud');   // (not in the game scene: drawn by drawSettingsPanel)
+}, 'theaya_hud');   // (not in the game scene: drawn on Settings > General, SETTINGS_ROWS.general)
 LanguagePicker.on('change', e => Settings.setLanguage(e.value));
 /** The closed button, at (x, y) (top-left). */
 function drawLanguagePicker(x, y, w){
@@ -18048,68 +21459,33 @@ function drawLanguageList(){
         region(r.x, r.y, r.w, r.h, { kind:'button', enabled: true, onClick: () => { dd.select(i, 'mouse'); dd.close(); } });
     }
 }
-/** The settings menu's panel, top-left at (x, y). */
-function drawSettingsPanel(x, y, w, h, rowH, devH, diffH, uiH){
-    panel(x, y, w, h);
-    noStroke(); fill(255); textAlign(CENTER, TOP); textStyle(BOLD); textSize(22);
-    text(T('settings.title'), x + w / 2, y + 16);
-    textStyle(NORMAL);
-    // language
-    fill(220); textSize(13); textAlign(LEFT, TOP); text(T('settings.language'), x + 30, y + 58);
-    fill(140); textSize(10.5); text(T('settings.languageHelp'), x + 30, y + 76);
-    const bx = x + 30, bw = w - 60;
-    drawLanguagePicker(bx, y + 96, bw);   // (its open list is drawn at the end, on top)
-    // UI scale (UiScale): how big the HUD and the menus are
-    const uy = y + 96 + rowH + 8;
-    drawSettingSlider('uiScale', bx, uy, bw, T('settings.uiScale'), T('settings.uiScaleHelp'));
-    // input device (InputDevice): automatic / keyboard & mouse only / controller only; the picked one is drawn like a selected tab
-    const iy = uy + uiH, mode = InputDevice.mode, sw = (bw - 16) / 3;
-    fill(220); noStroke(); textSize(13); textAlign(LEFT, TOP); text(T('settings.inputDevice'), bx, iy);
-    fill(140); textSize(10.5); text(T('settings.deviceHelp.' + mode), bx, iy + 18, bw);
-    InputDevice.modes.forEach((m, k) => {
-        const sx = bx + k * (sw + 8), sy = iy + 50, label = T(InputDevice.labels[m]);
-        if(m !== mode){ colorButton(sx, sy, sw, 30, label, true, () => InputDevice.set(m), '#4a5160'); return; }
-        noStroke(); fill('#3d7347'); rect(sx, sy, sw, 30, 6);
-        fill(255); textSize(12); textAlign(CENTER, CENTER); text(label, sx + sw / 2, sy + 16);
-    });
-    if(mode === 'controller'){   // is there a controller to listen to? (without one the keyboard and mouse stay on)
-        const on = Pad.connected();
-        fill(on ? '#8fe39a' : '#ffb070'); textSize(10.5); textAlign(LEFT, TOP);
-        text(on ? T('pad.connected', { name: String(controller.id || '').replace(/\s*\(.*$/, '') || T('pad.generic') }) : T('settings.deviceNoPad'), bx, iy + 88, bw);
-    }
-    // difficulty (see Difficulty)
-    const fy = iy + devH;
-    drawDifficultyPicker(bx, fy, bw);
-    // the controls list on the HUD's right side (drawHelp): green while it's shown, red while it's hidden
-    const dy = fy + diffH;
-    colorButton(bx, dy, bw, 34, T('settings.showControls'), true, () => { GameUI.showHelp = !GameUI.showHelp; }, GameUI.showHelp ? '#3d7347' : '#8a3434');
-    const half = (bw - 10) / 2;   // (two buttons side by side)
-    // walking and combat: auto-pathing (a creature you click out of reach: walk over to it) and the path preview; green = on
-    const py = dy + 48, onOff = on => T(on ? 'settings.on' : 'settings.off');
-    fill(220); noStroke(); textSize(13); textAlign(LEFT, TOP); text(T('settings.pathing'), bx, py);
-    fill(140); textSize(10.5); text(T('settings.pathingHelp'), bx, py + 18, bw);
-    colorButton(bx, py + 50, half, 30, T('settings.autoPath', { state: onOff(Settings.autoPath()) }), true, () => Settings.toggle('autoPath'), Settings.autoPath() ? '#3d7347' : '#8a3434');
-    colorButton(bx + half + 10, py + 50, half, 30, T('settings.pathPreview', { state: onOff(Settings.pathPreview()) }), true, () => Settings.toggle('pathPreview'), Settings.pathPreview() ? '#3d7347' : '#8a3434');
-    // the Audio and Controls panels, side by side
-    button(bx, y + h - 92, half, 34, T('settings.audio'), true, () => openAudio(), true);
-    button(bx + half + 10, y + h - 92, half, 34, T('pause.controls'), true, () => openControls(), true);
-    button(bx, y + h - 48, bw, 34, T('ui.back'), true, () => closeSettings(), true);
-    drawLanguageList();
-}
 /**
- * The difficulty row (Settings menu, and the start menu's New Game screen): its name, a help line for the picked
- * level, then one button per level with the picked one drawn like a selected tab. y = its top; 88 px tall.
+ * The difficulty row (Settings > General, and the start menu's New Game screen): its name, a help line for the picked
+ * level, then one button per level with the picked one drawn like a selected tab. y = its top; 88 px tall (on the New
+ * Game screen 126: newGame adds Despair's button under the four, Menu.despair, a choice for the world it starts and
+ * never the setting). In a Despair world it shows Despair alone, locked (Difficulty.locked).
  */
-function drawDifficultyPicker(x, y, w){
-    const diff = Difficulty.id, n = Difficulty.levels.length, lw = (w - 8 * (n - 1)) / n;
+function drawDifficultyPicker(x, y, w, newGame = false){
+    const locked = !newGame && Difficulty.locked;
+    const diff = newGame && Menu.despair ? 'despair' : Difficulty.id, n = Difficulty.levels.length, lw = (w - 8 * (n - 1)) / n;
+    const tab = (sx, sy, tw, label, col, edge) => {   // the picked one
+        noStroke(); fill(col); rect(sx, sy, tw, 30, 6);
+        if(edge){ noFill(); stroke(edge); strokeWeight(1.5); rect(sx + 0.75, sy + 0.75, tw - 1.5, 28.5, 6); noStroke(); }
+        fill(255); textSize(12); textAlign(CENTER, CENTER); text(label, sx + tw / 2, sy + 16);
+    };
     fill(220); noStroke(); textSize(13); textAlign(LEFT, TOP); text(T('settings.difficulty'), x, y);
-    fill(140); textSize(10.5); text(T('settings.difficultyHelp.' + diff), x, y + 18, w);
+    fill(locked || diff === 'despair' ? '#d08a80' : 140); textSize(10.5);
+    text(T(locked ? 'settings.difficultyLocked' : 'settings.difficultyHelp.' + diff), x, y + 18, w);
+    if(locked){ tab(x, y + 58, w, T('difficulty.despairLocked'), '#7a1c1c', '#b84a40'); return; }   // nothing else to pick
     Difficulty.levels.forEach((d, k) => {
         const sx = x + k * (lw + 8), sy = y + 58, label = T('difficulty.' + d);
-        if(d !== diff){ colorButton(sx, sy, lw, 30, label, true, () => Difficulty.set(d, true, Menu.active), '#4a5160'); return; }   // (no notice on the start menu)
-        noStroke(); fill('#3d7347'); rect(sx, sy, lw, 30, 6);
-        fill(255); textSize(12); textAlign(CENTER, CENTER); text(label, sx + lw / 2, sy + 16);
+        if(d !== diff){ colorButton(sx, sy, lw, 30, label, true, () => { if(newGame) Menu.despair = false; Difficulty.set(d, true, Menu.active); }, '#4a5160'); return; }   // (no notice on the start menu)
+        tab(sx, sy, lw, label, '#3d7347');
     });
+    if(!newGame) return;
+    const label = T('difficulty.despairButton');   // Despair (one life): a new world's only
+    if(diff === 'despair') tab(x, y + 96, w, label, '#9a2424', '#ff8a7a');
+    else colorButton(x, y + 96, w, 30, label, true, () => { Menu.despair = true; }, '#5c1f1f');
 }
 /**
  * Menu sliders: id ->{ get(), set(v), min, max, step, show(v), done() }. Drag one with the left mouse button (or the
@@ -18129,7 +21505,10 @@ const SLIDERS = {
     padDeadzone: { get: () => Settings.padDeadzone(), set: v => { Settings.data.padDeadzone = Math.round(v * 100) / 100; }, ...Settings.padDeadzoneRange,
                    show: v => T('settings.percent', { n: Math.round(v * 100) }) },
 };
-// Settings > Audio: one per sound tag ('audio.footsteps'), 0..100 % (Settings.audioLevel; TheayaAudio.tags() lists the tags)
+// Settings > Audio: the master volume (the game's loudest, Settings.masterVolume), then one per sound tag ('audio.footsteps'),
+// 0..100 % (Settings.audioLevel; TheayaAudio.tags() lists the tags)
+SLIDERS.masterVolume = { get: () => Settings.masterVolume(), set: v => Settings.setMasterVolume(v), ...Settings.audioRange,
+                         show: v => T('settings.percent', { n: Math.round(v) }) };
 for(const tag of TheayaAudio.tags())
     SLIDERS['audio.' + tag] = { get: () => Settings.audioLevel(tag), set: v => Settings.setAudioLevel(tag, v), ...Settings.audioRange,
                                 show: v => T('settings.percent', { n: Math.round(v) }) };
@@ -18219,29 +21598,32 @@ function audioTagName(tag){
     if(!_audioTagNoName.has(tag)){ _audioTagNoName.add(tag); console.warn(`Settings > Audio: the sound tag '${tag}' has no name (add '${key}' to world_of_theaya_text.js)`); }
     return prettify(tag);
 }
-/** The Audio panel: a row per sound tag, by name (scrolls when it doesn't fit the window, see MenuView). */
+/** The Audio panel: the master volume, then a row per sound tag, by name (scrolls when it doesn't fit the window, see MenuView). */
 function drawAudioPanel(){
     const tags = TheayaAudio.tags().filter(t => SLIDERS['audio.' + t]);
-    const w = 480, top = 88, rowH = 38, h = top + tags.length * rowH + 66;
-    MenuView.draw('audio', w, h, (x, y) => drawAudioBody(x, y, { w, h, top, rowH, tags }));
+    const w = 480, top = 96, rowH = 38, masterH = rowH + 14, h = top + masterH + tags.length * rowH + 66;
+    MenuView.draw('audio', w, h, (x, y) => drawAudioBody(x, y, { w, h, top, rowH, masterH, tags }));
 }
 /** The Audio panel itself, top-left at (x, y); L = its layout from drawAudioPanel. */
 function drawAudioBody(x, y, L){
-    const { w, h, top, rowH, tags } = L;
+    const { w, h, top, rowH, masterH, tags } = L;
     panel(x, y, w, h);
     noStroke(); fill(255); textAlign(CENTER, TOP); textStyle(BOLD); textSize(22);
     text(T('settings.audioTitle'), x + w / 2, y + 16);
     textStyle(NORMAL);
     fill(140); textSize(10.5); textAlign(CENTER, TOP); text(T('settings.audioHelp'), x + 30, y + 50, w - 60);
+    // the master volume, set apart from the tags below it by a line
+    drawAudioRow('masterVolume', x + 20, y + top, w - 40, rowH - 4, T('settings.masterVolume'), 0, true);
+    stroke(255, 255, 255, 40); strokeWeight(1); line(x + 20, y + top + masterH - 7, x + w - 20, y + top + masterH - 7); noStroke();
     const rows = tags.map(tag => ({ id: 'audio.' + tag, name: audioTagName(tag) })).sort((a, b) => a.name.localeCompare(b.name));
-    rows.forEach((r, k) => drawAudioRow(r.id, x + 20, y + top + k * rowH, w - 40, rowH - 4, r.name, k));
+    rows.forEach((r, k) => drawAudioRow(r.id, x + 20, y + top + masterH + k * rowH, w - 40, rowH - 4, r.name, k));
     button(x + 30, y + h - 50, w - 60, 34, T('ui.back'), true, () => closeAudio(), true);
 }
-/** One row of the Audio panel (y = its top, h tall): the tag's name, its slider, and the % it's at. */
-function drawAudioRow(id, x, y, w, h, label, k){
+/** One row of the Audio panel (y = its top, h tall): the tag's name, its slider, and the % it's at (`master`: the master volume's look). */
+function drawAudioRow(id, x, y, w, h, label, k, master = false){
     const S = SLIDERS[id], ty = y + h / 2, nameW = 132, valueW = 52;
-    noStroke(); fill(k % 2 ? 'rgba(255,255,255,0.03)' : 'rgba(255,255,255,0.06)'); rect(x, y, w, h, 5);
-    fill(225); textSize(12.5); textAlign(LEFT, CENTER); text(label, x + 10, ty, nameW - 14);
+    noStroke(); fill(master ? 'rgba(255,215,94,0.10)' : k % 2 ? 'rgba(255,255,255,0.03)' : 'rgba(255,255,255,0.06)'); rect(x, y, w, h, 5);
+    fill(master ? 255 : 225); textSize(12.5); textStyle(master ? BOLD : NORMAL); textAlign(LEFT, CENTER); text(label, x + 10, ty, nameW - 14); textStyle(NORMAL);
     drawSliderBar(id, x + nameW + 8, w - nameW - valueW - 16, ty);
     fill('#ffd75e'); textSize(12.5); textAlign(RIGHT, CENTER); text(S.show(S.get()), x + w - 10, ty);
 }
@@ -18252,7 +21634,10 @@ function itemInfoLines(item){
     if(m) lines.push(T('tip.tool', { tool: nameOf(m.classes[0]), tier: m.tier, speed: m.speed.toFixed(1) }));
     if(m && m.classes.includes('hoe')) lines.push(T('tip.hoe', { tier: m.tier }));
     if(m && m.classes.includes('shovel')) lines.push(T(touchKey('tip.shovel')));   // (played by touch: "tap", not "left-click")
-    if(d) lines.push(T('tip.durability', { v: Math.ceil(d.value), max: d.max }));
+    if(d){
+        const worn = Anvil.baseMax(item) - d.max;   // (lost to repairs: ANVIL.wear)
+        lines.push(T('tip.durability', { v: Math.ceil(d.value), max: Math.round(d.max) }) + (worn >= 1 ? T('tip.durabilityWorn', { n: Math.round(worn) }) : ''));
+    }
     if(w) lines.push(T('tip.water', { v: w.value, c: w.capacity }) + (item instanceof Bucket ? T('tip.forFarmland') : ''));
     if(c) lines.push(T('tip.food', { hunger: c.hunger, sat: c.saturation }) + (c.health ? T('use.ateHealth', { hp: c.health }) : ''));
     const q = item.get('quench');
@@ -18268,7 +21653,8 @@ function itemInfoLines(item){
     if(rg) lines.push(T('tip.regen', { rate: rg.rate, secs: rg.seconds }));
     if(item.id === 'grease') lines.push(T('tip.grease1'), T('tip.grease2'));
     const bd = item.get('bandage');
-    if(bd) lines.push(T('tip.bandage', { hp: bd.heal, secs: bd.cooldown }));
+    if(bd) lines.push(T('tip.bandage', { hp: bd.heal, secs: bd.cooldown }), T('tip.bandageBleed'));
+    if(madeOf(item, 'cobalt') && (item.get('attack') || item.hasTag('arrow'))) lines.push(T('tip.cobaltGhosts'));   // (1.1.7: only cobalt touches ghosts)
     if(item.id === 'biotics') lines.push(T('tip.biotics'));
     if(isCookable(item) && !waterOf(item)) lines.push(T('tip.cookable'));
     if(isFermentable(item)){ const st = FERMENT.stages[item.id]; lines.push(T('tip.ferments', { into: nameOf(st.into), time: mmss(st.minutes * 60) })); }   // (the fermentation barrel)
@@ -18351,6 +21737,7 @@ const hudLayer = {
             MobileUI.drawRotate();   // (the New Game view's seed box, a page element above the canvas, hides meanwhile: Menu.placeInput)
             PadSnap.drawFocus(); Cursor.update(); pop(); return;
         }
+        DespairFlash.draw();   // a Despair world on low health: the screen's edges pulse red, under the HUD
         // the stats panel, clock (+ calendar) and controls list: smaller on a mobile device, hidden there behind an open
         // backpack / station (MobileUI.side, drawSmaller). Their boxes on screen are kept for what keeps clear of them.
         const side = MobileUI.side();
@@ -18362,6 +21749,7 @@ const hudLayer = {
         if(GameUI.inventoryOpen){ drawInventory(); drawCloseButton(inventoryLayout()); }
         if(GameUI.station){ drawStation(); drawCloseButton(stationLayout()); }
         if(GameUI.wheel) drawWheel();
+        drawStunBanner();
         drawToasts();
         if(GameUI.skillsOpen && !GameUI.choice) drawSkills();
         if(GameUI.choice) drawChoice();
@@ -18377,7 +21765,8 @@ const hudLayer = {
             drawItemIcon(refItem(GameUI.press.ref), mouse.rawX, mouse.rawY, SLOT * 0.85);
         }
         if(Tutorial.active) drawTutorial(statsBottom + 10);
-        if(GameUI.paused) GameUI.settingsOpen ? drawSettingsMenu() : drawPauseMenu();   // settings replace the pause menu while open
+        if(Despair.over) drawGameOver();   // a Despair world has fallen: over everything (but the "turn it sideways" notice)
+        else if(GameUI.paused) GameUI.settingsOpen ? drawSettingsMenu() : drawPauseMenu();   // settings replace the pause menu while open
         else { ZeawendTester.draw(); AdminConsole.draw(); drawQuickHint(); drawTooltip(); }   // (the admin console first: no hint or tooltip shows through it)
         if(GameUI.paused && !GameUI.settingsOpen && GameUI.pauseView === 'main') MobileFullscreen.drawCorner();   // (bottom right, where the Pause button was)
         if(GameUI.paused) MobileFullscreen.drawTip();   // (the iPhone's Home Screen pop-up, over the pause menu)
@@ -18424,7 +21813,7 @@ const Loading = {
 function loadingTextFor(hash){
     if(hash === 'tutorial') return [T('loading.tutorial'), T('loading.tutorialSub')];
     if(hash === 'load') return [T('loading.save'), SaveGame.pendingSub || ''];
-    const m = /^seed=(-?\d+)$/.exec(hash);
+    const m = /^seed=(-?\d+)(&despair)?$/.exec(hash);
     if(m) return [T('loading.world'), T('loading.seed', { seed: m[1] })];
     return [T('loading.loading'), ''];
 }
@@ -18474,8 +21863,15 @@ const Menu = {
         if(!this._focused){ this._focused = true; if(!MobileUI.active) el.focus(); }
     },
     hideInput(){ if(this.input) this.input.style.display = 'none'; this._focused = false; },
-    /** Blank seed = a random one. The seed goes in the URL, so Restart keeps the same world. */
-    startNew(){ relaunch('seed=' + parseSeed(this.input ? this.input.value : '')); },
+    despair: false,                 // New Game: Despair is picked (only for the world it starts: never the difficulty setting)
+    confirmDespair: false,          // its warning is open (drawDespairConfirm)
+    /** Blank seed = a random one. The seed goes in the URL, so Restart keeps the same world. A Despair world asks first
+     *  (confirmed = its warning's Start) and goes as '#seed=<n>&despair' (LAUNCH). */
+    startNew(confirmed = false){
+        if(this.despair && !confirmed){ this.confirmDespair = true; return; }
+        this.confirmDespair = false;
+        relaunch('seed=' + parseSeed(this.input ? this.input.value : '') + (this.despair ? '&despair' : ''));
+    },
 };
 
 function handleMenuInput(){
@@ -18493,6 +21889,7 @@ function handleMenuInput(){
     if(Keys.pressed('mouse@left') && hit && hit.kind === 'button' && hit.enabled !== false) hit.onClick(false);
     if(Keys.pressed('default@close')){
         if(MobileFullscreen.tip) MobileFullscreen.closeTip();   // the iPhone's Home Screen pop-up closes first
+        else if(Menu.confirmDespair) Menu.confirmDespair = false;   // so does New Game's "one life: start?"
         else if(Menu.view === 'profile' && ProfileView.confirm) ProfileView.confirm = null;   // "remove / block this player?" closes first
         else if(Menu.view === 'new' || Menu.view === 'load' || Menu.view === 'profile' || Menu.view === 'feedback') Menu.view = 'main';
     }
@@ -18514,8 +21911,30 @@ function drawMenu(){
     const newView = Menu.view === 'new';
     const resume = !newView && AutoSave.localMeta();   // this browser's save to carry on from (AutoSave, 12c), or null
     const profile = !newView && TheayaOnline.signedIn;   // My Profile (ProfileView), next to Feedback above the Home Page row
-    const w = 400, h = newView ? 390 : 480 + (resume ? 82 : 0);
+    const w = 400, h = newView ? 430 : 480 + (resume ? 82 : 0);
     MenuView.draw(newView ? 'menu.new' : 'menu.main', w, h, (x, y) => drawMenuPanel(x, y, w, h, newView, resume, profile));
+    if(newView && Menu.confirmDespair) drawDespairConfirm();   // "one life: start?", on top
+}
+/** New Game > Start with Despair picked: a warning first (one life, and the difficulty can never be changed). */
+function drawDespairConfirm(){
+    Menu.hideInput();   // (the seed box is a page element over the canvas: it would show through; its text stays)
+    noStroke(); fill(6, 8, 14, 175); rect(0, 0, width, height);
+    region(0, 0, width, height, { kind:'pauseScreen' });   // nothing under the pop-up reacts
+    const w = 400, tw = w - 32, lead = 18, body = T('menu.despairText');
+    const k = MobileUI.active ? Math.min(1, (height - 16) / 260, (width - 16) / w) : 1;   // (a phone: drawn smaller to fit)
+    textSize(13);
+    const bodyH = settingsHelpLines(body, tw, 13) * lead;
+    const h = 44 + bodyH + 70, x = Math.round(width / 2 - w * k / 2), y = Math.round(height / 2 - h * k / 2);
+    drawSmaller(k, x, y, () => {
+        panel(x, y, w, h, T('menu.despairTitle'));
+        push();
+        noStroke(); fill(230); textSize(13); textLeading(lead); textAlign(LEFT, TOP);
+        text(body, x + 16, y + 42, tw, bodyH + 6);
+        pop();
+        const bw = (w - 44) / 2, by = y + h - 50;
+        colorButton(x + 16, by, bw, 34, T('ui.cancel'), true, () => { Menu.confirmDespair = false; }, '#4a5568');
+        colorButton(x + 28 + bw, by, bw, 34, T('menu.despairStart'), !Menu.launching, () => Menu.startNew(true), '#9a2424');
+    });
 }
 /** The start menu's panel (the main view, or New Game's), top-left at (x, y). */
 function drawMenuPanel(x, y, w, h, newView, resume, profile){
@@ -18542,7 +21961,7 @@ function drawMenuPanel(x, y, w, h, newView, resume, profile){
         };
         if(resume){   // (a save from a newer version, or one too old, says so instead and can't be loaded)
             const why = SaveSlots.problem(resume);
-            entry(SaveGame.busy ? T('load.reading') : T('menu.continue'), why ? T('slots.' + why, { version: resume.gameVersion || '?' }) : AutoSave.describe(resume),
+            entry(SaveGame.busy ? T('load.reading') : T('menu.continue'), why ? SaveSlots.problemText(why, resume) : AutoSave.describe(resume),
                   () => AutoSave.resume(), !why && SaveGame.available() && !SaveGame.busy);
         }
         entry(T('menu.tutorial'), T('menu.tutorialDesc'), () => relaunch('tutorial'));
@@ -18563,12 +21982,16 @@ function drawMenuPanel(x, y, w, h, newView, resume, profile){
     }
     fill(190); textSize(13); text(T('menu.newGameTitle'), x + w / 2, y + 64);
     fill(225); textAlign(LEFT, TOP); text(T('menu.worldSeed'), bx, y + 92);
-    Menu.placeInput(bx, y + 114, bw, 38);
+    if(Menu.confirmDespair){   // (under the Despair warning: the seed box would show through it)
+        Menu.hideInput();
+        noStroke(); fill(16, 20, 28); rect(bx, y + 114, bw, 38, 6);
+    } else Menu.placeInput(bx, y + 114, bw, 38);
     if(Menu.input) Menu.input.placeholder = T('menu.seedPlaceholder');   // follows a language switch
     fill(150); textSize(11); textAlign(CENTER, TOP);
     text(T('menu.seedHelp'), bx, y + 164, bw);
-    // the new world's difficulty (the same setting as pause menu > Settings; it also decides how many goblin camps it gets)
-    drawDifficultyPicker(bx, y + 210, bw);
+    // the new world's difficulty (the same setting as pause menu > Settings; it also decides how many goblin camps it gets),
+    // or Despair, only for the world it starts (Menu.despair; Start asks first: drawDespairConfirm)
+    drawDifficultyPicker(bx, y + 210, bw, true);
     const half = (bw - 10) / 2;
     button(bx, y + h - 56, half, 36, T('ui.back'), true, () => { Menu.view = 'main'; }, true);
     button(bx + half + 10, y + h - 56, half, 36, T('menu.start'), true, () => Menu.startNew(), true);
@@ -18857,7 +22280,7 @@ const Tutorial = {
             title: 'tut.health.title',
             manual: true,
             focus: () => [tutStatRow(0)],
-            text: () => TK('tut.health.text', { n: SURVIVAL.regenAbove }),
+            text: () => TK('tut.health.text', { n: SURVIVAL.regenAbove, calm: SURVIVAL.regenCalm }),
         },
         {
             title: 'tut.death.title',
@@ -19956,6 +23379,7 @@ areaZones.home.link(player);
 player.gear = {};
 for(const s of ARMOR_SLOTS) player.gear[s] = new Box(1, item => armorSlotOf(item) === s);
 player.poison = null;   // { left (s), dps }
+player.effects = {};    // afflictions from creatures' special attacks: bleed, burn, chill... (Afflict)
 
 // Starting kit: a full canteen and a few berries on the hotbar.
 // (() => {
