@@ -2643,6 +2643,17 @@ const REGROW = {
     treeSeed: 0.015,      // chance per check that a tree drops a sapling next to it (spreads forests)
     sandDrift: 0.4,       // chance per check that desert wind piles sand on a bare desert cell
 };
+/**
+ * Water works on the soil it touches (Soaking, section 7), natural or placed, rain or not:
+ *   - a dirt or sand block next to a water cell and to a block of the other kind (dirt next to sand) turns into gravel
+ *   - a dirt block next to a water cell (and no sand) turns into clay
+ * after about `days` game days (x 0.75..1.25 per block) in that spot; the timer starts over when what it touches changes.
+ * (Rain turning dirt by the water into clay, the weather table's `clay`, still happens on top of this.)
+ */
+const SOAKING = {
+    days: 1,
+    every: 2,             // seconds between checks of the world's dirt and sand
+};
 
 
 /* ----- Materials, nature and food -----
@@ -6443,7 +6454,8 @@ for(const t of logTypes){
 /* ----- Natural blocks: one per naturalMaterials.nature entry that isn't a floor (its hardness / tier / tool are there) ----- */
 /** What a single natural block adds to the spec made from naturalMaterials.nature. */
 const NATURE_EXTRA = {
-    gravel: { drop:[ { id:'self', linked:true, priority:0 }, { id:'flint', chance:0.5, linked:true, priority:1 } ] },   // flint half the time, otherwise the gravel itself
+    gravel: { drop:[ { id:'self', linked:true, priority:0 }, { id:'flint', chance:0.5, linked:true, priority:1 } ],   // flint half the time, otherwise the gravel itself
+              recipe:{ at:'hand', input:{ dirt:1, sand:1, '@water':1 }, count:2 } },   // dirt + sand washed with water (also by itself in the world: Soaking)
     clay:   { recipe:{ at:'hand', input:{ dirt:1, gravel:1, '@water':1 }, count:2 } },   // wet dirt + gravel = clay
     stone:  { drop:[ { id:'self' }, { id:'salt', chance: SALT.chance } ] },               // now and then a lump of salt (1.1.6)
 };
@@ -7916,6 +7928,54 @@ const CrackMend = {
             b.cracks -= max * days / (isNaturalBlock(def) ? MEND.natural : MEND.built);
             if(b.cracks <= 1e-6){ delete b.cracks; delete b.crackMax; this.cells.delete(i); }
             if(marks(b.cracks || 0) !== before) Theaya.dirty.add(i);
+        }
+    },
+};
+
+/**
+ * Water working on the soil it touches (SOAKING, section 4): dirt or sand by a water cell and the other kind turns into
+ * gravel, dirt by a water cell into clay. Every SOAKING.every seconds the world's dirt and sand blocks are checked; one
+ * that fits gets b.soak = { into, at } (the game clock, Clock.elapsed, when it turns; saved with the block) and turns
+ * then. It loses its timer when it no longer fits, and starts a new one when what it would turn into changes. A due one
+ * waits while something stands on it (sand is walkable: gravel and clay aren't) or it's being dug.
+ */
+const Soaking = {
+    wait: 0,
+    /** What the block on cell i turns into where it is now ('gravel' / 'clay'), or null. */
+    into(i){
+        const T = Theaya, b = T.blocks[i];
+        if(!b || (b.id !== 'dirt' && b.id !== 'sand')) return null;
+        const other = b.id === 'dirt' ? 'sand' : 'dirt';
+        let water = false, beside = false;
+        for(const j of neighborIdx(i)){
+            if(isWaterCell(j)) water = true;
+            else if(T.blocks[j] && T.blocks[j].id === other) beside = true;
+        }
+        if(!water) return null;
+        return beside ? 'gravel' : b.id === 'dirt' ? 'clay' : null;
+    },
+    /** Something stands on cell i or digs it: it doesn't turn just now. */
+    busy(i){
+        const pc = playerCell();
+        if(pc && cellIndex(pc.x, pc.y) === i) return true;
+        if(Mobs.occ.has(i)) return true;
+        if(Act.job && cellIndex(Act.job.x, Act.job.y) === i) return true;
+        return Mobs.list.some(m => m.alive && m.breaking && cellIndex(m.breaking.x, m.breaking.y) === i);
+    },
+    tick(dt){
+        this.wait += dt;
+        if(this.wait < SOAKING.every) return;
+        this.wait = 0;
+        const T = Theaya, now = Clock.elapsed;
+        for(let i = 0; i < T.blocks.length; i++){
+            const b = T.blocks[i];
+            if(!b || (b.id !== 'dirt' && b.id !== 'sand')) continue;
+            const into = this.into(i);
+            if(!into){ if(b.soak) delete b.soak; continue; }
+            if(!b.soak || b.soak.into !== into){ b.soak = { into, at: now + SOAKING.days * Clock.day * (0.75 + 0.5 * Math.random()) }; continue; }
+            if(now < b.soak.at || this.busy(i)) continue;
+            const { x, y } = cellXY(i);
+            setBlock(x, y, into);
         }
     },
 };
@@ -12804,6 +12864,7 @@ function gameTick(dt){
     tickForges(dt);
     tickHeartStones(dt);
     CrackMend.tick(dt);   // cracked blocks mend by themselves (MEND)
+    Soaking.tick(dt);     // dirt and sand by the water turn into gravel or clay (SOAKING)
     tickBarrels(dt);   // fermentation barrels age what's in them (FERMENT)
     Regrowth.tick(dt);
     if(!Tutorial.active){ Mobs.tick(dt); Structures.tick(dt); }   // (the tutorial world is calm: no monsters, and its camps stay empty)
