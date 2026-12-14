@@ -495,7 +495,9 @@ const CONSOLE_ARGS = {
                   read: (v, w) => typeof v === 'number' ? (v >= 0 && v <= 24 ? v : _cfail('console.err.range', { what: w, min: 0, max: 24 })) : _cchoice(v, TIME_NAMES, w) },
     overflow:   { label:'trash|push|pop', read: (v, w) => _cchoice(v, ['trash', 'push', 'pop'], w), options: () => ['trash', 'push', 'pop'] },
     place:      { label:'x|spawn|home|mouse', read: (v, w) => typeof v === 'number' ? v : _cchoice(v, ['spawn', 'home', 'mouse'], w), options: () => ['spawn', 'home', 'mouse'] },
-    camp:       { label:'camp', read: (v, w) => _cchoice(v, Object.keys(STRUCTURES), w), options: () => Object.keys(STRUCTURES) },
+    structure:  { label:'id', read: (v, w) => _cchoice(v, Object.keys(STRUCTURES), w), options: () => Object.keys(STRUCTURES) },
+    structList: { label:'all|exist', read: (v, w) => _cchoice(v, ['all', 'exist'], w), options: () => ['all', 'exist'] },
+    spawnHow:   { label:'natural|force', read: (v, w) => _cchoice(v, ['natural', 'force'], w), options: () => ['natural', 'force'] },
     help:       { label:'command', read: v => v, options: () => ConsoleRun.topNames() },
 };
 /** A verb's arguments from its filter, by its spec [[name, type, default], ...] (no default: it has to be given). */
@@ -669,10 +671,47 @@ function _ccells(sel, ctx){
     let c;
     if(sel.filter){ const [x, y] = _cargs([['x', 'int'], ['y', 'int']], sel.filter, 'cell[x, y]'); c = { x, y }; }
     else if(w.cell) c = w.cell;
-    else c = areaZones.home.toCell(mouse.x, mouse.y) || _cfail('console.err.noMouseCell');
+    else c = _cmouseCell();
+    return _carea(c, ctx);
+}
+const _cmouseCell = () => areaZones.home.toCell(mouse.x, mouse.y) || _cfail('console.err.noMouseCell');
+/** Cell c (it has to be on the map), and with @range[n] every cell within n of it (10 at most). */
+function _carea(c, ctx){
+    const w = ctx.where || {};
     if(!Theaya.zone.inBounds(c.x, c.y)) _cfail('console.err.outside', { x: c.x, y: c.y });
     const r = w.range != null ? Math.max(0, Math.min(10, Math.round(w.range))) : 0;
     return Hex.disc(c, r).filter(q => Theaya.zone.inBounds(q.x, q.y));
+}
+/**
+ * Puts block `id` (null: none) on each of `cells`, in place of what's there, but never on top of the player (a block that
+ * stops them) or on the boat the player is in. A queen's egg sac put on a spider nest is laid on it (b.nest, as Queens.lay
+ * does: its brood lives there; only a sac on a nest hatches). Returns { n (cells changed), skipped }.
+ */
+function _cputBlock(cells, id){
+    const def = id && Blocks.get(id), pc = playerCell();
+    let n = 0, skipped = 0;
+    for(const c of cells){
+        if(def && pc && pc.x === c.x && pc.y === c.y && blocksMover(def, 'player')){ skipped++; continue; }   // not on top of the player
+        if(boatHasPlayer(cellIndex(c.x, c.y))){ skipped++; continue; }
+        setBlock(c.x, c.y, id);
+        if(id === QUEEN.sac){
+            const k = (Theaya.structures || []).findIndex(s => s.type === QUEEN.nest && !s.abandoned && hexDist(s, c) <= STRUCTURES[s.type].radius);
+            if(k >= 0) Theaya.blocks[cellIndex(c.x, c.y)].nest = k;
+        }
+        n++;
+    }
+    return { n, skipped };
+}
+/** The one block id a block[...] filter names (block.place): an id, or a piece of one that only one block's id has (block[sac]: spider_egg_sac). */
+function _cblockId(filter){
+    const it = filter && filter.items.length === 1 && !filter.negate ? filter.items[0] : null;
+    if(!it || it.expr || it.tag || it.not) _cfail('console.err.placeOne', { usage: 'block[id].place[x, y] / block[id].place@mouse' });
+    const v = String(_citem(it));
+    if(Blocks.get(v)) return v;
+    const ids = Object.keys(Blocks.defs).filter(id => id.includes(v.toLowerCase()));
+    if(ids.length === 1) return ids[0];
+    if(ids.length) _cfail('console.err.blockWhich', { id: v, list: ids.slice(0, 12).join(', ') + (ids.length > 12 ? ', …' : '') });
+    _cfail('console.err.noBlock', { id: v });
 }
 function _ccellText(c){
     const i = cellIndex(c.x, c.y), b = Theaya.blocks[i], m = Mobs.occ.get(i);
@@ -695,8 +734,42 @@ function _cblocks(sel, ctx, r){
     }
     return { cells: out, range };
 }
-/** The structures (camps) a location selection names, with their index. */
-const _ccamps = sel => (Theaya.structures || []).map((s, k) => ({ s, k })).filter(({ s }) => STRUCTURES[s.type] && (!sel.filter || TheayaAudio.matchFilter(sel.filter, s.type)));
+/** The structures in the world (camps, forts, nests) a structure selection names, with their index. */
+const _cstructs = sel => (Theaya.structures || []).map((s, k) => ({ s, k })).filter(({ s }) => STRUCTURES[s.type] && (!sel.filter || TheayaAudio.matchFilter(sel.filter, s.type)));
+
+/* ----- sounds (the audio command: ConsoleRun.audio) ----- */
+/** What the audio command takes after the file, and their ranges: numbers on their own are volume, then rate; any of
+ *  them can be named, name[n] (pitch and pan only so). */
+const AUDIO_OPTS = { volume: { min: 0, max: 1 }, rate: { min: 0.25, max: 4 }, pitch: { min: 0.25, max: 4 }, pan: { min: -1, max: 1 } };
+const _cword = s => /^[A-Za-z_][A-Za-z0-9_]*$/.test(s);   // a name that can be a step (a folder of THEAYA_SOUNDS: audio.entity.wolf)
+/** A name as it goes in a filter: as it is when it reads as one ('die.mp3', '#fist_1', 'atlas[2]'), else in quotes ("walk_#soil_loose.mp3"). */
+const _cquote = s => /^#?[A-Za-z_]\w*(\.[A-Za-z_]\w*)*$|^atlas\[\d+\]$/.test(s) ? s : JSON.stringify(s);
+/** How a folder of THEAYA_SOUNDS (its path) is written: audio.entity.wolf, or audio["<path>"] when a name in it isn't one word. */
+const _caudioRef = path => !path ? 'audio' : path.split('/').every(_cword) ? 'audio.' + path.split('/').join('.') : `audio[${JSON.stringify(path)}]`;
+/** What a folder of THEAYA_SOUNDS holds, in its order: { key, kind: 'folder' | 'file' | 'atlas', v } (an atlas's entries are
+ *  'atlas', or 'atlas[1]', 'atlas[2]'... when it has more than one). */
+function _caudioItems(tree){
+    const out = [];
+    for(const [k, v] of Object.entries(tree || {})){
+        if(k === 'atlas' && Array.isArray(v)){
+            const list = v.filter(_isSoundConfig);
+            list.forEach((cfg, i) => out.push({ key: list.length > 1 ? `atlas[${i + 1}]` : 'atlas', kind:'atlas', v: cfg }));
+            continue;
+        }
+        out.push({ key: k, kind: soundIsFolder(k, v) ? 'folder' : 'file', v });
+    }
+    return out;
+}
+/** Every path in THEAYA_SOUNDS, in quotes (Tab after audio[ : the whole-path form). */
+function _caudioPaths(tree = THEAYA_SOUNDS, pre = '', out = []){
+    for(const it of _caudioItems(tree)){
+        out.push(JSON.stringify(pre + it.key));
+        if(it.kind === 'folder') _caudioPaths(it.v, pre + it.key + '/', out);
+    }
+    return out;
+}
+/** A list for a message, cut after `max` names. */
+const _clist = (names, max = 16) => !names.length ? T('key.none') : names.slice(0, max).join(', ') + (names.length > max ? ', …' : '');
 
 const CONSOLE_COMMANDS = {
     player: {
@@ -990,14 +1063,7 @@ const CONSOLE_COMMANDS = {
         steps: {
             block: _cval((ctx, sel) => { const c = _ccells(sel, ctx)[0], b = blockAt(c.x, c.y); return b ? b.id : 'none'; },
                 (id, ctx, sel) => {
-                    const def = id && Blocks.get(id), pc = playerCell();
-                    let n = 0, skipped = 0;
-                    for(const c of _ccells(sel, ctx)){
-                        if(def && pc && pc.x === c.x && pc.y === c.y && blocksMover(def, 'player')){ skipped++; continue; }   // not on top of the player
-                        if(boatHasPlayer(cellIndex(c.x, c.y))){ skipped++; continue; }
-                        setBlock(c.x, c.y, id);
-                        n++;
-                    }
+                    const { n, skipped } = _cputBlock(_ccells(sel, ctx), id);
                     if(!n) _cfail('console.err.notThere');
                     if(n > 1 || skipped) ctx.say(T('console.cell.changed', { n }) + (skipped ? T('console.cell.skipped', { n: skipped }) : ''), CC.ok);
                 }, 'block'),
@@ -1039,31 +1105,75 @@ const CONSOLE_COMMANDS = {
                 ctx.say(T('console.blocks.removed', { n: cells.length, r: range }), cells.length ? CC.ok : CC.warn);
                 return cells.length;
             }),
+            // puts the filter's block by its id (any block, also one no item places: block[spider_egg_sac].place@mouse) on
+            // cell x, y, the '@' place or the cell under the mouse; @range[n]: on every cell within n of it. See _cputBlock.
+            place: _cverb([['x', 'int', null], ['y', 'int', null]], ([x, y], ctx, sel) => {
+                const id = _cblockId(sel.filter);
+                if(x != null && y == null) _cfail('console.err.needs', { usage: 'block[id].place[x, y]' });
+                const c = x != null ? { x, y } : (ctx.where && ctx.where.cell) || _cmouseCell(), cells = _carea(c, ctx);
+                const { n, skipped } = _cputBlock(cells, id);
+                if(!n) _cfail('console.err.notThere');
+                ctx.say(T(cells.length > 1 ? 'console.blocks.placedMany' : 'console.blocks.placed', { name: _cname(id), n, x: c.x, y: c.y })
+                    + (skipped ? T('console.cell.skipped', { n: skipped }) : ''), CC.ok);
+                return n;
+            }),
         },
     },
 
-    location: {
-        filter: 'camp',
-        show(ctx, sel){ return CONSOLE_COMMANDS.location.steps.list.run([], ctx, sel); },
+    // the structures (STRUCTURES: goblin camps, kobold forts, spider nests); the filter names their ids: structure[goblin_camp]
+    structure: {
+        filter: 'structure',
+        show(ctx, sel){ return CONSOLE_COMMANDS.structure.steps.list.run(['exist'], ctx, sel); },
         steps: {
-            list: _cverb([], (a, ctx, sel) => {
-                const camps = _ccamps(sel), pc = playerCell();
-                ctx.say(T('console.camp.title', { n: camps.length }), CC.head);
-                for(const { s, k } of camps) ctx.say('  ' + T('console.camp.line', { name: nameOf(s.type), x: s.x, y: s.y,
+            // exist: the ones in the world (standing or abandoned); all: every structure id, and how many of it stand
+            list: _cverb([['all|exist', 'structList', 'exist']], ([which], ctx, sel) => {
+                if(which === 'all'){
+                    const ids = Object.keys(STRUCTURES).filter(id => !sel.filter || TheayaAudio.matchFilter(sel.filter, id));
+                    ctx.say(T('console.camp.allTitle', { n: ids.length }), CC.head);
+                    for(const id of ids){
+                        const n = (Theaya.structures || []).filter(s => s.type === id && Structures.alive(s)).length;
+                        ctx.say('  ' + T('console.camp.idLine', { id, name: nameOf(id), n }), n ? CC.info : CC.dim);
+                    }
+                    return ids.length;
+                }
+                const list = _cstructs(sel), pc = playerCell();
+                ctx.say(T('console.camp.title', { n: list.length }), CC.head);
+                for(const { s, k } of list) ctx.say('  ' + T('console.camp.line', { name: nameOf(s.type), x: s.x, y: s.y,
                     state: T(Structures.alive(s) ? 'console.camp.standing' : 'console.camp.abandoned'),
                     n: Mobs.list.filter(m => m.alive && m.home === k).length, dist: pc ? hexDist(s, pc) : '?' }), Structures.alive(s) ? CC.info : CC.dim);
-                return camps.length;
+                return list.length;
             }),
             count: _cverb([], (a, ctx, sel) => {
-                const n = _ccamps(sel).filter(({ s }) => Structures.alive(s)).length;
+                const n = _cstructs(sel).filter(({ s }) => Structures.alive(s)).length;
                 if(!ctx.quiet) ctx.say(T('console.camp.count', { n }), CC.value);
                 return n;
             }),
             teleport: _cverb([], (a, ctx, sel) => {
-                const pc = _chere(), standing = _ccamps(sel).filter(({ s }) => Structures.alive(s)).sort((p, q) => hexDist(p.s, pc) - hexDist(q.s, pc));
+                const pc = _chere(), standing = _cstructs(sel).filter(({ s }) => Structures.alive(s)).sort((p, q) => hexDist(p.s, pc) - hexDist(q.s, pc));
                 if(!standing.length) _cfail('console.err.noCamp');
                 const s = standing[0].s, r = (STRUCTURES[s.type].radius ?? 2) + 1;
                 return _cteleport(Hex.ring(s, r).find(c => Theaya.zone.inBounds(c.x, c.y) && isPassable(c.x, c.y)) || s, ctx);
+            }),
+            // builds one around the '@' place (else you). natural: on the nearest spot where it could stand on its own, by
+            // the rules the world generation and respawns go by (Structures.place: its biomes, clear ground, room from the
+            // other structures, away from your camp, a kobold fort by a cave), never over you; @range[n] keeps it within n
+            // cells of the place. force: right on the place whatever is there (Structures.forceAt). Its creatures come
+            // the next second, as at any structure (the gamerules and creature limits still count).
+            spawn: _cverb([['id', 'structure'], ['method', 'spawnHow', 'natural']], ([type, method], ctx) => {
+                const def = STRUCTURES[type], w = ctx.where || {}, pc = _chere(), c = w.cell || pc, name = nameOf(type);
+                if(!Theaya.zone.inBounds(c.x, c.y)) _cfail('console.err.outside', { x: c.x, y: c.y });
+                if(method === 'force'){
+                    const r = Structures.forceAt(type, c, new Set([cellIndex(pc.x, pc.y)]));
+                    if(!r) _cfail('console.err.noForce', { name });
+                    ctx.say(T('console.camp.forced', { name, x: c.x, y: c.y }) + (r.left ? T('console.camp.left', { n: r.left }) : ''), CC.ok);
+                    return true;
+                }
+                const within = w.range != null ? Math.max(0, Math.round(w.range)) : Infinity;
+                if(!Structures.place(type, def, 1, Math.random, { live: true, from: pc, away: def.radius + 1, nearest: c, within }))
+                    _cfail(within < Infinity ? 'console.err.noSpotWithin' : 'console.err.noSpot', { name, r: within, x: c.x, y: c.y });
+                const s = Theaya.structures[Theaya.structures.length - 1];
+                ctx.say(T('console.camp.built', { name, x: s.x, y: s.y, dist: hexDist(s, c), fx: c.x, fy: c.y }), CC.ok);
+                return true;
             }),
         },
     },
@@ -1091,9 +1201,11 @@ const CONSOLE_COMMANDS = {
         },
     },
 
-    // the gamerules and the game numbers have commands of their own (ConsoleRun.rules / numbers); these entries are for help and Tab
+    // the gamerules, the game numbers and the sounds have commands of their own (ConsoleRun.rules / numbers / audio); these
+    // entries are for help and Tab
     gamerules: { special:'rules', steps: { reset: _cverb([], () => true) } },
     numbers:   { special:'numbers', steps: { reset: _cverb([], () => true) } },
+    audio:     { special:'audio', steps: { stop: _cverb([], () => true) } },
 
     help: {
         filter: 'help',
@@ -1127,6 +1239,8 @@ const ConsoleRun = {
             ctx.say(T('console.err.read', { pos: e.pos + 1, why: T('console.read.' + e.code, e.vars) }), CC.err);
             ctx.say('  ' + e.source, CC.dim);
             ctx.say('  ' + ' '.repeat(Math.max(0, e.pos)) + '^', CC.err);
+            // audio.entity.Walking[walk_#soil_loose.mp3]: a file name with #, - or a space needs quotes
+            if(/^\s*audio\b[^\[]*\[\s*[^"'\s\],][^"'\],]*[#\- ]/i.test(src)) ctx.say(T('console.audio.quote'), CC.info);
             return { lines: ctx.out, clear: false };
         }
         try { this.exec(tree, ctx); }
@@ -1182,10 +1296,10 @@ const ConsoleRun = {
         if(n.type === 'at') return Object.assign(this.where(n.target), this.where(n.context));   // @mouse@range[3]
         if(n.type !== 'chain' || n.steps.length !== 1) _cfail('console.err.where', { what: this.text(n) });
         const s = n.steps[0], args = s.filter ? s.filter.items.map(_citem) : [];
-        if(s.tag || CREATURES[s.name]){   // @zombie, @#hostile: the nearest one to the player
+        if(s.tag || CREATURES[s.name]){   // @zombie, @#hostile: the nearest one to the player (mob: which one, for audio)
             const pc = _chere(), list = _cmobs({ head: s, filter: null }, this.context()).sort((a, b) => hexDist(a, pc) - hexDist(b, pc));
             if(!list.length) _cfail('console.err.noneNear', { what: s.tag ? '#' + s.name : nameOf(s.name) });
-            return { cell: { x: list[0].x, y: list[0].y } };
+            return { cell: { x: list[0].x, y: list[0].y }, mob: list[0] };
         }
         switch(s.name){
             case 'mouse': case 'cursor': return { cell: _cplaceCell('mouse'), point: { x: mouse.x, y: mouse.y } };
@@ -1202,10 +1316,10 @@ const ConsoleRun = {
                 if(args.length !== 1 || !(r >= 0)) _cfail('console.err.needs', { usage: '@range[n]' });
                 return { range: Math.min(60, r) };
             }
-            case 'location': {
-                const pc = _chere(), camps = _ccamps({ filter: s.filter }).filter(({ s: c }) => Structures.alive(c)).sort((a, b) => hexDist(a.s, pc) - hexDist(b.s, pc));
-                if(!camps.length) _cfail('console.err.noCamp');
-                return { cell: { x: camps[0].s.x, y: camps[0].s.y } };
+            case 'structure': {   // @structure[goblin_camp]: the middle of the nearest one standing
+                const pc = _chere(), list = _cstructs({ filter: s.filter }).filter(({ s: c }) => Structures.alive(c)).sort((a, b) => hexDist(a.s, pc) - hexDist(b.s, pc));
+                if(!list.length) _cfail('console.err.noCamp');
+                return { cell: { x: list[0].s.x, y: list[0].s.y } };
             }
         }
         _cfail('console.err.where', { what: this.text(n) });
@@ -1217,6 +1331,7 @@ const ConsoleRun = {
         if(!s0.tag && RULE_HEADS.includes(s0.name)){ if(s0.filter) _cfail('console.err.noFilter', { what: s0.name }); return this.rules(steps.slice(1), ctx, true); }
         if(!s0.tag){ const r = this.rules(steps, ctx, false); if(r !== undefined) return r; }
         if(!s0.tag && s0.name === 'numbers'){ if(s0.filter) _cfail('console.err.noFilter', { what: s0.name }); return this.numbers(steps.slice(1), ctx); }
+        if(!s0.tag && s0.name === 'audio') return this.audio(steps, ctx);
         const subj = this.subjectOf(s0);
         if(!subj){
             if(!s0.tag && CREATURE_GROUPS.includes(s0.name)) _cfail('console.err.needsHash', { name: s0.name });
@@ -1398,12 +1513,197 @@ const ConsoleRun = {
         ctx.say(`numbers.${g}: ` + Object.entries(o).map(([k, v]) => `${k} ${_cfmt(v)}`).join(' · '), CC.info);
     },
 
+    /* ----- sounds ----- */
+    /**
+     * The sounds of THEAYA_SOUNDS (world_of_theaya_sounds.js), by their folders:
+     *   audio                    its folders                    audio.entity.wolf   what's in a folder
+     *   audio.<folder>…[file, volume?, rate?, pitch[n]?, pan[n]?]
+     *                            plays a file of it once, as the game plays it (TheayaAudio.playFile): what isn't given
+     *                            is its audio object's; numbers on their own are volume, then rate, and any of the four can
+     *                            be named (rate[2]). The file can be `atlas` (a pick of the folder's atlas, atlas[n] when it
+     *                            has more), a name in quotes ("walk_#soil_loose.mp3"), or a path ("wolf/die.mp3").
+     *   audio[<"path">, …]       the same by its whole path, for a folder whose name isn't one word
+     *   audio.stop               stops what it played
+     * '@' is where the sound comes from (@zombie, @mouse: the creature there, else the cell), @range[n] its proxy range.
+     */
+    audio(steps, ctx){
+        const last = steps[steps.length - 1];
+        if(steps.length === 2 && !last.tag && last.name === 'stop'){
+            if(steps[0].filter || last.filter) _cfail('console.err.noFilter', { what: 'audio.stop' });
+            const n = TheayaAudio.stopPlayed();
+            if(!ctx.quiet) ctx.say(n ? T('console.audio.stopped', { n, s: n === 1 ? '' : 's', en: n === 1 ? '' : 'en' }) : T('console.audio.none'), n ? CC.ok : CC.info);
+            return true;
+        }
+        // the folder the steps go to (audio.entity.wolf); only the last step can have [ ]
+        let f = soundAt([]);
+        for(let k = 1; k < steps.length; k++){
+            if(steps[k - 1].filter) _cfail('console.err.after', { what: _caudioRef(f.path) + ConsoleRun.filterText(steps[k - 1].filter) });
+            const s = steps[k], name = (s.tag ? '#' : '') + s.name, next = soundAt([...this.audioSegs(f.path), name]);
+            if(!next || next.kind !== 'folder') this.audioNoFolder(f, name, steps.slice(k + 1).map(t => (t.tag ? '#' : '') + t.name));
+            f = next;
+        }
+        if(!last.filter) return this.audioList(f, ctx);
+        const usage = `${_caudioRef(f.path)}[file, volume?, rate?, pitch[n]?, pan[n]?]`;
+        if(last.filter.negate) _cfail('console.err.negated', { usage });
+        const [first, ...more] = last.filter.items, name = this.audioName(first);
+        const what = soundAt([...this.audioSegs(f.path), ...name.split('/').filter(Boolean)]) || this.audioMissing(f, name);
+        if(what.kind === 'folder'){
+            if(more.length) _cfail('console.err.audioFolderOpts', { path: _caudioRef(what.path) });
+            return this.audioList(what, ctx);
+        }
+        const o = this.audioOptions(more, usage);
+        // where it comes from ('@'): the creature there (@zombie: that one; @mouse: the one nearest the mouse), else the cell
+        const w = ctx.where || {};
+        let at = null, mob = null;
+        if(w.cell){
+            if(w.mob && w.mob.alive && w.mob.x === w.cell.x && w.mob.y === w.cell.y) mob = w.mob;
+            if(!mob && w.point){
+                let bd = HEX_W * 1.2;
+                for(const m of Mobs.list){ if(!m.alive) continue; const d = Math.hypot(m.px - w.point.x, m.py - w.point.y); if(d < bd){ bd = d; mob = m; } }
+            }
+            if(!mob) mob = Mobs.list.find(m => m.alive && m.x === w.cell.x && m.y === w.cell.y) || null;
+            at = mob ? { mob } : { cell: w.cell };
+        }
+        const src = mob || w.cell;
+        const r = TheayaAudio.playFile(what, Object.assign({}, o, { at, range: w.range, onFail: file => AdminConsole.print(T('console.audio.loadFail', { file }), CC.err) }));
+        if(!r.ok){
+            if(r.why === 'off') _cfail('console.err.audioOff');
+            if(r.why === 'empty') _cfail('console.err.audioEmpty', { path: what.path });
+            if(r.why === 'far') _cfail('console.err.audioFar', { file: what.path, x: src.x, y: src.y, d: r.dist, range: _cfmt(r.range) });
+            _cfail(r.why === 'load' ? 'console.err.audioLoad' : 'console.err.audioStart', { file: r.file || what.path });
+        }
+        // what it played and how: the numbers as they'd be written in its audio object
+        const parts = ['volume ' + _cfmt(r.volume) + (r.key ? ` (${r.key})` : '') + (r.shift ? T('console.audio.slider', { tag: r.tag, n: (r.shift > 0 ? '+' : '') + _cfmt(r.shift) }) : ''),
+                       'rate ' + _cfmt(r.rate)];
+        if(Math.abs(r.pitch - 1) > 1e-9) parts.push('pitch ' + _cfmt(r.pitch));
+        if(r.pan) parts.push('pan ' + _cfmt(r.pan));
+        let how = parts.join(', ') + (r.of > 1 ? T('console.audio.version', { n: r.version, of: r.of }) : '');
+        if(at) how += r.proxy ? T('console.audio.from', { x: src.x, y: src.y, d: r.dist, heard: Math.round(r.near * 100) }) : T('console.audio.everywhere');
+        const file = what.kind === 'atlas' && !r.file.startsWith(what.folder + '/atlas') ? `${what.path} → ${r.file.split('/').pop()}` : r.file;
+        ctx.say(T('console.audio.playing', { file, how }), CC.ok);
+        return true;
+    },
+    /** A path's names ('entity/wolf' -> ['entity', 'wolf']; '' -> []). */
+    audioSegs(path){ return path ? path.split('/') : []; },
+    /** The file a filter's first item names, as text: die.mp3, #fist_1, atlas[2], "walk_#soil_loose.mp3", "wolf/die.mp3". */
+    audioName(it){
+        if(!it) _cfail('console.err.needs', { usage: 'audio.<folder>[file]' });
+        if(it.expr){
+            if(it.expr.type !== 'chain') _cfail('console.err.notValue', { what: this.text(it.expr) });
+            return this.text(it.expr);
+        }
+        return String(_citem(it));
+    },
+    /** What a name the audio command didn't find was after: says what the deepest folder it got to has instead (and fails). */
+    audioMissing(f, name){
+        const segs = name.split('/').filter(Boolean);
+        let k = 0;
+        while(k < segs.length - 1){
+            const n = soundAt([...this.audioSegs(f.path), segs[k]]);
+            if(!n || n.kind !== 'folder') break;
+            f = n; k++;
+        }
+        if(k < segs.length - 1) this.audioNoFolder(f, segs[k], segs.slice(k + 1));     // "wolfz/die.mp3": no folder wolfz
+        const miss = segs.slice(k).join('/'), path = _caudioRef(f.path);
+        if(/^atlas(\[\d+\])?$/i.test(miss)){
+            const n = _caudioItems(f.tree).filter(i => i.kind === 'atlas').length;
+            _cfail(n > 1 ? 'console.err.audioAtlasN' : n ? 'console.err.audioAtlasOne' : 'console.err.audioNoAtlas', { path, n });
+        }
+        _cfail('console.err.audioFile', { name: miss || name, path, list: _clist(_caudioItems(f.tree).filter(i => i.kind !== 'folder').map(i => _cquote(i.key))) });
+    },
+    /** Fails for a name that isn't a folder of f: a file of f it was after (wolf.die / wolf.die.mp3 -> wolf[die.mp3]), else what f has. */
+    audioNoFolder(f, name, rest = []){
+        const path = _caudioRef(f.path), items = _caudioItems(f.tree), low = String(name).toLowerCase();
+        const dotted = [name, ...rest].join('.').toLowerCase();
+        const file = items.find(i => i.kind !== 'folder' && (i.key.toLowerCase() === low || i.key.toLowerCase() === dotted || i.key.toLowerCase().replace(/\.[a-z0-9]+$/, '') === low));
+        if(file) _cfail('console.err.audioIsFile', { name: file.key, usage: `${path}[${_cquote(file.key)}]` });
+        const folders = items.filter(i => i.kind === 'folder').map(i => _cquote(i.key));
+        _cfail(folders.length ? 'console.err.audioFolder' : 'console.err.audioNoFolders', { name, path, list: _clist(folders) });
+    },
+    /** The audio command's values after the file: numbers on their own are volume, then rate; name[n] names one. */
+    audioOptions(items, usage){
+        const o = {}, order = ['volume', 'rate'], known = 'volume[n], rate[n], pitch[n], pan[n]';
+        let next = 0;
+        for(const it of items){
+            let name, v;
+            const n = it.expr, s = n && n.type === 'chain' && n.steps.length === 1 && !n.steps[0].tag ? n.steps[0] : null;
+            if(s && s.filter){
+                name = s.name.toLowerCase();
+                if(!AUDIO_OPTS[name]) _cfail('console.err.audioOption', { name: s.name, known });
+                if(s.filter.negate || s.filter.items.length !== 1) _cfail('console.err.needs', { usage: name + '[n]' });
+                v = _citem(s.filter.items[0]);
+            }
+            else if(!n && typeof it.value === 'number'){
+                if(next >= order.length) _cfail('console.err.tooMany', { usage });
+                name = order[next++]; v = it.value;
+            }
+            else _cfail('console.err.audioOption', { name: n ? this.text(n) : _cfmt(_citem(it)), known });
+            if(name in o) _cfail('console.err.audioTwice', { name });
+            const lim = AUDIO_OPTS[name], x = _cnum(v, name);
+            if(x < lim.min || x > lim.max) _cfail('console.err.range', { what: name, min: lim.min, max: lim.max });
+            o[name] = x;
+        }
+        return o;
+    },
+    /** What's in a folder of THEAYA_SOUNDS: its folders, then its files (each with its audio object in a line) and its atlas. */
+    audioList(f, ctx){
+        if(ctx.quiet) return true;
+        const items = _caudioItems(f.tree), folders = items.filter(i => i.kind === 'folder'), files = items.filter(i => i.kind !== 'folder');
+        const typed = !f.path || f.path.split('/').every(_cword), pre = f.path ? f.path + '/' : '', atlas = items.some(i => i.kind === 'atlas');
+        ctx.say(T('console.audio.folder', { path: _caudioRef(f.path), folders: folders.length, files: files.length }), CC.head);
+        if(folders.length) ctx.say('  ' + T('console.audio.folders', { list: folders.map(i => typed && _cword(i.key) ? i.key : JSON.stringify(pre + i.key)).join(', ') }), CC.info);
+        for(const it of files){
+            // (a folder whose path isn't all one-word names: each file by its whole path, audio["<path>"])
+            const name = typed ? _cquote(it.key) : `audio[${JSON.stringify(pre + it.key)}]`;
+            const obj = it.v && typeof it.v === 'object';
+            let about;
+            if(it.kind === 'atlas') about = (it.v.synth ? '' : T('console.audio.atlasLine', { n: soundAtlasFiles(f.path).length, method: it.v.method || 'random' }) + ' · ') + this.audioAbout(it.v);
+            else if(obj) about = this.audioAbout(it.v);
+            else about = T(atlas && it.v !== false ? 'console.audio.inAtlas' : 'console.audio.noObject');
+            ctx.say(`  ${name}  ${about}`, obj ? CC.info : CC.dim);
+        }
+        if(!f.path) ctx.say(T('console.audio.howTo'), CC.dim);
+        return true;
+    },
+    /** An audio object in a line: its trigger, volume, rate, proxy range and tag ('wolf.die · volume 0.3 · rate 2 · range 9 · creature'). */
+    audioAbout(cfg){
+        const t = cfg.trigger, v = cfg.volume, parts = [];
+        if(cfg.synth) parts.push(T('console.audio.synth'));
+        parts.push(t == null ? T('console.audio.noTrigger') : typeof t === 'object' ? String(t.start ?? '') : String(t));
+        if(v != null) parts.push('volume ' + (typeof v === 'object' ? '{' + Object.entries(v).map(([k, n]) => `${k} ${_cfmt(n)}`).join(', ') + '}' : _cfmt(v)));
+        if(Number(cfg.rate) > 0 && Number(cfg.rate) !== 1) parts.push('rate ' + _cfmt(Number(cfg.rate)));
+        if(cfg.proxy && typeof cfg.proxy === 'object' && cfg.proxy.range != null) parts.push('range ' + _cfmt(Number(cfg.proxy.range)));
+        if(cfg.tag) parts.push(String(cfg.tag));
+        return parts.join(' · ');
+    },
+    /** Tab after audio.<folder>. : its folders that can be steps (and stop, after audio.). */
+    audioChildren(rest){
+        const f = soundAt(rest);
+        if(!f || f.kind !== 'folder') return [];
+        const out = _caudioItems(f.tree).filter(i => i.kind === 'folder' && _cword(i.key)).map(i => i.key);
+        return rest.length ? out : [...out, 'stop'];
+    },
+    /** Tab in audio.<folder>[ … ]: its files first (audio[ : every path, in quotes), then the values' names. */
+    audioArgs(rest, index){
+        if(index > 0) return Object.keys(AUDIO_OPTS);
+        const f = soundAt(rest);
+        if(!f || f.kind !== 'folder') return [];
+        if(!rest.length) return _caudioPaths();
+        return _caudioItems(f.tree).filter(i => i.kind !== 'folder').map(i => _cquote(i.key));
+    },
+    /** The hint line for audio…: how a folder's files are played, or what audio.stop does. */
+    audioDescribe(rest){
+        if(rest.length === 1 && rest[0] === 'stop') return `audio.stop  ${T('console.cmd.audio.stop')}`;
+        const f = soundAt(rest);
+        return f && f.kind === 'folder' ? `${_caudioRef(f.path)}[file, volume?, rate?, pitch[n]?, pan[n]?]  ${T('console.cmd.audio')}` : null;
+    },
+
     /* ----- help ----- */
     help(items, ctx){
         if(!items || !items.length){
             ctx.say(T('console.help.title'), CC.head);
-            for(const name of ['player', 'weather', 'time', 'creature', 'cell', 'block', 'location', 'game', 'gamerules', 'numbers', 'help', 'clear'])
-                ctx.say(`  ${name === 'creature' ? 'zombie, bear… / #hostile, #animal, #creature…' : name === 'block' ? 'block[…]' : name === 'location' ? 'location[…]' : name}  ${T('console.cmd.' + name)}`, CC.info);
+            for(const name of ['player', 'weather', 'time', 'creature', 'cell', 'block', 'structure', 'audio', 'game', 'gamerules', 'numbers', 'help', 'clear'])
+                ctx.say(`  ${name === 'creature' ? 'zombie, bear… / #hostile, #animal, #creature…' : name === 'block' ? 'block[…]' : name === 'structure' ? 'structure[…]' : name === 'audio' ? 'audio.…[file]' : name}  ${T('console.cmd.' + name)}`, CC.info);
             ctx.say(T('console.help.syntax'), CC.dim);
             ctx.say(T('console.help.syntax2'), CC.dim);
             return true;
@@ -1426,6 +1726,12 @@ const ConsoleRun = {
         if(head === 'numbers'){
             ctx.say(T('console.help.numbers'), CC.head);
             for(const g of GameNumbers.groups()) ctx.say(`  numbers.${g}  ${T('console.num.' + g)}`, CC.info);
+            return;
+        }
+        if(head === 'audio'){
+            ctx.say(`audio.<folder>…[file, volume?, rate?, pitch[n]?, pan[n]?]  ${T('console.cmd.audio')}`, CC.head);
+            ctx.say(`  audio.stop  ${T('console.cmd.audio.stop')}`, CC.info);
+            ctx.say('  ' + T('console.audio.howTo'), CC.dim);
             return;
         }
         if(GameRules.has(joined)){ this.ruleHelp(joined, ctx); return; }
@@ -1493,6 +1799,7 @@ const ConsoleRun = {
             if(path.length === 2) return WOT_GAME_NUMBERS[path[1]] ? [...Object.keys(WOT_GAME_NUMBERS[path[1]]), 'reset'] : [];
             return ['set', 'add', 'reset'];
         }
+        if(head === 'audio') return this.audioChildren(path.slice(1));
         const out = new Set();
         if(GameRules.has(path.join('.'))) ['set', 'reset'].forEach(n => out.add(n));
         else for(const k of ruleKids(path)) out.add(k);
@@ -1505,6 +1812,7 @@ const ConsoleRun = {
     },
     /** What can go in a filter at position `index` after a path of names. */
     argOptions(path, index){
+        if(path[0] === 'audio') return this.audioArgs(path.slice(1), index);
         const joined = path.join('.'), rule = RULE_HEADS.includes(path[0]) ? path.slice(1).join('.') : joined;
         if(GameRules.has(rule)) return GameRules.type(rule) === 'bool' && index === 0 ? ['true', 'false'] : [];
         if(path[path.length - 1] === 'set' && GameRules.has(path.slice(RULE_HEADS.includes(path[0]) ? 1 : 0, -1).join('.'))) return this.argOptions(path.slice(0, -1), index);
@@ -1522,6 +1830,7 @@ const ConsoleRun = {
     /** One line for the hint under the input: how the command at the caret is written, and what it does. */
     describe(path){
         if(!path.length) return null;
+        if(path[0] === 'audio') return this.audioDescribe(path.slice(1));
         const joined = path.join('.'), rule = RULE_HEADS.includes(path[0]) ? path.slice(1).join('.') : joined;
         if(GameRules.has(rule)) return `${rule}[${GameRules.type(rule) === 'bool' ? 'true|false' : 'n'}] = ${this.ruleText(rule)}  ${T('console.rule.' + rule)}`;
         const spec = this.resolve(path);
@@ -1655,7 +1964,14 @@ const AdminConsole = {
     /* ----- Tab ----- */
     /** What's being typed at the caret: { partial, start, kind: 'top' | 'step' | 'arg' | 'place', path, arg }. */
     context(before){
-        const partial = /#?[A-Za-z0-9_]*$/.exec(before)[0], start = before.length - partial.length;
+        // in "quoted text" that isn't closed yet, the partial is all of it from its quote (Tab: audio.entity.Walking["walk_#soil_)
+        let quoteAt = -1;
+        for(let i = 0, q = null; i < before.length; i++){
+            const c = before[i];
+            if(q){ if(c === '\\') i++; else if(c === q){ q = null; quoteAt = -1; } }
+            else if(c === '"' || c === "'"){ q = c; quoteAt = i; }
+        }
+        const partial = quoteAt >= 0 ? before.slice(quoteAt) : /#?[A-Za-z0-9_]*$/.exec(before)[0], start = before.length - partial.length;
         let depth = 0, open = -1, commas = 0, quote = null;
         for(let i = start - 1; i >= 0; i--){   // the innermost '[' still open before the caret
             const c = before[i];
@@ -1705,7 +2021,7 @@ const AdminConsole = {
     options(c){
         switch(c.kind){
             case 'top':   return ConsoleRun.topNames();
-            case 'place': return ['mouse', 'player', 'spawn', 'home', 'cell', 'range', 'location', ...Object.keys(CREATURES), ...CREATURE_GROUPS.map(g => '#' + g)];
+            case 'place': return ['mouse', 'player', 'spawn', 'home', 'cell', 'range', 'structure', ...Object.keys(CREATURES), ...CREATURE_GROUPS.map(g => '#' + g)];
             case 'step':  return ConsoleRun.childrenOf(c.path);
             case 'arg':   return ConsoleRun.argOptions(c.path, c.arg);
         }
@@ -1716,8 +2032,9 @@ const AdminConsole = {
         const b = this.box, el = b && b._el;
         if(!el) return;
         const caret = el.selectionStart ?? b.value.length, text = b.value, before = text.slice(0, caret), after = text.slice(caret);
-        const c = this.context(before), low = c.partial.toLowerCase();
-        const opts = [...new Set(this.options(c))].filter(o => String(o).toLowerCase().startsWith(low)).sort();
+        // (a quote at the start doesn't count: "walk matches "walk_#soil_loose.mp3", and walk does too)
+        const bare = s => String(s).replace(/^["']/, '').toLowerCase(), c = this.context(before), low = bare(c.partial);
+        const opts = [...new Set(this.options(c))].filter(o => bare(o).startsWith(low)).sort();
         if(!opts.length){ this.tabList = { none: true }; return; }
         const common = opts.reduce((a, o) => { let i = 0; while(i < a.length && i < o.length && a[i].toLowerCase() === o[i].toLowerCase()) i++; return a.slice(0, i); });
         const insert = opts.length === 1 ? opts[0] : common.length > c.partial.length ? common : c.partial;

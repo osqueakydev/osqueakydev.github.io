@@ -859,12 +859,13 @@ const THEAYA_SOUNDS = {
             //     proxy: { range: 9 },
             //     tag: 'creature',
             // },
-            'cry.mp3': {
+            'die.mp3': {
                 loop:false,
                 trigger:'wolf.die',
                 delay:0,
                 volume:0.3,
                 proxy: { range: 9 },
+                rate:2,
                 tag: 'creature',
             }
         },
@@ -1517,6 +1518,52 @@ function soundAtlasFiles(folder, tree = THEAYA_SOUNDS){
     return out;
 }
 
+/** Is a key of THEAYA_SOUNDS (with its value) a folder? Else it's an audio file, or its folder's `atlas` list (as eachSoundConfig reads them). */
+function soundIsFolder(key, v){
+    return key !== 'atlas' && !!v && typeof v === 'object' && !Array.isArray(v) && !SOUND_FILE_EXT.test(key) && !_isSoundConfig(v);
+}
+/**
+ * What THEAYA_SOUNDS has at a path: a list of names (['entity', 'wolf', 'die.mp3']) or one string ('entity/wolf/die.mp3').
+ * Each name is a key of the folder before it; a name that isn't one is taken for the one key that differs from it only
+ * in case ('walking' -> 'Walking'). The last name can also be 'atlas' (its folder's atlas: the first entry) or 'atlas[n]'
+ * (the n-th, from 1). The admin console's audio command finds what it plays with it. Returns null when nothing is there,
+ * else one of:
+ *   { kind:'folder', path, tree }      a folder ([] or '': the whole of THEAYA_SOUNDS, path '')
+ *   { kind:'file', path, file, cfg }   an audio file: cfg = its audio object, or null for a file with none (null,
+ *                                      false, or a string naming the file: then that file is `file`)
+ *   { kind:'atlas', path, folder, cfg, n, of, files }   the n-th of the `of` entries of a folder's atlas, and the
+ *                                      files it picks from (soundAtlasFiles)
+ *   soundAt('entity/wolf/die.mp3')            -> { kind:'file', path:'entity/wolf/die.mp3', file:'entity/wolf/die.mp3', cfg:{ trigger:'wolf.die', ... } }
+ *   soundAt(['breaking', 'wood', 'atlas[2]']) -> { kind:'atlas', path:'breaking/wood/atlas[2]', n:2, of:2, cfg:{ trigger:{ start:'player.break[#wood]', ... } }, ... }
+ */
+function soundAt(path, tree = THEAYA_SOUNDS){
+    const names = Array.isArray(path) ? path.map(String) : String(path).split('/').filter(Boolean);
+    let node = tree;
+    const got = [];
+    for(let i = 0; i < names.length; i++){
+        const name = names[i], last = i === names.length - 1, folder = got.join('/');
+        const atlas = last && /^atlas(?:\[(\d+)\])?$/i.exec(name);
+        if(atlas){
+            const list = Array.isArray(node.atlas) ? node.atlas.filter(_isSoundConfig) : [], n = atlas[1] ? Number(atlas[1]) : 1;
+            if(!list[n - 1]) return null;
+            return { kind:'atlas', path: (folder ? folder + '/' : '') + 'atlas' + (list.length > 1 ? `[${n}]` : ''), folder, cfg: list[n - 1], n, of: list.length, files: soundAtlasFiles(folder, tree) };
+        }
+        let key = name !== 'atlas' && Object.prototype.hasOwnProperty.call(node, name) ? name : null;
+        if(key == null){
+            const low = name.toLowerCase(), alike = Object.keys(node).filter(k => k !== 'atlas' && k.toLowerCase() === low);
+            if(alike.length === 1) key = alike[0];
+        }
+        if(key == null) return null;
+        const v = node[key];
+        got.push(key);
+        if(soundIsFolder(key, v)){ node = v; continue; }
+        if(!last) return null;   // (nothing is under a file)
+        const at = got.join('/');
+        return { kind:'file', path: at, file: typeof v === 'string' && v ? (folder ? folder + '/' : '') + v : at, cfg: v && typeof v === 'object' && !Array.isArray(v) ? v : null };
+    }
+    return { kind:'folder', path: got.join('/'), tree: node };
+}
+
 /**
  * Defaults for audio objects:
  *   - a sound whose `loop` isn't false and that has no `delay` gets delay 0
@@ -1766,6 +1813,15 @@ const AUDIO_GUESS_EXT = ['.mp3', '.wav', '.ogg'];
  * muffle less, and one at the middle of the view is in both ears.
  */
 const AUDIO_PAN = { width: 3, max: 0.8, rear: 0.6 };
+/**
+ * How often a sound whose trigger only reads things that last (TheayaAudio.slowCheck: a fire's crackle, the weather,
+ * the music, a creature's random call, a cooking pot) is checked: every `every` seconds instead of every tick (about
+ * 10 times a second instead of 50, or 30 on a phone). Between its checks its sounds go on as they were: a loop keeps
+ * playing, repeating and following its source, and a time.random timer counts the time since the last check. So it
+ * starts or stops at most `every` seconds late. Moments (hits, deaths: every AUDIO_MOMENTS step and the world's),
+ * walking, breaking and the player's own sounds are still checked every tick.
+ */
+const AUDIO_CHECK = { every: 0.1 };
 
 const TheayaAudio = {
     root: 'Assets/world_of_theaya/audio',
@@ -1781,6 +1837,9 @@ const TheayaAudio = {
     tickNo: 0,
     held: false,
     _watch: null,           // the game values watched for changes (menus, clock)
+    played: [],             // the admin console's sounds (playFile): each one's voice, where it comes from, its fade in (tickPlayed)
+    handSounds: new Map(),  // file -> the console's own MALEngine sound of it (handSound), apart from the game's
+    handPicks: new Map(),   // what the console has played -> its files, versions and picking (handPick)
 
     /* ---------------------------------------------------------------- setup */
     /** Reads THEAYA_SOUNDS once: every audio object with a trigger becomes an entry. */
@@ -1807,6 +1866,8 @@ const TheayaAudio = {
             e.group = this.groupOf(e);
             e.turns = typeof cfg.exclusive === 'string' && !!cfg.exclusive;   // a named group takes turns: one sound at a time (myTurn)
             e.score = (Number(cfg.priority) || 0) * 1000 + e.rank;   // `priority` first, then how specific it is
+            e.slow = this.slowCheck(e);   // checked every AUDIO_CHECK.every seconds, not every tick (tick)
+            Object.assign(e, { checkedAt: null, nextCheck: -Infinity, checkTick: -1, prevCheck: -1, last: [] });   // (its checks: tick)
             this.checkSteps(e);
             this.checkVolume(e);
             this.entries.push(e);
@@ -2049,6 +2110,46 @@ const TheayaAudio = {
         }
         return null;
     },
+    /**
+     * Is an entry checked every AUDIO_CHECK.every seconds instead of every tick? Only when nothing it reads lasts a
+     * single tick and nothing about it needs the tick it happens on: not a moment's sound (e.needs, or a moment anywhere
+     * in it: mentionsMoment), not walking or breaking (e.gate, and the footsteps' per:'cell' timing), not the player's
+     * own. What's left are states that last: block[#campfire].placed, weather[rain], time.phase[night],
+     * boar@(time.random[10,15]), cooking_pot.lit...
+     */
+    slowCheck(e){
+        const loop = e.cfg.loop;
+        if(e.needs || e.gate || e.subject.kind === 'player' || (loop && typeof loop === 'object' && loop.per === 'cell')) return false;
+        return !this.mentionsMoment(e.span.start) && !this.mentionsMoment(e.span.end);
+    },
+    /**
+     * Does a trigger tree read a moment anywhere (in a chain, a filter or after '@'): a step that's an AUDIO_MOMENTS
+     * action (attack, die, open...) or the world's moments (time.hour / dawn / dusk, weather.change / lightning, ui,
+     * action, item)? They're true for one tick only, so a check that skipped ticks could miss them.
+     */
+    mentionsMoment(tree){
+        const world = (w0, w1) => {
+            if(!w0 || w0.tag) return false;
+            switch(w0.name){
+                case 'time': return !!w1 && (w1.name === 'hour' || w1.name === 'dawn' || w1.name === 'dusk');
+                case 'weather': return !!w1 && (w1.name === 'change' || w1.name === 'lightning');
+                case 'ui': case 'action': case 'item': return true;
+            }
+            return false;
+        };
+        const seen = new Set();
+        const walk = node => {
+            if(!node || typeof node !== 'object' || seen.has(node)) return false;
+            seen.add(node);
+            if(Array.isArray(node)) return node.some(walk);
+            if(node.type === 'chain' && Array.isArray(node.steps)){
+                if(world(node.steps[0], node.steps[1])) return true;
+                if(node.steps.some(s => s && !s.tag && Object.prototype.hasOwnProperty.call(AUDIO_MOMENTS, s.name))) return true;
+            }
+            return Object.values(node).some(walk);
+        };
+        return walk(tree);
+    },
     /** The kinds of source a chain's subject names (ACTOR_STEPS keys), or null. */
     kindsOf(subj){ return { player:['player'], entity:['player', 'mob'], creature:['mob'], block:['block'] }[subj.kind] || null; },
     /**
@@ -2196,34 +2297,70 @@ const TheayaAudio = {
     },
 
     /* ---------------------------------------------------------------- sources */
+    // (the player's and the world's source objects are kept from tick to tick: tick moves them to the player's cell)
     actorOfPlayer(){ return this._player || (this._player = { type:'actor', kind:'player', key:'p', ref: player, x: this.pc.x, y: this.pc.y }); },
+    actorOfWorld(){ return this._world || (this._world = { type:'actor', kind:'global', key:'g', x: this.pc.x, y: this.pc.y }); },
     actorOfMob(m){ return { type:'actor', kind:'mob', key:'m' + m.id, ref: m, mob: m.type, x: m.x, y: m.y }; },
     actorOfBlock(i){
         const b = Theaya.blocks[i], c = cellXY(i);
         return { type:'actor', kind:'block', key:'b' + i, ref: b, i, id: b.id, def: Blocks.get(b.id), x: c.x, y: c.y };
     },
     actorOfCamp(k){ const s = Theaya.structures[k]; return { type:'actor', kind:'camp', key:'s' + k, ref: s, k, camp: s.type, x: s.x, y: s.y }; },
-    /** Every creature this tick: the living ones plus any a moment was about (one that just died). */
+    /**
+     * Every creature this tick as a source: the living ones plus any a moment was about (one that just died), nearest
+     * the player first, each with its distance in cells (dist). Made once a tick; a creature keeps its source object
+     * from tick to tick (its cell, type and distance brought up to date), so the sounds playing for it follow it.
+     */
     mobs(){
         if(this._mobs) return this._mobs;
-        const list = new Set(Mobs.list);
-        for(const ev of this.events) if(ev.who && ev.who !== player && ev.who.def && typeof ev.who.hp === 'number') list.add(ev.who);   // (not a block's moment)
-        return this._mobs = [...list].map(m => this.actorOfMob(m));
+        const pc = this.pc, was = this._mobActors || new Map(), now = new Map(), list = [];
+        const add = m => {
+            if(now.has(m)) return;
+            let a = was.get(m);
+            if(a){ a.mob = m.type; a.x = m.x; a.y = m.y; }   // (an evolved creature's type changes)
+            else a = this.actorOfMob(m);
+            a.dist = hexDist(a, pc);
+            now.set(m, a); list.push(a);
+        };
+        for(const m of Mobs.list) add(m);
+        for(const ev of this.events) if(ev.who && ev.who !== player && ev.who.def && typeof ev.who.hp === 'number') add(ev.who);   // (not a block's moment)
+        list.sort((p, q) => p.dist - q.dist);
+        this._mobActors = now;
+        return this._mobs = list;
     },
-    /** Blocks within `r` cells of the player, plus every machine (forges / pots / racks burn anywhere). */
+    /**
+     * Blocks within `r` cells of the player, plus every machine (forges / pots / racks burn anywhere), as sources with
+     * their distance in cells (dist). Kept until the player changes cell or a block changes (Theaya.blockGen, which
+     * setBlock moves on), not scanned again every tick; a block that's still there keeps its source object.
+     */
     blocksNear(r){
-        if(!this._blocks) this._blocks = new Map();
-        if(this._blocks.has(r)) return this._blocks.get(r);
-        const pc = this.pc, out = new Map();
+        const pc = this.pc, gen = Theaya.blockGen || 0, memo = this._near || (this._near = new Map());
+        const had = memo.get(r);
+        if(had && had.x === pc.x && had.y === pc.y && had.gen === gen) return had.list;
+        const cells = new Set(), at = { x: 0, y: 0 };
         for(let y = pc.y - r; y <= pc.y + r; y++) for(let x = pc.x - r; x <= pc.x + r; x++){
             if(!Theaya.zone.inBounds(x, y)) continue;
             const i = cellIndex(x, y);
-            if(Theaya.blocks[i] && hexDist(pc, { x, y }) <= r) out.set(i, true);
+            at.x = x; at.y = y;
+            if(Theaya.blocks[i] && hexDist(pc, at) <= r) cells.add(i);
         }
-        for(const set of Object.values(Theaya.machines || {})) for(const i of set) if(Theaya.blocks[i]) out.set(i, true);
-        const list = [...out.keys()].map(i => this.actorOfBlock(i));
-        this._blocks.set(r, list);
+        for(const set of Object.values(Theaya.machines || {})) for(const i of set) if(Theaya.blocks[i]) cells.add(i);
+        const old = new Map();
+        if(had) for(const a of had.list) old.set(a.i, a);
+        const list = [];
+        for(const i of cells){
+            const o = old.get(i), a = o && o.ref === Theaya.blocks[i] ? o : this.actorOfBlock(i);
+            a.dist = hexDist(a, pc);
+            list.push(a);
+        }
+        memo.set(r, { x: pc.x, y: pc.y, gen, list });
         return list;
+    },
+    /** Does a block subject take blocks by what they are only (a block id, '#type's, ids), never by their state (lit,
+     *  slot.fuel, or #crop: what's planted)? Then which blocks it takes changes only when the blocks do (sourcesFor). */
+    staticBlocks(s){
+        if(s.static == null) s.static = !!s.id || (!!s.filter && s.filter.items.every(it => !it.expr && typeof it.value !== 'number' && String(it.value) !== 'crop'));
+        return s.static;
     },
     camps(filter){
         return (Theaya.structures || []).map((s, k) => [s, k])
@@ -2231,20 +2368,31 @@ const TheayaAudio = {
             .map(([, k]) => this.actorOfCamp(k));
     },
     blockFits(subj, a){ return subj.id ? a.id === subj.id : this.matchFilter(subj.filter, a); },
-    /** The sources an entry's sound can come from this tick (within its proxy range). */
+    /** The sources an entry's sound can come from this tick (within its proxy range). Read off the lists made once a
+     *  tick (mobs: nearest first) or kept while nothing changes (blocksNear), with the distances worked out there. */
     sourcesFor(e){
-        const s = e.subject, range = this.rangeOf(e);
-        let list;
+        const s = e.subject, range = this.rangeOf(e), far = range == null ? Infinity : range;
         switch(s.kind){
-            case 'global': return [{ type:'actor', kind:'global', key:'g', x: this.pc.x, y: this.pc.y }];
+            case 'global': return [this.actorOfWorld()];
             case 'player': return [this.actorOfPlayer()];
-            case 'entity': list = [this.actorOfPlayer(), ...this.mobs()]; break;
-            case 'creature': list = this.mobs().filter(a => this.creatureFits(s, a.mob)); break;
-            case 'block': list = this.blocksNear(range ?? 12).filter(a => this.blockFits(s, a)); break;
-            case 'location': list = this.camps(s.filter); break;
-            default: return [];
+            case 'entity': case 'creature': {
+                const out = s.kind === 'entity' ? [this.actorOfPlayer()] : [];
+                for(const a of this.mobs()){
+                    if(a.dist > far) break;   // (the rest are further)
+                    if(s.kind === 'entity' || this.creatureFits(s, a.mob)) out.push(a);
+                }
+                return out;
+            }
+            case 'block': {
+                const near = this.blocksNear(range ?? 12);
+                if(e.fitFrom === near) return e.fit;   // (a subject that only names kinds of block: once per list)
+                const out = near.filter(a => a.dist <= far && this.blockFits(s, a));
+                if(this.staticBlocks(s)){ e.fitFrom = near; e.fit = out; }
+                return out;
+            }
+            case 'location': { const list = this.camps(s.filter); return range == null ? list : list.filter(a => this.distance(a) <= range); }
         }
-        return range == null ? list : list.filter(a => this.distance(a) <= range);
+        return [];
     },
     rangeOf(e){ const p = e.cfg.proxy; return p && typeof p === 'object' && Number(p.range) >= 0 ? Number(p.range) : null; },
     distance(a){ return a.kind === 'global' || a.kind === 'player' ? 0 : hexDist(a, this.pc); },
@@ -2869,9 +3017,9 @@ const TheayaAudio = {
             if(!w.start && st.waiting){ st.waiting = false; st.handover = false; st.nextAt = null; }   // (it was waiting its turn: myTurn)
             if(!st.active && w.start){ if(this.myTurn(e, st, actor)){ st.active = true; st.nextAt = null; st.since = this.tickNo; this.start(e, st, vol); } }
             else if(st.active && w.end){
-                // stops right away (chopping ends: so does the sound); a start that held for only one tick (an
-                // instant break, like a torch) lets its one play finish instead of cutting it off
-                if(this.tickNo - st.since <= 1) st.active = false;
+                // stops right away (chopping ends: so does the sound); a start that held for only one check (an
+                // instant break, like a torch, held for one tick) lets its one play finish instead of cutting it off
+                if(st.since >= (e.slow ? e.prevCheck : this.tickNo - 1)) st.active = false;
                 else this.stopLoop(st);
             }
             else if(st.active && !this.playing(st)){
@@ -2881,6 +3029,146 @@ const TheayaAudio = {
         }
     },
 
+    /* ---------------------------------------------------------------- played by hand (the admin console) */
+    /**
+     * Plays an audio file of THEAYA_SOUNDS once, now, the way the game plays it: the admin console's audio command
+     * (world_of_theaya_console.js). `what` is what soundAt found: a file, or an atlas entry (it picks a file by the
+     * atlas's `method`, as the game does; a synth plays its synth). What isn't given comes from its audio object: its
+     * volume (a volume by type: the key for what makes the sound, volumeKey), its rate, its vary (a version picked at
+     * random) and its fade in; a file with no audio object plays at volume 1 and rate 1. Its tag's slider in Settings >
+     * Audio and the master volume count as for the game's sounds. It plays once even when its audio object loops. opts:
+     *   volume, rate   in place of its audio object's (what you'd write there: volume 0..1)
+     *   pitch, pan     a pitch (1.2: 20% higher, and that much faster) or a pan (-1 left .. 1 right) of its own, in place
+     *                  of its version's pitch / its direction's pan
+     *   at             where it comes from: { mob } (a creature; the sound follows it) or { cell } (the player when it's
+     *                  their cell, else a block there, else the cell itself). Its proxy then fades it with the distance
+     *                  from the player, and it comes from where it is seen from the camera, as the game's do (one
+     *                  without a proxy is heard the same everywhere). Left out: as near as can be, centred.
+     *   range          a proxy range of its own, in cells
+     *   onFail(file)   called when its file turns out not to load (that's only known after this returns)
+     * Returns { ok:true, file, volume, key, shift, tag, rate, pitch, pan, version, of, placed, proxy, dist, near } (key: the
+     * key of a volume by type it used; shift: its tag slider's; near: what the distance leaves of its volume, 0..1), or
+     * { ok:false, why }: 'off' (no sound), 'empty' (an atlas with no files), 'far' (the place is past its range, with
+     * dist and range: the game plays nothing then), 'load' (its file didn't load) or 'start' (it didn't start).
+     * The console's sounds are its own copies of the files (handSound), kept up to date every tick (tickPlayed).
+     */
+    playFile(what, opts = {}){
+        const pc = typeof playerCell === 'function' ? playerCell() : null;
+        if(!this.enabled || typeof MALEngine === 'undefined' || !pc) return { ok: false, why: 'off' };
+        this.init();
+        this.pc = pc;
+        const written = what.cfg || null, entry = written && (this.entries || []).find(e => e.cfg === written) || null;
+        let cfg = written;
+        if(opts.range != null){   // a range of its own: its proxy with that range (or a proxy, for one without)
+            const px = cfg && cfg.proxy && typeof cfg.proxy === 'object' ? cfg.proxy : {};
+            cfg = Object.assign({}, cfg, { proxy: Object.assign({}, px, { range: Math.max(0, Number(opts.range)) }) });
+        }
+        // what makes it, and from where
+        const at = opts.at || null;
+        let actor = this.actorOfPlayer(), placed = false;
+        if(at && at.mob){ actor = this.actorOfMob(at.mob); placed = true; }
+        else if(at && at.cell){
+            const c = at.cell, i = cellIndex(c.x, c.y);
+            if(c.x !== pc.x || c.y !== pc.y) actor = Theaya.blocks[i] ? this.actorOfBlock(i) : { type:'actor', kind:'cell', key:'c' + i, x: c.x, y: c.y };
+            placed = true;
+        }
+        const key = cfg ? this.volumeKey(cfg, actor) : null;
+        const volume = opts.volume != null ? opts.volume : cfg ? soundMaxVolume(cfg, key) : 1, shift = cfg ? this.tagShift(cfg) : 0;
+        const proxy = !!(cfg && cfg.proxy && typeof cfg.proxy === 'object');
+        const dist = placed ? this.distance(actor) : 0, near = placed ? soundProxyVolume(cfg, dist) : 1;
+        if(!(near > 0)) return { ok: false, why: 'far', dist, range: proxy ? Number(cfg.proxy.range) : null };
+        const dir = placed && cfg ? this.directionOf(cfg, actor) : { pan: 0, rear: 0 };
+        // the file (an atlas picks one) and the version (its vary)
+        const memo = this.handPick(what, entry);
+        if(!memo.files.length) return { ok: false, why: 'empty' };
+        const file = memo.files.length > 1 ? this.pick(memo) : memo.files[0];
+        const vs = memo.versions, v = vs.length > 1 ? Math.floor(Math.random() * vs.length) : 0, ver = vs[v] || { pitch: 1, rate: 1 };
+        const pitch = opts.pitch != null ? opts.pitch : ver.pitch;
+        let rate = (opts.rate != null ? opts.rate : cfg && Number(cfg.rate) > 0 ? Number(cfg.rate) : 1) * ver.rate;
+        rate = Math.max(1 / 16, Math.min(16, rate * pitch)) / pitch;   // (it plays at rate x pitch: a browser plays 1/16 to 16 times as fast)
+        const pan = opts.pan != null ? opts.pan : dir.pan, fadeIn = soundFade(cfg).in, g0 = fadeIn > 0 ? 0 : 1;
+        const snd = this.handSound(file, opts.onFail);
+        if(!snd) return { ok: false, why: 'load', file };
+        const level = soundGain(volume + shift) * near;
+        let voice = null;
+        try { voice = snd.play({ volume: Math.min(1, level * g0 * this.volume), rate, pitch, pan, rear: dir.rear }); } catch(e){ voice = null; }
+        if(!voice) return { ok: false, why: 'start', file };
+        this.played.push({ voice, cfg, actor, placed, volume, pan: opts.pan, gain: g0, gainTo: 1, gainRate: fadeIn > 0 ? 1 / fadeIn : 0, rampAt: this.clock });
+        return { ok: true, file: memo.synth ? what.path : file, volume, key: opts.volume == null && cfg && cfg.volume && typeof cfg.volume === 'object' ? key ?? 'default' : null,
+                 shift, tag: cfg ? cfg.tag : null, rate, pitch, pan, version: v + 1, of: vs.length, placed, proxy, dist, near };
+    },
+    /** What playFile needs about something it plays, made the first time and kept: the files it picks from (an atlas's;
+     *  a synth's one sound), its picking (pick: method 'order' / 'shuffle' go on from one play to the next) and its
+     *  versions (its entry's, the game's own, when it has a trigger). */
+    handPick(what, entry){
+        const cfg = what.cfg || {}, k = what.kind + ':' + what.path;
+        let m = this.handPicks.get(k);
+        if(!m){
+            const synth = !!cfg.synth;
+            const files = synth ? (entry ? entry.files.slice() : [this.handSynth(what.path, cfg.synth)]) : what.kind === 'atlas' ? what.files.slice() : [what.file];
+            m = { files, synth, order: 0, versions: entry ? entry.versions : soundVersions(cfg) };
+            this.handPicks.set(k, m);
+        }
+        m.cfg = cfg;   // (pick reads its method)
+        return m;
+    },
+    /** A synth that isn't an entry's (it has no trigger): a "file" name for it, like synthFiles. */
+    handSynth(path, spec){
+        const f = 'synth:' + path;
+        this.synths.set(f, spec);
+        return f;
+    },
+    /**
+     * The console's own copy of a file's sound (playFile), apart from the game's (sound): the game's plays never keep it
+     * from starting (a music track has one copy), nor it the game's. A file named without its extension ('#fist_1') goes
+     * by the one the game's found (sound: .mp3, then .wav, then .ogg). null when it can't load; onFail(file) is called
+     * when that turns out later.
+     */
+    handSound(file, onFail){
+        const had = this.handSounds.get(file);
+        if(had && !had.failed) return had;
+        const spec = this.synths.get(file), music = file.startsWith('music/');
+        let s = null;
+        try {
+            if(spec) s = MALEngine.sound('synth', { synth: spec, group: 'sfx', pool: 4 });
+            else {
+                const game = SOUND_FILE_EXT.test(file) ? null : this.sound(file);
+                if(game && game.failed) return null;
+                s = MALEngine.sound(game ? game.sources[0] : this.url(file), { group: music ? 'music' : 'sfx', pool: 4, onerror: () => { if(onFail) onFail(file); } });
+            }
+        } catch(e){ s = null; }
+        if(!s || s.failed) return null;
+        this.handSounds.set(file, s);
+        return s;
+    },
+    /** The console's sounds (playFile) every tick, as apply does the game's: their volume for the distance now (the
+     *  player walks, a creature that makes one walks too) with the tag's slider and the master volume, their direction
+     *  from the camera, and their fade in. Ended ones are let go. */
+    tickPlayed(){
+        if(!this.played.length) return;
+        this.played = this.played.filter(p => p.voice.state !== 'ended');
+        for(const p of this.played){
+            const a = p.actor;
+            if(a.kind === 'mob'){ a.x = a.ref.x; a.y = a.ref.y; }
+            const near = p.placed ? soundProxyVolume(p.cfg, this.distance(a)) : 1;
+            const vol = soundGain(p.volume + (p.cfg ? this.tagShift(p.cfg) : 0)) * near;
+            const dir = p.placed && p.cfg ? this.directionOf(p.cfg, a) : { pan: 0, rear: 0 };
+            this.ramp(p);
+            try { p.voice.adjust({ volume: Math.min(1, vol * (p.gain ?? 1) * this.volume), pan: p.pan ?? dir.pan, rear: dir.rear }); } catch(e){}
+        }
+    },
+    /** Stops every sound the console played (playFile), with a short fade so they don't click. Returns how many were playing. */
+    stopPlayed(){
+        let n = 0;
+        for(const p of this.played){
+            if(p.voice.state === 'ended') continue;
+            n++;
+            try { p.voice.fadeTo(0, AUDIO_STOP_FADE, true); } catch(e){ p.voice.stop(); }
+        }
+        this.played = [];
+        return n;
+    },
+
     /* ---------------------------------------------------------------- every tick */
     /** Pauses every playing sound while the game is paused (and carries on after). */
     hold(on){
@@ -2888,7 +3176,18 @@ const TheayaAudio = {
         if(on === this.held) return;
         this.held = on;
         for(const st of this.states.values()) for(const v of [st.voice, ...(st.older || [])]) if(v){ if(on) v.pause(); else v.resume(); }
+        for(const p of this.played){ if(on) p.voice.pause(); else p.voice.resume(); }   // (the admin console's)
         if(on) this.events.length = 0;
+    },
+    /**
+     * A slow entry between its checks (AUDIO_CHECK): its sources go on as they were at its last check, their start as
+     * it was then and nothing ending, so a loop keeps playing, repeating and following its source (apply) until the
+     * next check says otherwise. Its creatures' cells are brought up to date first (mobs), for their distance.
+     */
+    rewant(e, wants){
+        if(!e.last.length) return;
+        if(e.subject.kind === 'creature' || e.subject.kind === 'entity') this.mobs();
+        for(const l of e.last) wants.push({ e, actor: l.actor, key: l.key, start: l.start, end: false });
     },
     tick(dt){
         const pc = typeof playerCell === 'function' ? playerCell() : null;
@@ -2896,20 +3195,35 @@ const TheayaAudio = {
         this.init();
         this.tickNo++;
         this.clock += dt;
-        this.pc = pc; this._player = null; this._mobs = null; this._blocks = null;
+        this.pc = pc; this._mobs = null;
+        for(const a of [this._player, this._world]) if(a){ a.x = pc.x; a.y = pc.y; }
+        if(this._player) this._player.ref = player;
         const ears = this.ears();
         if(ears && typeof MALEngine.setListener === 'function') MALEngine.setListener(ears.x, ears.y);   // sounds are heard from the camera
         this.watch();
+        this.tickPlayed();   // the admin console's sounds (playFile)
         // 1. every entry, for every source: does it start / end now? An entry whose start needs a moment (e.needs:
         //    #entity.damage needs a 'damage') can't start on a tick without one, so it's only looked at for the sources
         //    it's already doing something for (e.live); a source with nothing going and nothing to start is left out
         //    (apply would do nothing for it). Most ticks have no moments, and a creature's damage / die sounds would
-        //    otherwise be checked for every creature in the world on every tick.
+        //    otherwise be checked for every creature in the world on every tick. A slow entry (slowCheck: only states
+        //    that last, like a fire burning or a creature's timer) is checked every AUDIO_CHECK.every seconds; on the
+        //    ticks between, its sources go on as they were at its last check (rewant).
         const wants = [], moments = new Set();
         for(const ev of this.events) moments.add(ev.name);
         for(const e of this.entries){
             const can = !e.needs || e.needs.some(n => moments.has(n));
             if(!can && !e.live) continue;
+            let edt = dt;
+            if(e.slow){
+                if(this.clock + 1e-6 < e.nextCheck){ this.rewant(e, wants); continue; }
+                edt = e.checkedAt == null ? dt : this.clock - e.checkedAt;   // (a time.random timer counts the time since its last check)
+                // the first check comes at once; after it, each slow entry is checked at its own point of the AUDIO_CHECK
+                // interval, so they don't all come on the same tick
+                e.nextCheck = this.clock + AUDIO_CHECK.every * (e.checkedAt == null ? Math.random() : 1);
+                e.checkedAt = this.clock; e.prevCheck = e.checkTick; e.checkTick = this.tickNo;
+                e.last = [];
+            }
             let sources;
             try { sources = this.sourcesFor(e); } catch(err){ continue; }
             for(const actor of sources){
@@ -2917,7 +3231,7 @@ const TheayaAudio = {
                 const key = e.id + ':' + actor.key, st = this.states.get(key);
                 if(!can && !st) continue;
                 if(e.gate && !st && !this.doing(actor, e.gate)) continue;
-                const ctx = { entry: e, actor, focus: null, dt, busy: e.cfg.delay === -1 && this.playing(st) };
+                const ctx = { entry: e, actor, focus: null, dt: edt, busy: e.cfg.delay === -1 && this.playing(st) };
                 let start = false, end = false;
                 try {
                     if(can) start = this.check(e.span.start, ctx);
@@ -2925,6 +3239,7 @@ const TheayaAudio = {
                 } catch(err){ if(!e.warned){ e.warned = true; console.warn(`THEAYA_SOUNDS ${e.path}:`, err); } }
                 if(!start && !st) continue;
                 wants.push({ e, actor, key, start, end });
+                if(e.slow) e.last.push({ actor, key, start });
             }
         }
         // 2. exclusive groups (walking, breaking, a block's loops, `exclusive`): one source plays only the

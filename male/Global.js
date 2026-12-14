@@ -540,6 +540,10 @@ class World {
         this.tickRate = 1000 / this.tickLength;
         this._tickDeltaSeconds = this.tickLength / 1000;
         this._tickAccumulator = 0;
+        // Most ticks one frame runs to catch up after a slow one (0 = no cap: up to a quarter second's worth). The time
+        // past the cap is dropped, so a device that can't keep up runs the game a little slower instead of a burst of
+        // ticks making the next frame slow too. Not in a hidden tab, which catches up as before (backgroundCatchUp).
+        this.maxTicksPerFrame = 0;
         this.updateTick = false;
         this.ping = -1;
 
@@ -882,7 +886,14 @@ class World {
 
             // ---- Fixed-timestep game ticks ----
             this._tickAccumulator += deltaTime;
+            let ticksNow = 0;
             while (this._tickAccumulator >= this._tickDeltaSeconds) {
+                // fell behind (a slow frame): at most maxTicksPerFrame ticks, and the time past them is dropped
+                if (this.maxTicksPerFrame > 0 && ticksNow >= this.maxTicksPerFrame && !document.hidden) {
+                    this._tickAccumulator %= this._tickDeltaSeconds;
+                    break;
+                }
+                ticksNow += 1;
                 this._tickAccumulator -= this._tickDeltaSeconds;
                 this.tick += 1;
                 ticksThisSecond += 1;
@@ -1030,7 +1041,7 @@ class World {
         };
         // setInterval always runs as a backup (a worker can fail silently on some browsers).
         // Calling step from both is harmless: it advances by the time passed, not per call.
-        const intervalId = setInterval(onTimer, this.tickLength);
+        let intervalId = setInterval(onTimer, this.tickLength);
         this.backgroundTimer = 'interval';
         let worker = null;
         try {
@@ -1055,6 +1066,12 @@ class World {
                 if (worker) worker.terminate();
                 worker = null;
                 this.backgroundTimer = 'none';
+            },
+            // a new tick length (setTickLength): both timers step at it from now on
+            retime: (ms) => {
+                clearInterval(intervalId);
+                intervalId = setInterval(onTimer, ms);
+                if (worker) worker.postMessage(ms);
             },
         };
     }
@@ -1483,6 +1500,7 @@ class World {
         this.tickRate = 1000 / ms;
         this._tickDeltaSeconds = ms / 1000;
         this.stats.tickRate = this.tickRate;
+        if (this._bgTimer && this._bgTimer.retime) this._bgTimer.retime(ms);
         console.debug(`Tick length changed to ${ms}ms (${this.tickRate} ticks/sec)`);
         return this;
     }
@@ -1653,3 +1671,59 @@ World._LANG_NAMES = {
     fi: 'finnish', el: 'greek', he: 'hebrew', id: 'indonesian', th: 'thai',
     vi: 'vietnamese', tl: 'tagalog', fil: 'filipino', haw: 'hawaiian',
 };
+
+/**
+ * Faster fill() / stroke() on a 2D canvas (the sketch's and every p5.Graphics'). For every call p5 makes a new
+ * p5.Color (a CSS string read with regular expressions, numbers scaled by the colorMode's maxes) and then a new CSS
+ * string from it, though the same colours come up thousands of times a frame. This keeps the CSS string each list of
+ * arguments made and gives the canvas that again: exactly what p5 would have given it. Numbers are kept per colour
+ * mode and its maxes (colorMode changes the maxes in place, so they're read every call); a CSS string's colour doesn't
+ * depend on them. Only plain arguments are kept: 1..4 numbers, one CSS string, one array of 1..4 numbers; a p5.Color,
+ * or a page with p5's accessible outputs on, goes the usual way. Each table starts again past World.colorCacheMax
+ * colours (colours worked out every frame, like fades, would otherwise pile up). World.colorCache = false turns it off.
+ */
+World.colorCache = true;
+World.colorCacheMax = 4096;
+(function cacheColors(){
+    if (typeof p5 === 'undefined' || !p5.Renderer2D || !p5.Renderer2D.prototype) return;
+    const R = p5.Renderer2D.prototype;
+    if (R._colorCached) return;
+    const plainFill = R.fill, plainStroke = R.stroke;
+    const strings = new Map(), byMode = new Map();   // CSS string -> its CSS; 'rgb|255|255|255|255' -> (numbers -> CSS)
+    let last = null;   // the last colour mode's table, with the maxes it was for
+    const table = p => {
+        const mode = p._colorMode, mx = p._colorMaxes && p._colorMaxes[mode];
+        if (!mx) return null;
+        if (last && last.mode === mode && last.m0 === mx[0] && last.m1 === mx[1] && last.m2 === mx[2] && last.m3 === mx[3]) return last.map;
+        const id = mode + '|' + mx.join('|');
+        let map = byMode.get(id);
+        if (!map) byMode.set(id, map = new Map());
+        last = { mode, m0: mx[0], m1: mx[1], m2: mx[2], m3: mx[3], map };
+        return map;
+    };
+    // the CSS string p5 makes for these arguments, or null: not plain ones (they go the usual way)
+    const css = (r, args) => {
+        const p = r._pInst, n = args.length;
+        if (!World.colorCache || !n || n > 4 || !p || (typeof p._addAccsOutput === 'function' && p._addAccsOutput())) return null;
+        let map, key;
+        if (n === 1 && typeof args[0] === 'string') { map = strings; key = args[0]; }
+        else {
+            const list = n === 1 && Array.isArray(args[0]) ? args[0] : args;
+            if (!list.length || list.length > 4) return null;
+            for (let i = 0; i < list.length; i++) if (typeof list[i] !== 'number') return null;
+            map = table(p);
+            if (!map) return null;
+            key = Array.prototype.join.call(list, ',');   // (fill(1, 2, 3) and fill([1, 2, 3]) are the same colour)
+        }
+        let s = map.get(key);
+        if (s === undefined) {
+            s = p.color.apply(p, args).toString();
+            if (map.size >= World.colorCacheMax) map.clear();
+            map.set(key, s);
+        }
+        return s;
+    };
+    R.fill = function () { const s = css(this, arguments); if (s === null) return plainFill.apply(this, arguments); this._setFill(s); };
+    R.stroke = function () { const s = css(this, arguments); if (s === null) return plainStroke.apply(this, arguments); this._setStroke(s); };
+    R._colorCached = true;
+})();

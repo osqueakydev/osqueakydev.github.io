@@ -47,7 +47,8 @@ if(typeof p5 !== 'undefined') p5.disableFriendlyErrors = true;
 const PageShell = (() => { try { return (window.parent !== window && window.parent.TheayaShell) || null; } catch(e){ return null; } })();
 var world;
 function setup(){
-    world = new World(20);
+    world = new World(TICKS.computer);   // (a phone ticks less often: MobileUI.fitTicks, from MobileUI.install below)
+    world.maxTicksPerFrame = TICKS.catchUp;   // fallen behind: a few ticks, not a burst (TICKS)
     world.whenHidden = 'pause';      // tab switched / browser minimized: 'run' keeps the game going, 'pause' freezes it
     world.whenUnfocused = 'pause';   // another program focused, game still showing: 'run' or 'pause'
     // clicking off the game (or switching tabs) opens the pause menu, so it stays paused when you come back
@@ -143,6 +144,15 @@ const Settings = {
         this.applyMasterVolume();
     },
     applyMasterVolume(){ TheayaAudio.volume = soundGain(this.masterVolume() / 100); },
+    /** Every Settings > Audio slider is where it starts: the master volume at 100%, each tag's where THEAYA_SOUNDS has it (Reset volumes is greyed out then). */
+    audioIsDefault(){ return this.masterVolume() === 100 && TheayaAudio.tags().every(tag => this.audioLevel(tag) === Math.round(TheayaAudio.tagTop(tag) * 100)); },
+    /** Settings > Audio's Reset volumes: the master volume back to 100% and every tag's slider forgotten, so each follows THEAYA_SOUNDS again. */
+    resetAudio(){
+        this.data.audioVolumes = {};
+        this.data.masterVolume = 100;
+        this.applyMasterVolume();
+        this.save();
+    },
     load(){ try{ Object.assign(this.data, JSON.parse(localStorage.getItem(this.storageKey) || '{}')); } catch(e){ /* private mode / file:// without storage */ } },
     save(){ try{ localStorage.setItem(this.storageKey, JSON.stringify(this.data)); } catch(e){} },
     setLanguage(id){
@@ -449,6 +459,14 @@ const HEX_H           = 46;        // pointy-top hex cell height (px)
  * width x height. MobileUI.fitWorld sets it.
  */
 const VIEW = { width: 1920, height: 1080, minZoom: 1, renderMargin: HEX_W * 2, mobileScale: 0.9 };
+/**
+ * How often the game ticks (ms per tick, world.setTickLength): 50 times a second on a computer, 30 on a phone or tablet
+ * (World.device 'mobile'), whose main thread is several times slower; walking, timers and creatures all go by the time
+ * passed, so they keep their speed (MobileUI.fitTicks sets it). `catchUp` = world.maxTicksPerFrame: after a slow frame
+ * at most this many ticks run at once, so a device that can't keep up runs the game a little slower instead of
+ * stuttering (a burst of ticks made the next frame slow too).
+ */
+const TICKS = { computer: 20, mobile: 1000 / 30, catchUp: 4 };
 
 const GlobalMap = {
     cols:50,
@@ -657,6 +675,8 @@ const Theaya = {
     mud: new Set(),      // muddy grass cells
     snow: new Set(),     // snow covered cells
     dirty: new Set(),    // cells to redraw on the terrain buffer
+    passGen: 0,          // goes up whenever a cell starts or stops being walkable for the player (syncCell): walks worked out before may be out of date
+    blockGen: 0,         // goes up whenever a cell's block changes (setBlock): lists of blocks made before may be out of date (TheayaAudio.blocksNear)
     fullRedraw: true,
     spawn: { x:0, y:0 },
 };
@@ -2055,7 +2075,9 @@ function isPassable(x, y, mover = 'player'){
 
 /** Mirror the player's passability into the tileMatrix's reserved flag (pathing + walking read it). */
 function syncCell(x, y){
-    Theaya.zone.setReserved(x, y, !isPassable(x, y, 'player'));
+    const shut = !isPassable(x, y, 'player');
+    if(Theaya.zone.isReserved(x, y) !== shut) Theaya.passGen++;   // (the action wheel keeps its path searches until this changes: refreshWheel)
+    Theaya.zone.setReserved(x, y, shut);
     Theaya.dirty.add(cellIndex(x, y));
 }
 /** Does a fence piece draw its rails toward this block? (fences, gates, walls and doors: see drawFence) */
@@ -2073,6 +2095,7 @@ function fenceJoins(i){
 /** Put a block (or null) in a cell, keeping timers / trackers / reserved flags right. */
 function setBlock(x, y, id, state = {}){
     const i = cellIndex(x, y), was = blockDefAt(x, y);
+    Theaya.blockGen++;
     Theaya.growing.delete(i);
     Theaya.trees.delete(i);
     for(const set of Object.values(Theaya.machines)) set.delete(i);
@@ -2133,11 +2156,12 @@ function neighborIdx(i){
 const isWaterCell = i => !!(groundTypes[Theaya.ground[i]] && groundTypes[Theaya.ground[i]].water);
 const nextToWater = i => neighborIdx(i).some(isWaterCell);
 
-/** Pointy-hex (odd rows shifted right) cell distance. */
+/** Pointy-hex (odd rows shifted right) cell distance. (Plain arithmetic, no objects made: it's called thousands of times a
+ *  tick.) In cube coordinates q = x - (y - (y & 1)) / 2, r = y, s = -q - r, the distance is (|dq| + |dr| + |ds|) / 2, and
+ *  ds = -(dq + dr). */
 function hexDist(a, b){
-    const cube = c => { const q = c.x - (c.y - (c.y & 1)) / 2; return { q, r: c.y, s: -q - c.y }; };
-    const A = cube(a), B = cube(b);
-    return (Math.abs(A.q - B.q) + Math.abs(A.r - B.r) + Math.abs(A.s - B.s)) / 2;
+    const dq = a.x - (a.y - (a.y & 1)) / 2 - (b.x - (b.y - (b.y & 1)) / 2), dr = a.y - b.y;
+    return (Math.abs(dq) + Math.abs(dr) + Math.abs(dq + dr)) / 2;
 }
 
 /* ----- Hex layouts: axial offsets (q, r) on the pointy grid (odd rows shifted right, like hexDist) ----- */
@@ -2367,6 +2391,15 @@ const BASE_WALK_SPEED = 150;   // px / s (the tileMatrix's PathingAI speed)
  *           (0.45 keeps a little room from the cells beside the path).
  */
 const PATH_SMOOTH = { line: 1e-7, side: 0.5, corner: 0.45 };
+/**
+ * Combat's walk into range (tickCombat): it's planned again only when the creature gets to another cell, and even then
+ * no search is made while the walk can be kept (combatKeepWalk) or the creature is close (combatShortWalk).
+ *   near   cells: a creature this close (on open ground) is walked straight at, each step a cell nearer, with no search
+ *   slack  cells: how much longer than at its last search a kept walk may get by following the creature a cell at a time,
+ *          before it's searched again (a long way round)
+ *   retry  s: a walk that ended (or was cut off) out of reach is planned again from the same cell at most this often
+ */
+const COMBAT_PATH = { near: 3, slack: 2, retry: 0.5 };
 
 /* Digging bare floor: the floor stays, but each cell only holds FLOOR_STOCK.max of its resource.
  * A dug cell regrows 1 resource every FLOOR_STOCK.regenDays in game days.
@@ -3030,6 +3063,13 @@ const HOSTILE = { spawnEvery: 4, minDist: 8, maxDist: 16, darkLight: 0.35, sunBu
                   regenDelay: 10,    // every enemy (hostile / neutral) heals after this many seconds without taking damage (hits or sunburn)...
                   regenRate: 0.05 }; // ...this share of their max hp per second (sunburn stops it too)
 /**
+ * Creatures far from you think less often (Mobs.thinksNow): one that's neither on screen (the camera's render range) nor
+ * within `near` cells of you, and isn't after you, decides what to do next every `every` ticks instead of every tick, each
+ * on its own tick (by its id), so the work is spread out. It still walks, heals and burns every tick; out of sight, it only
+ * picks its next step a moment later. (Thinking was about a third of a phone's time, most of it for creatures nobody saw.)
+ */
+const THINK_LOD = { near: 14, every: 6 };
+/**
  * Enemy AI levels (a creature's `ai`, rolled at spawn and kept in m.ai):
  *   dumb    chases while it remembers you, gives up when you're too far, a dark creature
  *           follows you into daylight and only heads home once it loses you.
@@ -3427,6 +3467,22 @@ const ANVIL = { wear: 0.2, combineBonus: 0.05, minMax: 0.1 };
 const FERTILIZER = { mult: 1.25, days: 1 };
 /** How much a cobweb slows whoever goes through it (the player, and every creature but a spider: `webWalker`). */
 const WEB_SLOW = 0.4;
+/** How fast whoever stands in a cobweb breaks blocks: this share of their speed (your mining, digging the floor and breaking
+ *  a foundation; a creature chipping at a wall). The same ones WEB_SLOW holds back: not a spider. */
+const WEB_BREAK_SLOW = 0.5;
+/**
+ * How a cobweb is drawn so it shows on any floor (its spec's draw). On a light floor (floorLightness at least `lightFloor`:
+ * a cave's, the desert's, snow, a foundation) its threads are dark grey (`dark`); on any other they're white (`thread`)
+ * over a thin dark edge (`edge`), which also keeps them in sight in a cave's darkness. Colors are [r, g, b, alpha], the
+ * weights stroke widths in px. (Floors measured: muddy plains 0.39, forest 0.43, plains 0.52, a dried bed 0.54,
+ * the desert 0.61, a stone foundation 0.66, a cave 0.86, marble 0.95, snow 0.97.)
+ */
+const WEB_LOOK = {
+    lightFloor: 0.56,
+    dark:   [62, 68, 82, 225],   darkWeight: 1.2,
+    thread: [242, 244, 248, 240], threadWeight: 1.1,
+    edge:   [22, 25, 34, 160],   edgeWeight: 2.8,
+};
 
 
 
@@ -3676,6 +3732,8 @@ const __customDefine = {
         dropsFor: null,     //b => drop list from the block's state (an egg clutch gives b.count eggs). Overrides `drop`
         xpFor: null,        //b => experience for breaking it, from its state (a spider's egg sac: more the closer it was to hatching)
         slow: null,         //0..1: walking through it goes at this share of the speed (a cobweb: WEB_SLOW; not a creature with webWalker)
+        breakSlow: null,    //0..1: breaking blocks while standing in it goes at this share of the speed (a cobweb: WEB_BREAK_SLOW;
+                            //  the player's breaking jobs and creatures breaking walls, all but the ones `slow` leaves alone)
         grow: null,         //{ into:'<block id>', seconds }: turns into another block over time (saplings)
         init: null,         //b => {...}: fills in a new block's state
         placeState: null,   //() => state given to the block when the player places it
@@ -3755,7 +3813,7 @@ const __customDefine = {
         sunShy:false,       //dark ones: true = it never steps out of a cave into the sun, not even after you (ghosts): it waits
                             //  at the cave's edge while the sun is out, and one caught out in the sun gives up the chase
         climbs:false,       //true = it climbs over natural terrain (stone, ore, trees, soil: isNaturalBlock), never over what's built (spiders)
-        webWalker:false,    //true = cobwebs don't slow it (WEB_SLOW; spiders)
+        webWalker:false,    //true = cobwebs don't slow it, walking or breaking blocks (WEB_SLOW, WEB_BREAK_SLOW; spiders)
         relentless:false,   //true = it never backs off from you, however hurt it is and whatever its AI (wraiths): no falling
                             //  back to heal, no waiting for an opening. A dark one still turns back from the sun as a smart one does
         biomes:['forest'],  //where it spawns. An evolution (tier 1+) never spawns: its biomes are where a creature can evolve into it
@@ -4554,7 +4612,7 @@ const BEHAVIOR = {   // cellBehavior -> Blocks fields
 /** Block fields a block spec hands on as they are. */
 const BLOCK_FIELDS = ['accent', 'siege', 'solid', 'passableFor', 'replaceable', 'grow', 'init', 'placeState', 'onPlace', 'safe', 'built',
                       'dropsFor', 'biome', 'draw', 'tree', 'conifer', 'material', 'crop', 'station', 'useColorMapping', 'colorMapMode',
-                      'fence', 'gate', 'xpFor', 'slow'];
+                      'fence', 'gate', 'xpFor', 'slow', 'breakSlow'];
 ELEMENT_TYPES.block = (o, type) => {
     const tool = o.tool ?? null;
     const def = {
@@ -5760,20 +5818,27 @@ defineElements([
 
 /* ----- Spider nests: webs in the caves, a queen and her spiders, and her egg sacs (see QUEEN and Queens) ----- */
 defineElements([
-    // a cobweb: you (and every creature but a spider) go through it at WEB_SLOW of your speed. Breaks quickly by hand for a
-    // thread; a nest's own (b.wild) sometimes gives silk. Made from 3 thread and placed like any block
-    { id:'cobweb', type:'block', kind:'web', tags:['web', '#plant'], hardness:0.25, cellBehavior:'passable', slow: WEB_SLOW, color:'#eef0f4',
+    // a cobweb: you (and every creature but a spider) go through it at WEB_SLOW of your speed, and break blocks at
+    // WEB_BREAK_SLOW of it while you're in it. Breaks quickly by hand for a thread; a nest's own (b.wild) sometimes gives
+    // silk. Made from 3 thread and placed like any block
+    { id:'cobweb', type:'block', kind:'web', tags:['web', '#plant'], hardness:0.25, cellBehavior:'passable', slow: WEB_SLOW, breakSlow: WEB_BREAK_SLOW, color:'#eef0f4',
       dropsFor: b => b && b.wild ? [['thread', 1], ['silk', 1, 1, 0.1]] : [['thread', 1]],
       recipe:{ at:'hand', input:{ thread:3 } },
-      draw(g, def, b, c, poly, i){   // threads out from the middle and a few rings across them, a little different in every cell
-          const r = 17, spin = (i * 0.618) % 1 * Math.PI;
-          g.noFill(); g.stroke(238, 240, 244, 150); g.strokeWeight(0.8);
-          for(let k = 0; k < 6; k++){ const a = spin + k * Math.PI / 3; g.line(c.x, c.y, c.x + Math.cos(a) * r, c.y + Math.sin(a) * r * 0.85); }
-          for(const f of [0.35, 0.62, 0.9]){
-              g.beginShape();
-              for(let k = 0; k <= 6; k++){ const a = spin + k * Math.PI / 3; g.vertex(c.x + Math.cos(a) * r * f, c.y + Math.sin(a) * r * f * 0.85); }
-              g.endShape();
-          }
+      // threads out from the middle and a few rings across them, a little different in every cell: dark grey on a light floor,
+      // else white over a thin dark edge, so it shows on any floor and in a cave's darkness (WEB_LOOK)
+      draw(g, def, b, c, poly, i){
+          const r = 17, spin = (i * 0.618) % 1 * Math.PI, L = WEB_LOOK;
+          const threads = (col, w) => {
+              g.noFill(); g.stroke(...col); g.strokeWeight(w);
+              for(let k = 0; k < 6; k++){ const a = spin + k * Math.PI / 3; g.line(c.x, c.y, c.x + Math.cos(a) * r, c.y + Math.sin(a) * r * 0.85); }
+              for(const f of [0.35, 0.62, 0.9]){
+                  g.beginShape();
+                  for(let k = 0; k <= 6; k++){ const a = spin + k * Math.PI / 3; g.vertex(c.x + Math.cos(a) * r * f, c.y + Math.sin(a) * r * f * 0.85); }
+                  g.endShape();
+              }
+          };
+          if(i >= 0 && floorLightness(i) >= L.lightFloor) threads(L.dark, L.darkWeight);
+          else { threads(L.edge, L.edgeWeight); threads(L.thread, L.threadWeight); }
       } },
     // a queen's egg sac (Queens.layTick): it hatches QUEEN.hatchDays game days after it was laid (b.laidAt) into her brood.
     // Break it first for silk and experience (more the closer it was to hatching). b.nest = the nest it was laid on
@@ -6717,8 +6782,10 @@ const Structures = {
      * Build up to `want` structures of this type on random spots that fit. Returns how many were built.
      * live = the game is running (a respawn): no spot `away` cells or nearer to cell `from` (the player), and no
      * creature inside its area. (At world generation the creatures don't exist yet: Mobs is defined later.)
+     * nearest = a cell: the spots nearest it are tried first instead of in a random order, none further than `within`
+     * cells from it (the admin console's structure.spawn[id, natural]).
      */
-    place(type, def, want, rng, { live = false, from = null, away = 0, find = false } = {}){
+    place(type, def, want, rng, { live = false, from = null, away = 0, find = false, nearest = null, within = Infinity } = {}){
         const Th = Theaya, N = MAP_COLS * MAP_ROWS;
         const shuffle = a => { for(let i = a.length - 1; i > 0; i--){ const j = Math.floor(rng() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
         const home = Th.home >= 0 ? cellXY(Th.home) : null, N2 = def.near ? (def.near.dist ?? 5) : 0;
@@ -6733,7 +6800,12 @@ const Structures = {
             let spots = [];
             for(let i = 0; i < N; i++) if(def.biomes.includes(Th.biome[i]) && (!field || field[i] <= N2)) spots.push(i);
             shuffle(spots);
-            if(field) spots = this.byDistance(spots, field, rng);
+            if(nearest){   // nearest first (spots as near as each other in a random order; no distance bands)
+                const d = new Map();
+                for(const i of spots) d.set(i, hexDist(cellXY(i), nearest));
+                spots = spots.filter(i => d.get(i) <= within).sort((a, b) => d.get(a) - d.get(b));
+            }
+            else if(field) spots = this.byDistance(spots, field, rng);
             for(const i of spots){
                 if(made >= want) break;
                 const c = cellXY(i);
@@ -6787,6 +6859,25 @@ const Structures = {
         for(const a of area) Th.origin[cellIndex(a.x, a.y)] = null;
         this.build(type, def, c, area, Math.random, shuffle);
         return Th.structures.length - 1;
+    },
+    /**
+     * Build one of this type centered on c, whatever is there (the admin console's structure.spawn[id, force]): none of
+     * its rules are checked (biomes, ground, spacing, fill, creatures in the way) and everything on its area is cleared,
+     * but cells off the map, on water or in `skip` (cell indexes: where the player stands) are left as they are.
+     * Returns { k (its index), left (cells of its area left as they were) }, or null when not one of them could be used.
+     */
+    forceAt(type, c, skip = new Set()){
+        const def = STRUCTURES[type], Th = Theaya;
+        if(!def) return null;
+        const disc = Hex.disc(c, def.radius).filter(a => Th.zone.inBounds(a.x, a.y));
+        const area = disc.filter(a => { const i = cellIndex(a.x, a.y); return !skip.has(i) && !(groundTypes[Th.ground[i]] || {}).water; });
+        if(!area.length) return null;
+        const shuffle = a => { for(let i = a.length - 1; i > 0; i--){ const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+        for(const a of area) Th.origin[cellIndex(a.x, a.y)] = null;
+        // (a `near` one still faces what it's near when there's one: a kobold fort's gap toward the nearest cave mouth)
+        const n = def.near, N2 = n ? (n.dist ?? 5) : 0, toward = n ? this.nearestOf(c, n.biome, N2, !!n.open) || this.nearestOf(c, n.biome, N2) : null;
+        this.build(type, def, c, area, Math.random, shuffle, toward);
+        return { k: Th.structures.length - 1, left: disc.length - area.length };
     },
     /** Cells (steps across the map) from every cell to the nearest cell of `biome` (with `open`: the nearest mouth of it, see
      *  mouthOf), out to `max` (further: Infinity). For `near`. */
@@ -7447,6 +7538,12 @@ function playerSpeed(){
     const pc = playerCell(), web = pc && !Boat.aboard ? blockDefAt(pc.x, pc.y) : null;   // a cobweb (its `slow`)
     return s * Afflict.speedMult() * (web && web.slow != null ? web.slow : 1);   // chilled: slower; stuck in a web / ice: barely at all
 }
+/** How fast you break blocks (1 = normal) standing in cell c (default: where you are): in a cobweb, its `breakSlow`
+ *  (WEB_BREAK_SLOW). The action wheel shows break times with the one of the cell you'll break from (buildActions). */
+function playerBreakMult(c = playerCell()){
+    const d = c && !Boat.aboard ? blockDefAt(c.x, c.y) : null;   // (the block playerSpeed reads `slow` from)
+    return d && d.breakSlow != null ? d.breakSlow : 1;
+}
 const hungerSkillMult = () => Math.max(0.1, (1 - 0.05 * skillLevel('steel_stomach')) * (1 - 0.06 * skillLevel('big_appetite')));
 const thirstSkillMult = () => Math.max(0.1, 1 - 0.06 * skillLevel('hydration'));
 const poisonSkillMult = () => Math.max(0.1, 1 - 0.12 * skillLevel('steel_stomach'));
@@ -7983,7 +8080,7 @@ const Soaking = {
 /* ----- Actions ----- */
 const Act = {
     job: null,     // { x, y, id, time, elapsed, tool, verb } while mining
-    combat: null,  // { mob, plan, key } while fighting (see tickCombat)
+    combat: null,  // { mob, key, from, wait, slack } while fighting (see tickCombat)
     attackCd: 0,   // seconds until the next swing / shot
 };
 
@@ -8017,6 +8114,15 @@ function walkTo(x, y, onArrive = null){
     }));
     if(!ok) notify(T('path.cantGet'), '#ffb070');
     return !!ok;
+}
+/** Walks the player along `path` (the cells after the one it's in, each next to the one before) as moveTo would once it
+ *  had planned it, without searching for it: a walk worked out some other way (combatShortWalk). */
+function walkAlong(path){
+    const zone = areaZones.home, st = zone._linked && zone._linked.get(player);
+    if(!st || !path || !path.length) return false;
+    const opts = pathOpts(), end = path[path.length - 1];
+    st.move = opts.pathing.start(zone, player, { x: end.x, y: end.y }, path, opts);
+    return true;
 }
 /**
  * Default left click: walk onto the cell, or (when it can't be stood on:
@@ -8083,7 +8189,9 @@ function wearTool(tool, tag){
 const dropsText = drops => drops.filter(([, n]) => n > 0).map(([id, n]) => T('item.count', { n, name: nameOf(id) })).join(T('list.sep'));
 function hasRoomFor(drops){ return drops.every(([id, n]) => n <= 0 || roomForItems(id) >= n); }
 
-/* Timed jobs (mining, tilling): { x, y, time, elapsed, tool, verb, check(), done(job) } */
+/* Timed jobs (mining, tilling): { x, y, time, elapsed, tool, verb, check(), done(job), breaking }. `breaking`: the job
+ * breaks something (mining, digging the floor, breaking a foundation), so it goes at playerBreakMult() (half as fast
+ * from inside a cobweb). */
 function startJob(job){ Act.job = Object.assign({ elapsed: 0 }, job); }
 function startMine(x, y){
     const b = blockAt(x, y), def = b && Blocks.get(b.id);
@@ -8094,7 +8202,7 @@ function startMine(x, y){
     if(containerBusy(b)){ notify(T('container.emptyFirst', { name: def.name }), '#ff8a7a'); TheayaAudio.emit('action', null, { kind:'fail' }); return; }
     if(boatHasPlayer(cellIndex(x, y))){ notify(T('boat.sittingIn'), '#ff8a7a'); TheayaAudio.emit('action', null, { kind:'fail' }); return; }
     const id = b.id;
-    startJob({ x, y, id, time: info.time, tool, verb: verbFor(def),
+    startJob({ x, y, id, time: info.time, tool, verb: verbFor(def), breaking: true,
         check: () => { const c = blockAt(x, y); return !!(c && c.id === id); }, done: finishMine });
     // (an instant break, like a torch, is over before the sounds look at the job: this moment stands in for it)
     TheayaAudio.emit('break', 'player', { x, y, id });
@@ -8106,7 +8214,7 @@ function tickJob(dt){
     const pc = playerCell();
     if(!j.check() || !pc || hexDist(pc, j) > 1 || areaZones.home.isMoving(player)){ Act.job = null; return; }
     if(heldItem() !== j.tool){ Act.job = null; notify(T('job.switched'), '#ffb070'); return; }
-    j.elapsed += dt * GameRules.num('player.mining');   // (gamerule player.mining: how fast timed work goes)
+    j.elapsed += dt * GameRules.num('player.mining') * (j.breaking ? playerBreakMult() : 1);   // (gamerule player.mining: how fast timed work goes; breaking from inside a cobweb: half as fast)
     if(j.elapsed >= j.time){ Act.job = null; j.done(j); }
 }
 function finishMine(j){
@@ -8206,16 +8314,17 @@ function digGrassTime(tool, x, y){
     const m = hasToolClass(tool, r.tool) ? tool.get('mining') : null;
     return Math.max(0.3, MINE_TIME_SCALE * (Blocks.get(r.item)?.hardness ?? 1) * r.scale / (m ? m.speed : HAND_SPEED));
 }
-function digLabel(held, x, y){
+/** "Dig Stone (5/5 left, 1.3s)": digging the floor at (x, y). mult = how fast you'll break it (playerBreakMult: the action wheel's, from where you'll dig). */
+function digLabel(held, x, y, mult = 1){
     const r = floorDigAt(x, y); if(!r) return null;
-    return T('dig.label', { what: nameOf(r.what), secs: digGrassTime(held, x, y).toFixed(1), hand: hasToolClass(held, r.tool) || !r.byHand ? '' : T('dig.byHand'),
+    return T('dig.label', { what: nameOf(r.what), secs: (digGrassTime(held, x, y) / mult).toFixed(1), hand: hasToolClass(held, r.tool) || !r.byHand ? '' : T('dig.byHand'),
                             n: floorStockAt(cellIndex(x, y)), max: FLOOR_STOCK.max });
 }
 function startDigGrass(x, y){
     const tool = heldItem(), can = canDigGrass(x, y, tool), r = floorDigAt(x, y);
     if(!can.ok){ notify(can.reason, '#ff8a7a'); TheayaAudio.emit('action', null, { kind:'fail' }); return; }
     if(roomForItems(r.item) < 1){ notify(T('inv.full'), '#ff8a7a'); TheayaAudio.emit('ui', null, { what:'inventory', phase:'full' }); return; }
-    startJob({ x, y, time: digGrassTime(tool, x, y), tool, verb: T('verb.dig'), floor: r.breaks || null, check: () => canDigGrass(x, y, tool).ok, done: finishDigGrass });
+    startJob({ x, y, time: digGrassTime(tool, x, y), tool, verb: T('verb.dig'), floor: r.breaks || null, breaking: true, check: () => canDigGrass(x, y, tool).ok, done: finishDigGrass });
 }
 function finishDigGrass(j){
     const r = floorDigAt(j.x, j.y); if(!r) return;
@@ -8301,7 +8410,7 @@ function breakFoundationTime(tool){ const m = hasToolClass(tool, 'pickaxe') ? to
 function startBreakFoundation(x, y){
     const tool = heldItem(), can = canBreakFoundation(x, y, tool);
     if(!can.ok){ notify(can.reason, '#ff8a7a'); TheayaAudio.emit('action', null, { kind:'fail' }); return; }
-    startJob({ x, y, time: breakFoundationTime(tool), tool, verb: T('verb.break'), check: () => canBreakFoundation(x, y, tool).ok, done: finishBreakFoundation });
+    startJob({ x, y, time: breakFoundationTime(tool), tool, verb: T('verb.break'), breaking: true, check: () => canBreakFoundation(x, y, tool).ok, done: finishBreakFoundation });
 }
 function finishBreakFoundation(j){
     if(!canBreakFoundation(j.x, j.y, j.tool).ok) return;
@@ -9266,7 +9375,14 @@ function doCreatureAction(m, key, act){
     notify(res ? T('gain.items', { items: T('item.count', { n: act.result.count ?? 1, name: nameOf(res) }) }) : T('action.done', { action: nameOf(key) }), '#a6f0a0');
 }
 
-function buildActions(x, y){
+/**
+ * The action wheel's options for cell (x, y), as things are right now: refreshWheel builds them again every tick while
+ * the wheel is open, so they follow the world. wheel = the open wheel: its `mob` (the creature it was opened on: its
+ * options stay while it lives, done from next to wherever it walks) and `memo` (the path searches, kept while they
+ * can't have changed: refreshWheel). Every option needs an `id` that is the same from one build to the next (the
+ * controller's pick and a click find their option again by it: wheelKey; the tutorial finds options by it too).
+ */
+function buildActions(x, y, wheel = null){
     const opts = [];
     const pc = playerCell();
     if(!pc) return opts;
@@ -9275,60 +9391,69 @@ function buildActions(x, y){
     const b = blockAt(x, y), def = b && Blocks.get(b.id), g = groundAt(x, y);
     const held = heldItem(), w = waterOf(held);
     const isBoatItem = held instanceof BlockItem && !!Blocks.get(held.block) && Blocks.get(held.block).kind === 'boat';
-    let approach;
-    const getApproach = () => approach !== undefined ? approach : (approach = findApproach(cell));
+    // the path searches (findApproach can make six): each one once, and kept on the open wheel while nothing they read changed
+    const memo = wheel && wheel.memo ? wheel.memo : {};
+    const once = (k, fn) => k in memo ? memo[k] : (memo[k] = fn());
+    const approachTo = t => once(`next ${t.x},${t.y}`, () => findApproach(t));
 
-    // An action done from a neighbouring cell. Walks there first when needed.
-    // extra.id = a stable name for the option (labels change with the language; the tutorial finds options by id)
-    const nearAction = (label, run, extra = {}) => {
-        const id = extra.id;
+    // An action done from a cell next to `t` (the wheel's cell, or a creature's). Walks there first when needed.
+    // extra.id = a stable name for the option (labels change with the language and the numbers in them; the tutorial finds options by id)
+    const nearTo = t => (label, run, extra = {}) => {
+        const id = extra.id, dt = hexDist(pc, t);
         if(extra.enabled === false) return { id, label, enabled:false, reason: extra.reason };
-        if(d === 1) return { id, label, enabled:true, run: () => doNear(cell, run) };
-        if(d === 0 && extra.here){ return { id, label, enabled:true, run } }
-        const ap = getApproach();
+        if(dt === 1) return { id, label, enabled:true, run: () => doNear(t, run) };
+        if(dt === 0 && extra.here){ return { id, label, enabled:true, run } }
+        const ap = approachTo(t);
         if(!ap) return { id, label, enabled:false, reason: T('wheel.cantReach') };
         const steps = ap.path.length;
-        return { id, label, enabled:true, warn: T('wheel.walksFirst', { n: steps, s: steps === 1 ? '' : 's' }), run: () => doNear(cell, run) };
+        return { id, label, enabled:true, warn: T('wheel.walksFirst', { n: steps, s: steps === 1 ? '' : 's' }), run: () => doNear(t, run) };
     };
+    const nearAction = nearTo(cell);
+    // How fast you'll break something here (mining, digging the floor, breaking a foundation: playerBreakMult, half as
+    // fast in a cobweb), for the time its option shows: from where you are when it's next to you (or under you, for one
+    // done there: `here`), else from the cell the walk there ends in. (That walk is only looked up for an option you can do.)
+    const breakMult = (here, can) => playerBreakMult((d === 1 || (d === 0 && here) || !can ? null : approachTo(cell)) || pc);
 
     // Main action: move
     if(d > 0){
         if(isPassable(x, y)){
-            const path = areaZones.home.findPath(pc, cell, pathOpts());
-            opts.push(path ? { label: T('wheel.moveHere'), enabled:true, run: () => walkTo(x, y) }
-                           : { label: T('wheel.moveHere'), enabled:false, reason: T('wheel.noPath') });
+            const path = once(`to ${x},${y}`, () => areaZones.home.findPath(pc, cell, pathOpts()));
+            opts.push(path ? { id:'move', label: T('wheel.moveHere'), enabled:true, run: () => walkTo(x, y) }
+                           : { id:'move', label: T('wheel.moveHere'), enabled:false, reason: T('wheel.noPath') });
         } else if(d > 1){
-            const ap = getApproach();
-            opts.push(ap ? { label: T('wheel.moveNext'), enabled:true, run: () => walkTo(ap.x, ap.y) }
-                         : { label: T('wheel.moveNext'), enabled:false, reason: T('wheel.noPath') });
+            const ap = approachTo(cell);
+            opts.push(ap ? { id:'move', label: T('wheel.moveNext'), enabled:true, run: () => walkTo(ap.x, ap.y) }
+                         : { id:'move', label: T('wheel.moveNext'), enabled:false, reason: T('wheel.noPath') });
         }
     }
 
-    // A creature in the cell: attack it (walks into range first)
-    const mob = Mobs.at(x, y);
+    // A creature: attack it (walks into range first). The one the wheel was opened on while it lives, wherever it has
+    // walked since; else the one in the cell now
+    const mob = wheel && wheel.mob && wheel.mob.alive ? wheel.mob : Mobs.at(x, y);
     if(mob){
+        const nearMob = nearTo({ x: mob.x, y: mob.y });   // (done from next to the creature, where it is now)
         const a = attackActionFor(mob);
-        opts.push(a.reason ? { label: a.label, enabled:false, reason: a.reason } : { label: a.label, enabled:true, run: a.run });
+        opts.push(a.reason ? { id:'attack', label: a.label, enabled:false, reason: a.reason } : { id:'attack', label: a.label, enabled:true, run: a.run });
         // actions a creature offers (its `actions`, see defineElement): milk a cow, shear a sheep...
         for(const [key, act] of Object.entries(mob.def.actions ?? {})){
             const why = creatureActionReason(mob, key, act), label = creatureActionLabel(mob, key, act);
-            opts.push(nearAction(label, () => doCreatureAction(mob, key, act), { enabled: !why, reason: why }));
+            opts.push(nearMob(label, () => doCreatureAction(mob, key, act), { enabled: !why, reason: why, id:'creature:' + key }));
         }
         // livestock: feed it the food in your hand (LIVESTOCK)
-        if(Mobs.eats(mob, held)){ const why = Mobs.feedReason(mob); opts.push(nearAction(T('livestock.feed', { creature: mob.def.name }), () => feedCreature(mob), { enabled: !why, reason: why, id:'feed' })); }
+        if(Mobs.eats(mob, held)){ const why = Mobs.feedReason(mob); opts.push(nearMob(T('livestock.feed', { creature: mob.def.name }), () => feedCreature(mob), { enabled: !why, reason: why, id:'feed' })); }
         // a ghost and a bucket of water: throw it (1.1.7)
         const sp = splashAction(mob, held) ?? balloonAction(mob, held);   // (a water balloon at any creature)
-        if(sp) opts.push(sp.reason ? { label: sp.label, enabled:false, reason: sp.reason } : { label: sp.label, enabled:true, run: sp.run, id:'splash' });
+        if(sp) opts.push(sp.reason ? { id:'splash', label: sp.label, enabled:false, reason: sp.reason } : { id:'splash', label: sp.label, enabled:true, run: sp.run });
     }
 
     if(def){
-        if(def.station) opts.push(nearAction(T('wheel.open', { name: def.name }), () => openStation(x, y)));
+        if(def.station) opts.push(nearAction(T('wheel.open', { name: def.name }), () => openStation(x, y), { id:'open' }));
         const info = plantInfo(b);
         if(info){
             const name = nameOf(info.crop.id), tier = canHarvestTier(info.crop, held);
-            if(info.rot) opts.push(nearAction(T('wheel.clearRotten', { crop: name }), () => harvestPlant(x, y)));
+            if(info.rot) opts.push(nearAction(T('wheel.clearRotten', { crop: name }), () => harvestPlant(x, y), { id:'clearRotten' }));
             else if(info.stage && info.stage.yield[1] > 0){
-                opts.push(nearAction(T('wheel.harvest', { crop: name }) + (info.ripe ? '' : T('farm.notRipe')), () => harvestPlant(x, y), { enabled: tier.ok, reason: tier.reason }));
+                opts.push(nearAction(T('wheel.harvest', { crop: name }) + (info.ripe ? '' : T('farm.notRipe')), () => harvestPlant(x, y), { enabled: tier.ok, reason: tier.reason, id:'harvest' }));
             }
         }
         if(def.kind === 'fern') opts.push(nearAction(T('wheel.gatherFibers'), () => harvestFern(x, y), { here:true, id:'gather' }));
@@ -9336,7 +9461,7 @@ function buildActions(x, y){
         if(def.kind === 'farmland'){
             // harvesting farmland needs no hoe
             const hl = farmHarvestLabel(b);
-            if(hl) opts.push(nearAction(hl, () => harvestFarmland(x, y)));
+            if(hl) opts.push(nearAction(hl, () => harvestFarmland(x, y), { id:'harvestFarmland' }));
             if(held && held.id === 'fertilizer') opts.push(nearAction(T('wheel.fertilize'), () => fertilize(x, y), { id:'fertilize' }));
             if(held instanceof CropSeedItem){
                 const why = plantReason(b, held), n = b.seeds.items.filter(Boolean).length;
@@ -9348,31 +9473,31 @@ function buildActions(x, y){
                 opts.push(nearAction(T(full ? 'wheel.flood' : 'wheel.water', { w: Math.round(b.water), max: FARM.waterMax }), () => waterFarmland(x, y), { enabled: !reason, reason, id:'waterFarmland' }));
                 if(b.water > FARM.waterMax){   // flooded: scoop the extra back into the bucket
                     const why = unfloodReason(b, w);
-                    opts.push(nearAction(T('wheel.unflood', { w: Math.round(b.water), max: FARM.waterMax }), () => unfloodFarmland(x, y), { enabled: !why, reason: why }));
+                    opts.push(nearAction(T('wheel.unflood', { w: Math.round(b.water), max: FARM.waterMax }), () => unfloodFarmland(x, y), { enabled: !why, reason: why, id:'unflood' }));
                 }
             }
         }
         if(!def.replaceable){
             const mi = miningInfo(def, held), busy = containerBusy(b), sitting = boatHasPlayer(i);
-            opts.push(nearAction(T('action.verbBlock', { verb: verbFor(def), block: def.name }) + (mi.ok ? T('wheel.secs', { secs: mi.time.toFixed(1) }) : ''),
+            opts.push(nearAction(T('action.verbBlock', { verb: verbFor(def), block: def.name }) + (mi.ok ? T('wheel.secs', { secs: (mi.time / breakMult(!def.solid, !busy && !sitting)).toFixed(1) }) : ''),
                 () => startMine(x, y),
-                { enabled: mi.ok && !busy && !sitting, reason: !mi.ok ? mi.reason : busy ? T('wheel.emptyFirst') : sitting ? T('boat.sittingInShort') : undefined, here: !def.solid }));
+                { enabled: mi.ok && !busy && !sitting, reason: !mi.ok ? mi.reason : busy ? T('wheel.emptyFirst') : sitting ? T('boat.sittingInShort') : undefined, here: !def.solid, id:'mine' }));
         }
     }
     const floorish = !def || def.replaceable;
     // Fishing rod: reel in when the line is out, otherwise cast into this water cell
     if(rodStats(held)){
-        if(Fishing.line){ if(d > 0) opts.push({ label: T('fish.reelLabel'), enabled:true, run: () => reelIn() }); }   // (own cell: the use option below)
+        if(Fishing.line){ if(d > 0) opts.push({ id:'reel', label: T('fish.reelLabel'), enabled:true, run: () => reelIn() }); }   // (own cell: the use option below)
         else if(g && g.water && d > 0){
             const why = fishWaterReason(x, y);
             const far = !why && !castReach(pc, x, y);
-            opts.push(why ? { label: castLabel(held), enabled:false, reason: why }
-                          : { label: castLabel(held, x, y), enabled:true, warn: far ? T('fish.walksCloser') : undefined, run: () => castLine(x, y) });
+            opts.push(why ? { id:'cast', label: castLabel(held), enabled:false, reason: why }
+                          : { id:'cast', label: castLabel(held, x, y), enabled:true, warn: far ? T('fish.walksCloser') : undefined, run: () => castLine(x, y) });
         }
     }
     if(isShovel(held) && !def && g && g.water){
         const can = canFillWaterCell(x, y, held);
-        opts.push(nearAction(fillWaterLabel(x, y, held), () => startFillWater(x, y), { enabled: can.ok, reason: can.reason }));
+        opts.push(nearAction(fillWaterLabel(x, y, held), () => startFillWater(x, y), { enabled: can.ok, reason: can.reason, id:'fillIn' }));
     }
     const src = waterSourceAt(x, y);
     if(floorish && src && (src.kind === 'water' || w)){
@@ -9386,34 +9511,34 @@ function buildActions(x, y){
     if(floorish && g && g.passable){
         if(isHoe(held)){
             const can = canTill(x, y);
-            opts.push(nearAction(T('wheel.till', { secs: tillTime(held).toFixed(1) }), () => startTill(x, y), { enabled: can.ok, reason: can.reason }));
+            opts.push(nearAction(T('wheel.till', { secs: tillTime(held).toFixed(1) }), () => startTill(x, y), { enabled: can.ok, reason: can.reason, id:'till' }));
         }
         if(!def && Theaya.ground[i] === FLOOR && !isFoundation(i)){ const can = canDigGrass(x, y, held);
-            opts.push(nearAction(digLabel(held, x, y), () => startDigGrass(x, y), { enabled: can.ok, reason: can.reason, here:true }));
+            opts.push(nearAction(digLabel(held, x, y, breakMult(true, can.ok)), () => startDigGrass(x, y), { enabled: can.ok, reason: can.reason, here:true, id:'dig' }));
         }
         // shovel on dug-out floor: lay a foundation; pickaxe on a foundation: break it up
         if(!def && Theaya.ground[i] === FLOOR && isShovel(held) && !isFoundation(i)){
             for(const kind of Object.keys(FOUNDATION.kinds)){   // one option per kind: marble (calcite) or stone
                 const can = canFoundation(x, y, held, kind);
-                opts.push(nearAction(foundationLabel(held, kind), () => startFoundation(x, y, kind), { enabled: can.ok, reason: can.reason, here:true }));
+                opts.push(nearAction(foundationLabel(held, kind), () => startFoundation(x, y, kind), { enabled: can.ok, reason: can.reason, here:true, id:'foundation:' + kind }));
             }
         }
         if(!def && isFoundation(i) && hasToolClass(held, 'pickaxe')){ const can = canBreakFoundation(x, y, held);
-            opts.push(nearAction(T('foundation.breakLabel', { secs: breakFoundationTime(held).toFixed(1) }), () => startBreakFoundation(x, y), { enabled: can.ok, reason: can.reason, here:true }));
+            opts.push(nearAction(T('foundation.breakLabel', { secs: (breakFoundationTime(held) / breakMult(true, can.ok)).toFixed(1) }), () => startBreakFoundation(x, y), { enabled: can.ok, reason: can.reason, here:true, id:'breakFoundation' }));
         }
         // walk-over blocks (torches, sand) can go on your own cell
         const underfoot = held instanceof BlockItem && !blocksMover(Blocks.get(held.block), 'player');
         if((d > 0 || underfoot) && held instanceof BlockItem) opts.push(nearAction(T('wheel.place', { item: nameOf(held.id) }), () => placeBlock(x, y), { here: underfoot, id:'place' }));
     } else if(!def && d > 0 && held instanceof BlockItem){
         if(isBoatItem && g && g.water) opts.push(nearAction(T('wheel.place', { item: nameOf(held.id) }), () => placeBlock(x, y), { id:'place' }));
-        else opts.push({ label: T('wheel.place', { item: nameOf(held.id) }), enabled:false, reason: isBoatItem ? T('wheel.boatOnWater') : T('wheel.cantBuild') });
+        else opts.push({ id:'place', label: T('wheel.place', { item: nameOf(held.id) }), enabled:false, reason: isBoatItem ? T('wheel.boatOnWater') : T('wheel.cantBuild') });
     }
 
     if(d === 0){
         const use = useLabel(held);
-        if(use) opts.push({ label: use, enabled:true, run: useHeld });
+        if(use) opts.push({ id:'use', label: use, enabled:true, run: useHeld });
     }
-    opts.push({ label: T('wheel.inspect'), enabled:true, run: () => inspectCell(x, y) });
+    opts.push({ id:'inspect', label: T('wheel.inspect'), enabled:true, run: () => inspectCell(x, y) });
     return opts;
 }
 
@@ -10151,12 +10276,15 @@ const Mobs = {
         const g = groundAt(x, y);
         return !!g && g.passable && !g.water && isNaturalBlock(blockDefAt(x, y));
     },
-    /** How fast it goes through what's in its cell: a cobweb (`slow`) slows all but a spider (`webWalker`) and fliers. */
-    slowOf(m){
-        if(m.def.webWalker || m.def.mover === 'bird' || m.form || m.def.phase) return 1;
-        const d = blockDefAt(m.x, m.y);
-        return d && d.slow != null ? d.slow : 1;
+    /** The block in m's cell that can hold it back (a cobweb), or null for a spider (`webWalker`), a flier or a ghost. */
+    heldBackBy(m){
+        if(m.def.webWalker || m.def.mover === 'bird' || m.form || m.def.phase) return null;
+        return blockDefAt(m.x, m.y);
     },
+    /** How fast it goes through what's in its cell: a cobweb (`slow`) slows all but a spider (`webWalker`) and fliers. */
+    slowOf(m){ const d = this.heldBackBy(m); return d && d.slow != null ? d.slow : 1; },
+    /** How fast it breaks blocks from its cell: a cobweb's `breakSlow` (WEB_BREAK_SLOW), for the same ones `slow` holds back. */
+    breakSlowOf(m){ const d = this.heldBackBy(m); return d && d.breakSlow != null ? d.breakSlow : 1; },
     /**
      * Can m step into cell (x, y) now? Creatures pass through each other, except two at odds (atOdds: a hunter and its
      * prey, or two that are fighting), and none steps into the player's cell. `anyone` = leave the creatures out.
@@ -10851,9 +10979,12 @@ const Mobs = {
         }
         this.face(m);
     },
+    /** Can m shoot you (d cells away) with its weapon w from where it stands? A ranged one (a bow, a caster's bolt), 2 .. its
+     *  range away, with nothing in the way of an arrow (hasLineOfSight). */
+    clearShot(m, pc, d, w){ return !!w && w.kind === 'ranged' && d >= 2 && d <= w.range && hasLineOfSight(m, pc); },
     /** An archer: keeps its distance (ARMED.archerMin .. its range) with a clear shot, and shoots. */
     archerThink(m, pc, d, w){
-        const clear = d >= 2 && d <= w.range && hasLineOfSight(m, pc);
+        const clear = this.clearShot(m, pc, d, w);
         if(clear && m.cooldown <= 0){ this.shoot(m, w); return true; }
         if(d < ARMED.archerMin){   // too close: back off to shooting distance
             const s = this.stepAway(m, pc);
@@ -11571,6 +11702,43 @@ const Mobs = {
         return !SpawnShield.on() && this.isHostile(m) && now - (m.seenAt ?? -1e9) < HOSTILE.memory && d <= HOSTILE.giveUp + (m.shotAt != null ? COVER.keep : 0)
             + (m.honorJoin != null && now - m.honorJoin < HUNT.memory ? HONOR.reach : 0);   // (joining a rival's fight against you: HONOR)   // (taking cover from your arrows: further)
     },
+    /**
+     * Seeing you across water: does m take notice of you at pc? When its line of sight passes over a water cell, only if
+     * it can shoot you from where it stands (an archer or a caster: clearShot) or walk to you in no more steps than it can
+     * see (sightOf, walkSteps). Otherwise it carries on as if it hadn't seen you, so one on the far bank of a lake or a river
+     * doesn't go all the way round, or along to a crossing, to get you. (One already after you still follows you round:
+     * think.) Worked out at most once a second for the same two cells.
+     */
+    noticesOverWater(m, pc){
+        const key = `${m.x},${m.y}>${pc.x},${pc.y}`, c = m._overWater;   // (an object: packMob doesn't save it)
+        if(c && c.key === key && this.now - c.at < 1) return c.ok;
+        const sight = this.sightOf(m);
+        const ok = !lineCrosses(m, pc, (x, y) => isWaterCell(cellIndex(x, y))) || this.clearShot(m, pc, hexDist(m, pc), this.weaponOf(m))
+            || this.walkSteps(m, pc, Math.floor(sight)) <= sight;
+        m._overWater = { key, at: this.now, ok };
+        return ok;
+    },
+    /**
+     * How many steps m walks to get to target: onto a cell next to it, then one more onto it. Only where it can walk
+     * (passable: around every block, through other creatures); Infinity when it takes more than `max` steps.
+     */
+    walkSteps(m, target, max){
+        const d0 = hexDist(m, target);
+        if(d0 <= 1) return d0;
+        const seen = new Set([cellIndex(m.x, m.y)]);
+        let ring = [{ x: m.x, y: m.y }];
+        for(let d = 1; d < max && ring.length; d++){   // (found at d: d + 1 steps, so d < max)
+            const next = [];
+            for(const c of ring) for(const n of Theaya.zone.neighbors(c.x, c.y)){
+                const j = cellIndex(n.x, n.y);
+                if(seen.has(j) || !this.passable(m, n.x, n.y)) continue;
+                if(hexDist(n, target) <= 1) return d + 1;
+                seen.add(j); next.push(n);
+            }
+            ring = next;
+        }
+        return Infinity;
+    },
     /** Chipping at a wall / door on the way to the player (every tick while it does). */
     breakTick(m, dt){
         const k = m.breaking, b = blockAt(k.x, k.y), def = b && Blocks.get(b.id);
@@ -11587,7 +11755,7 @@ const Mobs = {
         const base = siegeSeconds(m.def, def);
         if(base == null){ m.breaking = null; return false; }
         const secs = base * foundationBreakMult(i);   // walls / doors on a foundation hold out longer
-        b.cracks = Math.min(1, (b.cracks || 0) + dt / secs);
+        b.cracks = Math.min(1, (b.cracks || 0) + dt * this.breakSlowOf(m) / secs);   // (half as fast from inside a cobweb)
         b.crackMax = b.cracks; CrackMend.note(i);   // (it mends from here once it's left alone: CrackMend)
         if(Math.floor(b.cracks * 4) !== level) Theaya.dirty.add(i);
         const w = Theaya.zone.toWorld(k.x, k.y);
@@ -11609,11 +11777,12 @@ const Mobs = {
         m.chasing = false;
         m.leading = false;   // (followThink: a tame animal you lead through a gate)
         if(this.isHostile(m) && pc){
-            // spots you in its sight range (walls, doors and rock block its view). Once it's
-            // after you it keeps track of you while you're in range, even behind walls.
+            // spots you in its sight range (walls, doors, planks and rock block its view; across water, only when it
+            // could walk to you in as many steps as it sees: noticesOverWater). Once it's after you it keeps track of
+            // you while you're in range, even behind walls.
             const was = this.hunting(m, d, now);
             // sneaking (Hunter) shrinks how far it notices you; night sight stretches it; a ghost sees through every block
-            if(d <= this.sightOf(m) && (was || m.def.phase || lineClear(m, pc, blocksSight))) m.seenAt = now;
+            if(d <= this.sightOf(m) && (was || ((m.def.phase || lineClear(m, pc, blocksSight)) && this.noticesOverWater(m, pc)))) m.seenAt = now;
             if(m.provoked && !this.hunting(m, d, now)) m.provoked = false;   // a neutral creature that lost track of you calms down
             m.chasing = this.hunting(m, d, now);   // while it's after you, a zombie will follow you out of its cave into daylight
             // a sun-shy one (a ghost) caught out in the sun gives you up and makes for a cave (below)
@@ -11773,6 +11942,12 @@ const Mobs = {
         m.stuckUntil = this.now + 1;   // no way there right now
         return true;
     },
+    /** Does m decide what to do next this tick (think)? Every tick while it's after you, near you (THINK_LOD.near cells) or
+     *  on screen; else every THINK_LOD.every ticks, on its own tick (tick = Mobs.tick's count, offset by its id). */
+    thinksNow(m, pc, tick){
+        if(!pc || m.chasing || (tick + m.id) % THINK_LOD.every === 0) return true;
+        return hexDist(m, pc) <= THINK_LOD.near || World.camera.inRenderRange(m.px, m.py, m.def.size * 2);
+    },
     tick(dt){
         this.now += dt;
         const T = Theaya, zone = T.zone, now = this.now;
@@ -11785,7 +11960,7 @@ const Mobs = {
             this.playerVel = { x: v.x + (vx - v.x) * k, y: v.y + (vy - v.y) * k };
         }
         this._pp = { x: pp.x, y: pp.y };
-        const sun = this.sunOut();
+        const sun = this.sunOut(), pc = playerCell(), lod = this._lodTick = (this._lodTick || 0) + 1;
         this._hunters = this.list.filter(m => m.def.hunts);   // (threatOf: the ones skittish creatures watch out for)
         for(const m of [...this.list]){
             if(!m.alive) continue;
@@ -11838,6 +12013,7 @@ const Mobs = {
                 continue;
             }
             if(m.breaking && this.breakTick(m, dt)) continue;
+            if(!this.thinksNow(m, pc, lod)) continue;   // far from you and out of sight: not every tick (THINK_LOD)
             this.think(m);
             // creatures pass through each other but don't stop on top of one another: one that stopped in a cell
             // another had first steps aside
@@ -12698,18 +12874,19 @@ function bestArrow(){
     }
     return best;
 }
-/** Is the straight line from cell a to cell b free of blocks for which stops(def) is true? (ends excluded) */
-function lineClear(a, b, stops){
+/** Does the straight line from cell a to cell b pass over a cell for which hit(x, y) is true? (ends excluded) */
+function lineCrosses(a, b, hit){
     const zone = Theaya.zone, wa = zone.toWorld(a.x, a.y), wb = zone.toWorld(b.x, b.y);
     const steps = Math.max(1, hexDist(a, b) * 4);
     for(let k = 1; k < steps; k++){
         const c = zone.toCell(wa.x + (wb.x - wa.x) * k / steps, wa.y + (wb.y - wa.y) * k / steps);
         if(!c || (c.x === a.x && c.y === a.y) || (c.x === b.x && c.y === b.y)) continue;
-        const def = blockDefAt(c.x, c.y);
-        if(def && stops(def)) return false;
+        if(hit(c.x, c.y)) return true;
     }
-    return true;
+    return false;
 }
+/** Is the straight line from cell a to cell b free of blocks for which stops(def) is true? (ends excluded) */
+function lineClear(a, b, stops){ return !lineCrosses(a, b, (x, y) => { const def = blockDefAt(x, y); return !!def && stops(def); }); }
 /**
  * What stops an arrow (yours, and every creature's shot: archers, bolts): a solid block that nothing walks through. An arrow
  * flies through or over anything some creature (or you) can pass, by its `passableFor` (trees, bushes, wild plants: zombies
@@ -12723,8 +12900,8 @@ const ARROW_PASSES = ['plant', 'sapling', 'farmland', 'fern', 'glass', 'station'
 const blocksRun = def => def.solid && !['plant', 'farmland', 'fern'].includes(def.kind);
 const blocksArrows = def => def.solid && !(ARROW_PASSES.includes(def.kind) || def.fence
     || (def.kind !== 'door' && passMovers(def).some(mv => mv !== 'bird')));
-/** What a creature can't see through: walls, doors and rock (a gate is a door it sees through, as any fence). */
-const blocksSight  = def => ['wall', 'door', 'stone', 'ore', 'ore_heart'].includes(def.kind) && !def.fence;
+/** What a creature can't see through: walls, doors, plank blocks and rock (a gate is a door it sees through, as any fence). */
+const blocksSight  = def => ['wall', 'door', 'planks', 'stone', 'ore', 'ore_heart'].includes(def.kind) && !def.fence;
 /** Can an arrow fly from cell a to cell b? */
 function hasLineOfSight(a, b){ return lineClear(a, b, blocksArrows); }
 function inAttackRange(from, m, w){
@@ -12760,7 +12937,64 @@ function startAttack(m){
     if(!m || !m.alive) return;
     Act.job = null;
     GameUI.wheel = null;
-    Act.combat = { mob: m, plan: 0, key: '' };
+    Act.combat = { mob: m, key: null, from: -1, wait: 0, slack: null };
+}
+/** Can you hit `goal` (a creature's cell) with weapon w from cell q, and stand there? Not on it, in range, and nobody else
+ *  standing there (the cell you're in, pc, always counts, as in attackCellFor). */
+function combatSpot(q, goal, w, pc){
+    if((q.x === goal.x && q.y === goal.y) || !inAttackRange(q, goal, w)) return false;
+    return (pc && q.x === pc.x && q.y === pc.y) || !Mobs.occ.has(cellIndex(q.x, q.y));
+}
+/** The fewest cells you walk from pc to come within the weapon's range of goal (line of sight aside). */
+function combatNeed(pc, goal, w){ return Math.max(0, hexDist(pc, goal) - (w.kind === 'melee' ? 1 : w.range)); }
+/**
+ * The creature got to another cell while you walk toward it: keeps the walk you're on when it still does, without a search
+ * (tickCombat). You stop where you are when you can hit it from there; the walk is cut short at its first cell you can hit
+ * it from (it came toward you); or one more cell is added to its end when that one reaches it (it stepped away), unless
+ * the walk would then be more than COMBAT_PATH.slack cells longer than it was at its last search (c.slack, compared with
+ * combatNeed): a long way round by now. False when it needs a new search.
+ */
+function combatKeepWalk(c, goal, w, pc){
+    const zone = areaZones.home, st = zone._linked && zone._linked.get(player), mv = st && st.move;
+    if(c.slack == null || !mv || !mv.path.length) return false;
+    if(combatSpot(pc, goal, w, pc)){ zone.stopMove(player); return true; }
+    const p = mv.path;
+    for(let k = 0; k < p.length; k++) if(combatSpot(p[k], goal, w, pc)){ p.length = k + 1; mv.goal = { x: p[k].x, y: p[k].y }; return true; }
+    if(p.length + 1 - combatNeed(pc, goal, w) > c.slack + COMBAT_PATH.slack) return false;
+    const end = p[p.length - 1];
+    let best = null;
+    for(const n of zone.neighbors(end.x, end.y)){
+        if(!isPassable(n.x, n.y) || !combatSpot(n, goal, w, pc)) continue;
+        if(!best || hexDist(n, pc) < hexDist(best, pc)) best = n;
+    }
+    if(!best) return false;
+    p.push({ x: best.x, y: best.y });
+    mv.goal = { x: best.x, y: best.y };
+    return true;
+}
+/**
+ * The creature is within COMBAT_PATH.near cells: the straight walk to a cell you can hit it from, each step a cell nearer
+ * to it (of two such cells, the one nearer its center), without a search (tickCombat). [] when you can hit it from where
+ * you stand; null when something is in the way (attackCellFor searches then).
+ */
+function combatShortWalk(pc, goal, w){
+    if(hexDist(pc, goal) > COMBAT_PATH.near) return null;
+    const zone = areaZones.home, gw = zone.toWorld(goal.x, goal.y), path = [];
+    let cur = pc;
+    for(let k = 0; k <= COMBAT_PATH.near; k++){
+        if(combatSpot(cur, goal, w, pc)) return path;
+        const d = hexDist(cur, goal);
+        let best = null, bd = Infinity;
+        for(const n of zone.neighbors(cur.x, cur.y)){
+            if(hexDist(n, goal) !== d - 1 || (n.x === goal.x && n.y === goal.y) || !isPassable(n.x, n.y)) continue;
+            const nw = zone.toWorld(n.x, n.y), dd = Math.hypot(nw.x - gw.x, nw.y - gw.y);
+            if(dd < bd){ bd = dd; best = n; }
+        }
+        if(!best) return null;
+        path.push({ x: best.x, y: best.y });
+        cur = best;
+    }
+    return null;
 }
 /** One hit / shot. False when it couldn't (no arrows). */
 function attackMob(m, w){
@@ -12808,17 +13042,29 @@ function tickCombat(dt){
     }
     // out of range. With auto-pathing off (Settings) you stay where you are and hit it once it's in reach again
     if(!Settings.autoPath()) return;
-    // otherwise (re)plan a walk to the best spot every 0.4 s or when the target moved
-    // (melee aims at the cell it's stepping into: the one it's leaving doesn't count any more)
-    const goal = melee && m.next ? { x: m.next.x, y: m.next.y } : m;
-    c.plan -= dt;
-    const key = `${goal.x},${goal.y},${w.kind}`;
-    if(c.plan > 0 && c.key === key && zone.isMoving(player)) return;
-    c.plan = 0.4; c.key = key;
+    // otherwise a walk to where the weapon reaches it. It's planned again only when the creature gets to another cell (once
+    // per cell it walks; melee aims at the cell it's stepping into: the one it's leaving doesn't count any more), or when the
+    // walk ended (or was cut off) out of reach: at once from another cell, every COMBAT_PATH.retry s from the same one. Even
+    // then there's no search while the walk you're on still does (combatKeepWalk) or the creature is close (combatShortWalk).
+    // (A search every 0.4 s and on every step it took made fights stutter on a phone: up to 27 ms each near a wall.)
+    const goal = melee && m.next ? { x: m.next.x, y: m.next.y } : { x: m.x, y: m.y };
+    const key = `${goal.x},${goal.y},${w.kind}`, here = cellIndex(pc.x, pc.y), walking = zone.isMoving(player);
+    c.wait -= dt;
+    if(c.key === key && (walking || (c.from === here && c.wait > 0))) return;
+    const moved = c.key !== key;
+    c.key = key; c.from = here; c.wait = COMBAT_PATH.retry;
+    if(moved && walking && combatKeepWalk(c, goal, w, pc)) return;
+    const near = combatShortWalk(pc, goal, w);
+    if(near){
+        if(near.length) walkAlong(near); else if(walking) zone.stopMove(player);
+        c.slack = 0;
+        return;
+    }
     const spot = attackCellFor(goal, w);
     if(!spot){ notify(T('combat.cantReach', { creature: Mobs.nameOf(m).toLowerCase() }), '#ffb070'); Act.combat = null; return; }
-    if(spot.x === pc.x && spot.y === pc.y) return;
-    zone.moveTo(player, spot.x, spot.y, pathOpts());
+    if(spot.x === pc.x && spot.y === pc.y){ if(walking) zone.stopMove(player); c.slack = 0; return; }
+    const path = zone.moveTo(player, spot.x, spot.y, pathOpts());
+    c.slack = path ? path.length - combatNeed(pc, goal, w) : null;
 }
 /** Quick action for a creature under the cursor (any held item; weapons hit harder). */
 function attackActionFor(m){
@@ -12919,7 +13165,7 @@ function gameTick(dt){
  *   To ship a change: bump GAME_VERSION and, when old saves need fixing up, add
  *   SAVE_PATCHES['<new version>'] = data => { ...edit data in place... }.
  */
-const GAME_VERSION = '1.1.7'; //user data patching  (1.1.7x "A Growing Danger"; patch numbers compare digit by digit, so 1.1.7 is newer than 1.1.63 and 1.1.61)
+const GAME_VERSION = '1.1.71'; //user data patching  (1.1.7x "A Growing Danger"; patch numbers compare digit by digit, so 1.1.7 is newer than 1.1.63 and 1.1.61)
 const GAME_VERSION_NAME = 'A Growing Danger';   // 1.1.7x (1.1.6x: 'Food for the Journey', 1.1.5x: 'It comes to Life')
 /** Save fix-ups by version: SAVE_PATCHES['1.1.0'] turns an older save into a 1.1.0 one (edits `data` in place). */
 const SAVE_PATCHES = {
@@ -13379,7 +13625,7 @@ const SaveGame = {
         }
         BiomeHeat.reset(); CaveDepth.reset();   // the biomes may differ from the freshly generated ones
         // the blocks: empty every cell and its trackers, then put the saved ones back (setBlock rebuilds the trackers)
-        Th.blocks.fill(null, 0, N);
+        Th.blocks.fill(null, 0, N); Th.blockGen++;
         for(const set of [Th.trees, Th.plants, Th.lights, Th.hearts, Th.heartStones, Th.barrels, Th.built, ...Object.values(Th.machines)]) set.clear();
         for(let i = 0; i < N; i++){
             const p = W.blocks[i];
@@ -14141,7 +14387,7 @@ const GameUI = {
     hotbar: 1,            // selected hotbar position (1..7)
     inventoryOpen: false,
     station: null,        // { x, y, kind, openedInventory }
-    wheel: null,          // { x, y, options, from }
+    wheel: null,          // { x, y, mob, options, memo, memoKey }: the action wheel (openWheelAt; refreshWheel builds its options every tick)
     picked: null,         // click-to-swap: first slot clicked ({ box, i })
     lastSlotClick: null,  // { ref, t }: the last slot click, for double-clicks (slotClick)
     press: null,          // { ref, x, y, dragging, shift }
@@ -15391,6 +15637,12 @@ const MobileUI = {
         w.onResize = (...a) => { if(typeof was === 'function') was(...a); this.refit(); this.fitWorld(w); };
         this.dev(w);
         this.fitWorld(w);
+        this.fitTicks(w);
+    },
+    /** How often the game ticks (TICKS): less often on a mobile device. setup() and when the device changes (dev). */
+    fitTicks(w = World.active){
+        const ms = this.active ? TICKS.mobile : TICKS.computer;
+        if(w && w.tickLength !== ms) w.setTickLength(ms);
     },
     /**
      * How big the world is drawn (world.camera.fixView): on a mobile device VIEW.mobileScale CSS px per world px (a cell big
@@ -15421,7 +15673,7 @@ const MobileUI = {
         if(on || this._dev) World.emulateScreen = on ? this.emuScreen() : null;
         this._dev = on;
         if(w && w.gestures) w.gestures.includeMouse = on;
-        if(w){ this.refit(); this.fitWorld(w); }
+        if(w){ this.refit(); this.fitWorld(w); this.fitTicks(w); }
     },
     /** The emulated phone's screen (CSS px), sideways or upright (O: turn). */
     emuScreen(){
@@ -15848,19 +16100,33 @@ const uiHit = (mx, my) => uiHitAll(mx, my)[0] ?? null;
 function openWheelAt(wx, wy){
     const c = areaZones.home.toCell(wx, wy);
     if(!c) return;
-    const pc = playerCell();
-    GameUI.wheel = { x: c.x, y: c.y, options: buildActions(c.x, c.y), from: pc ? `${pc.x},${pc.y}` : '' };
+    GameUI.wheel = { x: c.x, y: c.y, mob: Mobs.at(c.x, c.y), options: [], memo: null, memoKey: null };
+    refreshWheel();
 }
-/** Rebuild the wheel's options when the player moved to another cell. */
+/** A wheel option's key, the same from one build to the next (buildActions gives every option an `id`). */
+const wheelKey = o => o.id ?? o.label;
+/**
+ * Build the wheel's options again (every tick while it's open: gameTick), so what they say follows the world: how much
+ * is left to dig, a cooldown counting down, the tool you switched to, an option that comes or goes. The path searches
+ * behind "walks first" / "can't reach" (wheel.memo) are kept while you stand in the same cell, on or off a boat, and no
+ * cell has started or stopped being walkable (Theaya.passGen). The controller's pick (Pad.wheelPick, an index) stays on
+ * the same option; it's dropped when that option goes.
+ */
 function refreshWheel(){
-    const pc = playerCell(), key = pc ? `${pc.x},${pc.y}` : '';
-    if(key !== GameUI.wheel.from){ GameUI.wheel.options = buildActions(GameUI.wheel.x, GameUI.wheel.y); GameUI.wheel.from = key; }
+    const wl = GameUI.wheel, pc = playerCell();
+    const key = `${pc ? pc.x + ',' + pc.y : '-'}|${Boat.aboard ? 1 : 0}|${Theaya.passGen}`;
+    if(key !== wl.memoKey){ wl.memo = {}; wl.memoKey = key; }
+    const picked = Pad.wheelPick != null ? wl.options[Pad.wheelPick] : null;
+    wl.options = buildActions(wl.x, wl.y, wl);
+    if(picked){ const k = wl.options.findIndex(o => wheelKey(o) === wheelKey(picked)); Pad.wheelPick = k >= 0 ? k : null; }
 }
+/** A wheel option was clicked (as it was drawn): do it as it is now, since the options are built again every tick. */
 function chooseOption(opt){
-    if(!opt.enabled){ notify(opt.reason || T('wheel.notPossible'), '#ff8a7a'); TheayaAudio.emit('action', null, { kind:'fail' }); return; }
+    const wl = GameUI.wheel, now = !wl || wl.options.includes(opt) ? opt : wl.options.find(o => wheelKey(o) === wheelKey(opt));
+    if(!now || !now.enabled){ notify((now && now.reason) || T('wheel.notPossible'), '#ff8a7a'); TheayaAudio.emit('action', null, { kind:'fail' }); return; }
     GameUI.wheel = null;
     Act.combat = null;
-    opt.run();
+    now.run();
 }
 /**
  * Left-click quick action for the held item: walk next to the cell and use it there, no wheel.
@@ -15898,6 +16164,18 @@ function quickActionFor(x, y, wx = null, wy = null){
     const held = heldItem(), cell = { x, y }, b = blockAt(x, y), def = b && Blocks.get(b.id);
     // an action done from next to the cell (walking there first); run.near tells the hover path preview where it walks (clickWalkPath)
     const near = fn => Object.assign(() => (hexDist(pc, cell) === 0 && !blocksMover(def, 'player')) ? fn() : doNear(cell, fn), { near: cell });
+    // How fast you'll break it (playerBreakMult: half as fast in a cobweb), for the time the hint shows: from where you
+    // stand when it's next to you (or under you, as near() does it), else from the cell next to it the walk ends in: the
+    // closest one you can walk to (the one findApproach picks), read off HoverPath's flood fill (kept for a second), so
+    // the hint, worked out every frame, needs no path search
+    const breakMult = () => {
+        const d = hexDist(pc, cell);
+        if(d === 1 || (d === 0 && !blocksMover(def, 'player'))) return playerBreakMult(pc);
+        const reach = HoverPath.reachable(pc), steps = n => reach[cellIndex(n.x, n.y)];
+        let best = null;
+        for(const n of areaZones.home.neighbors(x, y)) if(isPassable(n.x, n.y) && steps(n) >= 0 && (!best || steps(n) < steps(best))) best = n;
+        return playerBreakMult(best || pc);
+    };
     // Something to pick up by hand (eggs): whatever you're holding
     if(def && def.kind === 'pickup') return { label: pickUpLabel(b), run: near(() => pickUpBlock(x, y)) };
     // Canteen / bucket on a water cell or puddle: walk over and fill it
@@ -15960,7 +16238,7 @@ function quickActionFor(x, y, wx = null, wy = null){
         return can.ok ? { label: foundationLabel(held, kind), run: near(() => startFoundation(x, y, kind)) } : { label: foundationLabel(held, kind), reason: can.reason };
     }
     if(fd && fd.tool !== 'pickaxe' && hasToolClass(held, fd.tool) && !isFoundation(fi)){
-        return { label: digLabel(held, x, y), run: near(() => startDigGrass(x, y)) };
+        return { label: digLabel(held, x, y, breakMult()), run: near(() => startDigGrass(x, y)) };
     }
     // Mining: only with the block's own tool class (an axe on trees, a pickaxe on stone...),
     // and never plants / farmland (crops would get dug up by accident; use the wheel for that).
@@ -15969,7 +16247,7 @@ function quickActionFor(x, y, wx = null, wy = null){
         if(!info.ok) return { label, reason: info.reason };
         if(!info.fits) return null;
         if(containerBusy(b)) return { label, reason: T('container.emptyFirstShort', { name: def.name }) };
-        return { label: label + T('wheel.secs', { secs: info.time.toFixed(1) }), run: near(() => startMine(x, y)) };
+        return { label: label + T('wheel.secs', { secs: (info.time / breakMult()).toFixed(1) }), run: near(() => startMine(x, y)) };
     }
     return null;
 }
@@ -16453,6 +16731,17 @@ function groundColorAt(i){
     const b = biomes[Theaya.biome[i]];
     const base = (b && b.floor === gid && b.baseColor) || gt.color;
     return Theaya.mud.has(i) ? lerpColor(color(base), color('#5e4630'), 0.55).toString() : base;
+}
+/**
+ * How light cell i's floor looks, 0 (black) .. 1 (white), by its luma: a foundation's slab, else snow, else
+ * groundColorAt. A block drawn over the floor reads it to stay in sight on it (the cobweb: WEB_LOOK).
+ */
+function floorLightness(i){
+    if(!groundTypes[Theaya.ground[i]]) return 0;
+    const col = Theaya.foundations.has(i) ? (FOUNDATION_LOOK[foundationKind(i)] || FOUNDATION_LOOK.stone).light
+        : Theaya.snow.has(i) ? '#f5f8ff' : groundColorAt(i);
+    const [r, g, b] = color(col).levels;
+    return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
 }
 /**
  * The foliage map at work (FOLIAGE_MAP, section 4): the colors of vegetation blocks with `useColorMapping`, worked
@@ -18512,9 +18801,11 @@ function placeOverMenu(el, x, y, w, h, { font = 16, padX = 12, padY = 0 } = {}){
  */
 const Swipe = {
     slop: 10,        // CSS px a finger moves before it's a swipe, not a tap
-    friction: 0.9,   // how much of a fling's speed is kept from one tick to the next
-    t: null,         // the finger being watched: { x0, y0, lx, ly, target, swiping, dead, vx, vy } (canvas px)
-    fling: null,     // after a swipe: { target, vx, vy } (px per tick)
+    friction: 0.9,   // how much of a fling's speed is kept every 20 ms (by the clock: the same at any tick rate, TICKS)
+    t: null,         // the finger being watched: { x0, y0, lx, ly, target, swiping, dead, vx, vy } (canvas px; vx / vy per second)
+    fling: null,     // after a swipe: { target, vx, vy } (px per second)
+    /** Seconds per tick (a phone ticks less often: TICKS). */
+    dt(){ return World.active ? World.active.tickLength / 1000 : 0.02; },
     /** Keys.update, every tick (K = Keys): holds a finger's press back, scrolls, or lets the press through as a tap. */
     filter(K){
         if(this.fling) this.flingTick();
@@ -18541,7 +18832,8 @@ const Swipe = {
         if(t.swiping){
             const dx = t.lx - x, dy = t.ly - y;   // (what's under the finger follows it: moving it up scrolls down)
             this.scrollBy(t.target, dx, dy);
-            t.vx = 0.5 * t.vx + 0.5 * dx; t.vy = 0.5 * t.vy + 0.5 * dy;
+            const dt = this.dt(), k = 1 - Math.pow(0.5, dt / 0.02);   // (its speed, smoothed: half of it new every 20 ms)
+            t.vx += (dx / dt - t.vx) * k; t.vy += (dy / dt - t.vy) * k;
         }
         t.lx = x; t.ly = y;
         this.hold(K);
@@ -18578,9 +18870,9 @@ const Swipe = {
         return now !== was;
     },
     flingTick(){
-        const f = this.fling;
-        f.vx *= this.friction; f.vy *= this.friction;
-        if(Math.hypot(f.vx, f.vy) < 0.4 || !this.valid(f.target) || !this.scrollBy(f.target, f.vx, f.vy)) this.fling = null;
+        const f = this.fling, dt = this.dt(), keep = Math.pow(this.friction, dt / 0.02);
+        f.vx *= keep; f.vy *= keep;
+        if(Math.hypot(f.vx, f.vy) < 20 || !this.valid(f.target) || !this.scrollBy(f.target, f.vx * dt, f.vy * dt)) this.fling = null;
     },
 };
 /**
@@ -21678,7 +21970,10 @@ function drawAudioBody(x, y, L){
     stroke(255, 255, 255, 40); strokeWeight(1); line(x + 20, y + top + masterH - 7, x + w - 20, y + top + masterH - 7); noStroke();
     const rows = tags.map(tag => ({ id: 'audio.' + tag, name: audioTagName(tag) })).sort((a, b) => a.name.localeCompare(b.name));
     rows.forEach((r, k) => drawAudioRow(r.id, x + 20, y + top + masterH + k * rowH, w - 40, rowH - 4, r.name, k));
-    button(x + 30, y + h - 50, w - 60, 34, T('ui.back'), true, () => closeAudio(), true);
+    // Reset volumes (greyed out while every slider is where it starts) and Back, side by side
+    const bw = (w - 72) / 2, by = y + h - 50;
+    button(x + 30, by, bw, 34, T('settings.audioReset'), !Settings.audioIsDefault(), () => Settings.resetAudio(), true);
+    button(x + w - 30 - bw, by, bw, 34, T('ui.back'), true, () => closeAudio(), true);
 }
 /** One row of the Audio panel (y = its top, h tall): the tag's name, its slider, and the % it's at (`master`: the master volume's look). */
 function drawAudioRow(id, x, y, w, h, label, k, master = false){
