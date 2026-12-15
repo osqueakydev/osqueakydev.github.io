@@ -3000,6 +3000,15 @@ const UnitTests = (function () {
             test("an admin's change takes one away", () => of('user', { 'chat.send': false }) === 'saves.write');
             test("an admin's change grants one", () => of('user', { 'moderation.reset_stats': true }) === 'chat.send,moderation.reset_stats,saves.write');
             test("admins have everything", () => of('admin', { 'chat.send': false }) === all.slice().sort().join(','));
+            test("every admin has beta.access (by the admin role's row or without it, even taken away)", () => {
+                const has = (role, d, o) => O.resolvePermissions({ role, defaults: d, overrides: o, all: ['beta.access', 'saves.write'] }).includes('beta.access');
+                return has('admin', { admin: ['beta.access'] }, {}) && has('admin', {}, {}) && has('admin', {}, { 'beta.access': false }) &&
+                    !has('user', { admin: ['beta.access'] }, {}) && has('user', {}, { 'beta.access': true });
+            });
+            test("can('beta.access') is true for an admin before any permission loads", () => {
+                const can = (me, perms) => O.prototype.can.call({ me, _perms: new Set(perms) }, 'beta.access');
+                return can({ role: 'admin' }, []) && !can({ role: 'user' }, []) && can({ role: 'user' }, ['beta.access']) && !can(null, ['beta.access']);
+            });
         });
         suite("MALOnline: errors", () => {
             const c = e => O.wrapError(e).code;

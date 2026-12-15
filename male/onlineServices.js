@@ -330,7 +330,7 @@ const MALOnline = (function () {
     // What an account may do, by the same rule as has_permission() in the SQL:
     // admin -> everything; else an admin's change for that permission; else the role's default.
     //   role       'user' | 'moderator' | 'admin'
-    //   defaults   { user: [...], moderator: [...] }   (role_permissions)
+    //   defaults   { user: [...], moderator: [...], admin: [...] }   (role_permissions; an admin has everything anyway)
     //   overrides  { 'chat.send': false, ... }         (user_permissions.allowed)
     //   all        every permission name               (permissions)
     function resolvePermissions({ role, defaults = {}, overrides = {}, all = [] }) {
@@ -942,7 +942,7 @@ const MALOnline = (function () {
         /** Every permission: [{ id, description }]. */
         all() { return query('List permissions', () => c.supabase.from('permissions').select('*').order('id')); },
 
-        /** What each role starts with: { user: [...], moderator: [...] }. */
+        /** What each role starts with: { user: [...], moderator: [...], admin: [...] } (admins have everything anyway). */
         async defaults() {
             const rows = await query('List role permissions', () => c.supabase.from('role_permissions').select('*'));
             const out = {};
