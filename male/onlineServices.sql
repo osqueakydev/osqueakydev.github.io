@@ -201,8 +201,14 @@ insert into public.permissions (id, description) values
     ('moderation.edit_profiles', 'Change other accounts'' username, display name, avatar and bio'),
     ('moderation.reset_stats',   'Delete other accounts'' statistics'),
     ('games.manage',             'Add and edit games (admins only)'),
-    ('users.manage',             'Change roles and permissions (admins only)')
+    ('users.manage',             'Change roles and permissions (admins only)'),
+    ('beta.access',              'Play the beta version of the games (the website''s /beta/; admins always can, testers get it from an admin)')
 on conflict (id) do update set description = excluded.description;
+-- beta.access isn't any role's: admins have it as they have everything, and an admin gives it to a tester's account:
+--   insert into public.user_permissions (user_id, permission, allowed)
+--   select id, 'beta.access', true from public.profiles where username = 'their_name'
+--   on conflict (user_id, permission) do update set allowed = true;
+-- (or from the game's admin tools: online.admin.setPermission(user, 'beta.access', true))
 
 insert into public.role_permissions (role, permission)
 select r.role, p.permission

@@ -1,11 +1,16 @@
 name: Deploy static content to Pages
 
+# The site holds two versions: the release (main) at its root, and the beta (the `beta` branch, when there is one) in
+# its /beta/ folder, for accounts with the 'beta.access' permission. A push to `beta` runs this on main too
+# (.github/workflows/beta.yml), so the site always deploys from main. versions.js, made here, lists both for the home
+# page's version list.
+
 on:
   # Runs on pushes targeting the default branch
   push:
     branches: ["main"]
 
-  # Allows you to run this workflow manually from the Actions tab
+  # Allows you to run this workflow manually from the Actions tab (and beta.yml runs it after a push to `beta`)
   workflow_dispatch:
 
 # Sets permissions of the GITHUB_TOKEN to allow deployment to GitHub Pages
@@ -28,6 +33,35 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: main   # the release, at the site's root
+      - name: Is there a beta?
+        id: beta
+        run: |
+          if git ls-remote --exit-code --heads origin beta > /dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Checkout the beta (in /beta/)
+        if: steps.beta.outputs.exists == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: beta
+          path: beta
+      - name: List the versions (versions.js)
+        run: |
+          version() { sed -n "s/^const GAME_VERSION = '\([^']*\)'.*/\1/p" "$1/world_of_theaya.js" | head -n 1; }
+          {
+            echo "// Made by the deploy (.github/workflows/static.yml): the versions of the site, for the home page's version list."
+            echo "window.MALE_VERSIONS = ["
+            echo "  { channel: 'release', games: { world_of_theaya: '$(version .)' } },"
+            if [ -f beta/world_of_theaya.js ]; then
+              echo "  { channel: 'beta', games: { world_of_theaya: '$(version beta)' } },"
+            fi
+            echo "];"
+          } > versions.js
+          cat versions.js
       - name: Setup Pages
         uses: actions/configure-pages@v6
       - name: Upload artifact

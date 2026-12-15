@@ -45,6 +45,22 @@ if(typeof p5 !== 'undefined') p5.disableFriendlyErrors = true;
 /** The page holding the game in a frame on a phone or tablet (the script at the top of world_of_theaya.html: there fullscreen
  *  stays on through the game's reloads, see MobileFullscreen and goHome), or null when the game is the page itself. */
 const PageShell = (() => { try { return (window.parent !== window && window.parent.TheayaShell) || null; } catch(e){ return null; } })();
+/**
+ * Which version of the game this page is (World.channel, from the engine): 'release', the live game everyone plays, or
+ * 'beta', the website's /beta/ copy (the git branch beta) where new code is tried out before it goes live. The beta is
+ * only for testers: accounts with the beta.access permission, and admins (BetaGate, section 8). Its saves are its own,
+ * kept apart from the live game's in every place a save goes (key: this browser's storage and the load stash; SaveSlots
+ * uses the slots beta1 / beta2), and its Load list can load a copy of a live save (the live one is never written).
+ * '?channel=beta' in the page's address tries the beta anywhere (a copy run from disk included).
+ */
+const Channel = {
+    id: World.channel,
+    beta: World.channel === 'beta',
+    /** A storage key of this version of the game: the beta's are its own ('<key>.beta'), the live game's stay as they were. */
+    key(k){ return this.beta ? k + '.beta' : k; },
+    /** The address of a page of the other version (or this one): 'release' / 'beta', e.g. url('release', 'world_of_theaya.html'). */
+    url(channel, page){ return World.channelUrl(channel, page); },
+};
 var world;
 function setup(){
     world = new World(TICKS.computer);   // (a phone ticks less often: MobileUI.fitTicks, from MobileUI.install below)
@@ -72,6 +88,8 @@ function setup(){
     MobileUI.install(world);
     // Accounts (MALOnline, onlineConfig.js): cloud auto saves while signed in on the home page. See TheayaOnline (section 8).
     TheayaOnline.connect(world);
+    // The beta (Channel): nothing runs until the account is known to be a tester's (BetaGate, section 8)
+    BetaGate.start();
 }
 
 
@@ -2603,15 +2621,53 @@ const HOE_TAGS  = ['grass', 'farmland', 'plant'];
 
 
 /* ----- Caves, ore hearts and regrowth ----- */
-const CAVE_DARKNESS = 0.7;   // the deepest parts of a cave are this dark even at noon (torches light them up)
+const CAVE_DARKNESS = 0.7;   // the game's light (daylightAt: spawns, fishing...): the deepest parts of a cave are this dark even at noon. (On screen a cave is pitch black but for its lights: CAVE_COVER)
 const CAVE_OUTSIDE_DARKNESS = 0.9;   // deep inside a cave, everything outside it gets this dark (the day outside is hard to see from in there)
 /**
- * The other way round (CaveCover, section 9): from outside a cave you can't see into it. A cave you're not in is
- * covered this dark: `edge` on the cells at its mouth, rising to `deep` deep inside. Only your own light sees through
- * the cover (never a torch, ore heart or lit station inside). `fade` = how fast a cave's cover lifts as you walk in
- * and falls as you walk out (the share it moves per frame at 60 frames a second; the same speed at any frame rate).
+ * Seeing in caves (CaveCover, section 9): a cave is pitch black but for what's lit (how light looks: LIGHT_LOOK). The
+ * lights are torches, lamps, campfires and braziers, ore hearts, lit stations, your own light (playerLightRadius) and,
+ * by day, the sun at a cave's openings. Light stops at rock and walls (blocksLight, LightReach): a light fills the
+ * tunnel or room it's in and lights the faces of the rock around it, never what's behind. Inside a cave you see only
+ * the lights whose light falls in the tunnel or room you're in (CaveCover.space: the cave cells joined to yours through
+ * what doesn't stop light), a light outside shining in included; every other light is hidden, outside the caves too.
+ * From outside the caves you see every light outside them and the cave lights whose light comes out of their cave.
+ * Your own light and the sun at the caves' mouths always show, and nothing else of a cave is drawn. (Which lights show
+ * goes by the cells a light lights out to its radius, as far as its middle; its light itself goes further: LIGHT_LOOK.reach)
+ *   fade    how fast a light shows or goes as you come into or leave its tunnel or room (or a cave): the share it moves
+ *           per frame at 60 frames a second (the same speed at any frame rate); its light fades in or out meanwhile
+ *   out     a light in a cave shows from outside it when it lights an open cell out of the caves within this share of
+ *           its radius (a torch: 3 cells)
+ *   sun     how far in the sun lights at a cave's mouth, in cells from the cave's edge (CaveSun). 0.5: half a cell, the
+ *           half of each cave cell next to an open cell outside it that faces the outside, up to the cell's middle; 1:
+ *           those cells whole; more goes on in, cell by cell (not through rock)
+ *   sunAt   how strong the daylight outside has to be (CaveSun.strength, 0..1) for the sun to light them (none at night).
+ *           They get the sky's light as the outside does: the time of day's, and its fading while you're deep in a cave
  */
-const CAVE_COVER = { edge: 0.9, deep: 0.985, fade: 0.12 };
+const CAVE_COVER = { fade: 0.12, out: 0.8, sun: 0.5, sunAt: 0.25 };
+/**
+ * How light looks (LightMap, section 9): every cell has an amount of light, the sky's (the day's, the moonlit night's,
+ * none in a cave but where the sun comes in at its mouths) plus that of each light that shows (CAVE_COVER), and the world is
+ * multiplied by a soft image of it: black where there's no light, tinted by the light where there is. A light's light
+ * goes cell by cell (LightReach: never through rock or walls) and fades out with the distance from it.
+ *   reach     how far a light's light goes, times its radius (its `light`)
+ *   night     the light of the darkest night (r, g, b; 0..1, 1 = daylight): moonlit blue. The sky's light goes toward it
+ *             as it gets dark (Clock.light, the weather's darkness), and a storm at night is darker still
+ *   colors    each kind of light's color: yours (holding a torch or lamp: a torch's or a lamp's), torches, lamps, campfires
+ *             and braziers, lit stations (machine); a light with an accent color (ore hearts, the heart stone) has its
+ *             accent, paled
+ *   strength  each kind's light where it stands (1: as bright as day there; more: a wider bright middle)
+ *   px        the light image's pixel size (world px). It's blurred by about 1.6 of its pixels, so this is also how soft
+ *             the light is from cell to cell (larger: softer and quicker to draw, smaller: sharper)
+ *   glow      the round glow around fires and crystals in the dark: its radius (share of the light's) and strength
+ *   see       a cave cell with less light than this is in the dark (CaveCover.hidden: no eyes, labels or tutorial targets
+ *             show there)
+ */
+const LIGHT_LOOK = {
+    reach: 1.35, night: [0.15, 0.19, 0.34],
+    colors: { own: [0.72, 0.76, 0.88], torch: [1, 0.72, 0.44], lamp: [1, 0.85, 0.58], campfire: [1, 0.62, 0.36], machine: [1, 0.6, 0.34] },
+    strength: { own: 0.7, torch: 1.15, lamp: 1.2, campfire: 1.3, machine: 1, accent: 1 },
+    px: 6, glow: { size: 0.5, alpha: 0.13 }, see: 0.06,
+};
 /**
  * Cave darkness heat map: how far into a cave a cell is. A cave cell touching the outside is depth 1,
  * the next ring in 2, and so on. CaveDepth.shade(i) turns that into 0..1 of the full cave darkness:
@@ -2788,6 +2844,15 @@ const materialList = {
         origin:'ore',
         tier:8,
         sets:metalSet,
+    },
+    ethereal:{
+        origin:'forge',
+        teir:6,
+        recipe:{
+            cobalt:3,
+            gold:1,
+        },
+        sets:'material',
     },
     lithium:{
         origin:'forge',
@@ -8346,8 +8411,8 @@ function finishDigGrass(j){
  *   - nothing regrows (trees, ferns, wind-blown sand) and it can't be dug or tilled
  *   - walls and doors take monsters FOUNDATION.breakMult times longer to break, and a heart stone in range
  *     repairs them FOUNDATION.repairMult times faster
- *   - it looks only like itself: nothing of the floor it was laid on shows (a cave floor's darkness and the cave
- *     cover included: CaveDepth.shade, CaveCover.k), and weather leaves no puddles, snow or mud on it (Weather.step);
+ *   - it looks only like itself: nothing of the floor it was laid on shows (a cave's dark included: CaveDepth.shade,
+ *     and the cave mask leaves it out, CaveCover), and weather leaves no puddles, snow or mud on it (Weather.step);
  *     rain doesn't flood one laid on a dried lakebed
  * A pickaxe breaks it up again (some of the materials come back; the floor is left dug out).
  * Theaya.foundations: cell index -> kind id.
@@ -13082,6 +13147,7 @@ function attackActionFor(m){
 /** Every game tick (scene script). */
 function gameTick(dt){
     if(!Theaya.ready) return;
+    if(BetaGate.blocks()){ TheayaAudio.hold(true); BetaGate.input(); return; }   // the beta, until the account is known to be a tester's: nothing runs (BetaGate, section 8)
     TheayaAudio.hold(Menu.active || GameUI.paused);   // the pause menu / start menu: playing sounds wait (TheayaAudio, world_of_theaya_sounds.js)
     if(Menu.active){ handleMenuInput(); return; }   // the start menu: the world behind it waits
     if(Despair.over){ handleGameOverInput(); TheayaAudio.tick(dt); return; }   // a Despair world has fallen: the world stands still (its last sounds play out)
@@ -13165,7 +13231,7 @@ function gameTick(dt){
  *   To ship a change: bump GAME_VERSION and, when old saves need fixing up, add
  *   SAVE_PATCHES['<new version>'] = data => { ...edit data in place... }.
  */
-const GAME_VERSION = '1.1.71'; //user data patching  (1.1.7x "A Growing Danger"; patch numbers compare digit by digit, so 1.1.7 is newer than 1.1.63 and 1.1.61)
+const GAME_VERSION = '1.1.72'; //user data patching  (1.1.7x "A Growing Danger"; patch numbers compare digit by digit, so 1.1.7 is newer than 1.1.63 and 1.1.61)
 const GAME_VERSION_NAME = 'A Growing Danger';   // 1.1.7x (1.1.6x: 'Food for the Journey', 1.1.5x: 'It comes to Life')
 /** Save fix-ups by version: SAVE_PATCHES['1.1.0'] turns an older save into a 1.1.0 one (edits `data` in place). */
 const SAVE_PATCHES = {
@@ -13183,6 +13249,9 @@ const SAVE_PATCHES = {
     // (player.effects). An older save has none of them: its creatures start at your level with no experience (Mobs.spawn),
     // and you have no afflictions (Afflict.load). Nothing to change
     '1.1.7': () => {},
+    // 1.1.72: a save made in the beta notes channel: 'beta' (see Channel); an older save has none, which reads as a
+    // live one. Nothing to change
+    '1.1.72': () => {},
 };
 const SaveVersion = {
     LEGACY: '0.5.0',
@@ -13219,7 +13288,7 @@ const SAVE_FILE = {
     type: 'world_of_theaya.save',
     version: 1,
     maxBytes: 32 * 1024 * 1024,     // anything bigger isn't one of our saves
-    stashKey: 'theaya.load',        // sessionStorage: the file being loaded, while the page reloads into '#load'
+    stashKey: Channel.key('theaya.load'),   // sessionStorage: the file being loaded, while the page reloads into '#load' (the beta's is its own: Channel)
 };
 const saveOpts = () => ({ key: SAVE_FILE.key, type: SAVE_FILE.type, maxBytes: SAVE_FILE.maxBytes });
 /** A failed load (MALEncryptionError or any error) -> the code of its 'load.err.<code>' text. */
@@ -13434,6 +13503,7 @@ const SaveGame = {
             game: SAVE_FILE.game, version: SAVE_FILE.version, gameVersion: GAME_VERSION, savedAt: new Date().toISOString(),
             seed: LAUNCH.seed, day: Math.max(1, Clock.dayIndex - Clock.startDay + 1), map: [MAP_COLS, MAP_ROWS],
             difficulty: Difficulty.id,
+            channel: Channel.beta ? 'beta' : undefined,   // made in the beta (Channel): the beta loads any other save as a copy (loadBytes)
             despair: Despair.capture(),   // a Despair world: { id, fallen } (its difficulty is locked, and a fallen one never loads again)
             world: {
                 ground: perCell(Th.ground), biome: perCell(Th.biome), parentBiome: perCell(Th.parentBiome),
@@ -13754,18 +13824,22 @@ const SaveGame = {
     loadFile(file){ return this.loadBytes(() => MALEngine_Encryption.readFile(file)); },
     /** Sealed save bytes (or an async function that gets them: a file, an online slot, this browser's save): check them,
      *  then reload the page into that save. A bad one stays here with a message. link: the online slot the loaded game
-     *  goes on saving into ({ slot, known }, see SaveSlots), or null. Returns false when nothing was loaded. */
-    async loadBytes(get, link = null){
+     *  goes on saving into ({ slot, known }, see SaveSlots), or null. copy: it's the beta loading a copy of a live save
+     *  (AutoSave.copyLive, SaveSlots.loadCopy; and any save the beta didn't make, data.channel): a Despair world gets an id
+     *  of its own, so what happens to the copy (it falls: Fallen) doesn't happen to the live world. Returns false when
+     *  nothing was loaded. */
+    async loadBytes(get, link = null, copy = false){
         if(!this.available() || this.busy || Menu.launching) return false;
         this.busy = true;
         this.flash(T('load.reading'), '#bcd6ff', 60000);
         try {
-            const bytes = typeof get === 'function' ? await get() : get;
+            let bytes = typeof get === 'function' ? await get() : get;
             if(bytes.length > SAVE_FILE.maxBytes){ this.flash(T('load.err.tooBig'), '#ff8a7a'); return false; }
             const data = MALEngine_Encryption.decode(bytes, saveOpts());
             let why = saveProblem(data);   // (a newer version's save, or one too old, is refused here too)
             if(!why && (!Array.isArray(data.map) || data.map[0] !== MAP_COLS || data.map[1] !== MAP_ROWS)) why = 'map';
             if(why){ this.flash(T('load.err.' + why), '#ff8a7a', 10000); return false; }
+            if((copy || (Channel.beta && data.channel !== 'beta')) && data.despair){ data.despair = { id: Despair.newId(), fallen: null }; bytes = MALEngine_Encryption.encode(data, saveOpts()); }
             if(!SaveStash.put(bytes)){ this.flash(T('load.err.storage'), '#ff8a7a', 10000); return false; }
             SaveSlots.carry(link);   // the loaded game's online slot (or none), read back after the reload
             AutoSave.quiet = true;   // this game isn't saved on the way out: the loaded one takes its place
@@ -13831,6 +13905,66 @@ const TheayaOnline = {
 };
 
 /**
+ * The beta's door. The beta (Channel.beta) is only for testers: accounts with the beta.access permission, and admins
+ * (MALOnline.can; male/onlineServices.sql). Until this page's account is known to be one, nothing runs: gameTick only
+ * reads this panel's buttons (input), hudLayer draws it over everything (drawBetaGate, section 9) and nothing is saved
+ * (AutoSave.can). It's decided once the saved sign-in has been checked with the server (client.ready()) and again when
+ * the sign-in, profile or permissions change, until it opens; once open it stays open for this page, so a tester is
+ * never thrown out of a game. The live game (Channel 'release') never waits here. It keeps players out of unfinished
+ * code, it doesn't lock it away: the beta's code is public like the rest of the website.
+ *   state: 'open' | 'checking' (the saved sign-in is still being checked) | 'signedOut' | 'denied' (not a tester) |
+ *          'unchecked' (the account couldn't be read: offline...) | 'off' (accounts are off: nobody can be checked)
+ */
+const BetaGate = {
+    state: Channel.beta ? 'checking' : 'open',
+    since: 0,            // performance.now() when the check started
+    quiet: 400,          // ms: the checking panel only shows after this long (most checks are over by then)
+    slow: 5000,          // ms: a check this slow offers the live game meanwhile
+    busy: false,         // Try again is reading the account
+    _ready: false,       // client.ready() has resolved
+    /** setup(), after TheayaOnline.connect: starts the check. */
+    start(){
+        if(!Channel.beta) return;
+        this.since = performance.now();
+        const c = TheayaOnline.client;
+        if(!c){ this.state = 'off'; return; }
+        const ready = () => { this._ready = true; this.decide(); };
+        c.ready().then(ready, ready);
+        for(const ev of ['signedIn', 'signedOut', 'profile', 'permissions']) c.on(ev, () => this.decide());
+    },
+    /** Looks at the account again (until the gate has opened). */
+    decide(){
+        if(this.state === 'open' || !this._ready) return;
+        const c = TheayaOnline.client;
+        this.state = !c ? 'off' : !c.signedIn ? 'signedOut' : c.can('beta.access') ? 'open'
+                   : !c.me || c._permsLoaded === false ? 'unchecked' : 'denied';   // (the permissions didn't load: not known to be no)
+    },
+    /** The gate is shut: nothing runs or saves. */
+    blocks(){ return this.state !== 'open'; },
+    /** 'unchecked' > Try again: read the account's profile and permissions again. */
+    async retry(){
+        const c = TheayaOnline.client;
+        if(!c || this.busy) return;
+        this.busy = true;
+        try { await c.profiles.refresh(); }
+        catch(e){ console.warn("Beta: the account couldn't be read:", e); }
+        finally { this.busy = false; this.decide(); }
+    },
+    /** gameTick, while shut: the panel's buttons (the mouse, a finger, the controller's PadNav through Keys.update). */
+    input(){
+        Keys.update();
+        const hit = uiHit(mouse.rawX, mouse.rawY);
+        if(Keys.pressed('mouse@left') && hit && hit.kind === 'button' && hit.enabled !== false) hit.onClick(false);
+    },
+    /** Leaves for a page of the live game ('release') or the beta's own ('beta'), e.g. go('release', 'world_of_theaya.html'). */
+    go(channel, page){
+        ReloadResume.skip();
+        const url = Channel.url(channel, page);
+        if(PageShell) PageShell.go(url); else location.href = url;
+    },
+};
+
+/**
  * Saving a game: where it goes. Three places, kept apart on purpose:
  *   - this browser (the "client" save, AutoSave below): every save of the game being played lands here. A game that
  *     isn't using an online slot is saved only here.
@@ -13847,13 +13981,19 @@ const TheayaOnline = {
  *   - this browser's save isn't written over by an older version of the game: copies on one computer share it.
  *   - the account's save from before slots (cloud slot 'auto', 1.0.x) shows as Slot 1 until Slot 1 is first used, and
  *     this browser's (theaya.autosave) until this version saves one. Neither is ever deleted.
+ * The beta (Channel.beta) has saves of its own in all three places, which work the same way: this browser's under
+ * other keys (Channel.key), and the online slots beta1 / beta2 (shown as its Slot 1 / Slot 2). It never writes a live
+ * save: its Load list can load a copy of one (the live game's browser save or Slot 1 / 2: AutoSave.copyLive,
+ * SaveSlots.loadCopy), which is then a beta game, saved as the beta's.
  */
 const SaveSlots = {
-    IDS: ['slot1', 'slot2'],
-    LEGACY: 'auto',                  // the account's one save before slots (1.0.x auto saves): read, never written or deleted
-    CARRY: 'theaya.slot',            // sessionStorage: the slot link carried across the reload into a save (see the end of the file)
+    IDS: Channel.beta ? ['beta1', 'beta2'] : ['slot1', 'slot2'],   // this game's slots (the beta's are its own)
+    LIVE: ['slot1', 'slot2'],        // the live game's slots (the beta loads copies of them: liveShown, loadCopy)
+    LEGACY: Channel.beta ? null : 'auto',   // the account's one save before slots (1.0.x auto saves): read, never written or deleted
+    LIVE_LEGACY: 'auto',
+    CARRY: Channel.key('theaya.slot'),   // sessionStorage: the slot link carried across the reload into a save (see the end of the file)
     current: null,                   // the online slot this game saves into: { slot, known: [savedAt of this game's saves the slot may hold] }, or null
-    list: null,                      // the account's slots once looked up: { slot1, slot2, auto }, each the save's info or null
+    list: null,                      // the account's slots once looked up: { slot1, slot2, auto } (the beta: and beta1, beta2), each the save's info or null
     loading: false,
     error: null,                     // why the last look-up failed (an onlineError code), or null
     busy: null,                      // the slot being written right now
@@ -13873,7 +14013,8 @@ const SaveSlots = {
         this.loading = true;
         return this._refreshing = c.saves.list()
             .then(rows => {
-                const by = { slot1: null, slot2: null, auto: null };
+                const by = {};
+                for(const id of [...this.IDS, ...this.LIVE, this.LIVE_LEGACY]) by[id] = null;
                 for(const r of rows || []) if(r && r.slot in by) by[r.slot] = r;
                 this.list = by; this.error = null;
                 return by;
@@ -13886,7 +14027,14 @@ const SaveSlots = {
         const L = this.list;
         if(!L) return null;
         if(L[id]) return L[id];
-        return id === 'slot1' && L.auto ? Object.assign({}, L.auto, { legacy: true }) : null;
+        return this.LEGACY && id === this.IDS[0] && L[this.LEGACY] ? Object.assign({}, L[this.LEGACY], { legacy: true }) : null;
+    },
+    /** The beta: what a live slot holds, as the live game shows it (Slot 1 shows the earlier auto save until it's used). */
+    liveShown(id){
+        const L = this.list;
+        if(!L) return null;
+        if(L[id]) return L[id];
+        return id === this.LIVE[0] && L[this.LIVE_LEGACY] ? Object.assign({}, L[this.LIVE_LEGACY], { legacy: true }) : null;
     },
     /** The version a save was made with: from a slot's info, or from this browser's save meta. */
     versionOf(s){ return (s && ((s.meta && s.meta.gameVersion) || s.version || s.gameVersion)) || null; },
@@ -13915,6 +14063,7 @@ const SaveSlots = {
         if(DIFFICULTY[m.difficulty]) parts.push(T('difficulty.' + m.difficulty));
         if(m.gameVersion) parts.push('v' + m.gameVersion);
         if(m.installation === 'local' || m.installation === 'global') parts.push(T('slots.where.' + m.installation));
+        if(m.channel === 'beta') parts.push(T('slots.where.beta'));   // (made in the beta: AutoSave.metaOf)
         return parts.join(' · ');
     },
     /** When a save was made, for the menus (in the player's language). */
@@ -14017,7 +14166,7 @@ const SaveSlots = {
         let info = null;
         try {
             info = await c.saves.info(id);
-            if(!info && id === 'slot1'){ const old = await c.saves.info(this.LEGACY); if(old) info = Object.assign({}, old, { legacy: true }); }
+            if(!info && this.LEGACY && id === this.IDS[0]){ const old = await c.saves.info(this.LEGACY); if(old) info = Object.assign({}, old, { legacy: true }); }
         } catch(e){
             this.busy = null;
             SaveGame.flash(T('slots.saveFailed', { n, why: this.why(e && e.code) }), '#ff8a7a', 12000);
@@ -14056,6 +14205,18 @@ const SaveSlots = {
             return bytes;
         }, { slot: id, known: info.meta && info.meta.savedAt ? [info.meta.savedAt] : [] });
     },
+    /** The beta: loads a copy of a live slot's save (this game ends). The live slot stays as it is: the copy is a beta
+     *  game, saved in this browser's beta save (and a beta slot once the player picks one). */
+    loadCopy(id){
+        const info = this.liveShown(id), c = TheayaOnline.client;
+        if(!Channel.beta || !info || !c || this.problem(info)) return;
+        const from = info.legacy ? this.LIVE_LEGACY : id;
+        return SaveGame.loadBytes(async () => {
+            const bytes = await c.saves.load(from);
+            if(!bytes) throw new onlineError('That save is no longer on the account', 'not_found');
+            return bytes;
+        }, null, true);
+    },
 };
 
 
@@ -14071,10 +14232,13 @@ const SaveSlots = {
  * was using a slot goes on using it. Game Data > Save to Client (saveNow) saves right away.
  */
 const AutoSave = {
-    KEY: 'theaya.save.' + World.installation,             // (World.installation: 'local' or 'global', where this copy runs)
-    META: 'theaya.save.' + World.installation + '.meta',  // { savedAt, day, seed, difficulty, gameVersion, installation, slot, known, world?, fallen? (Despair) }
-    LEGACY: 'theaya.autosave',                            // this browser's save before slots (1.0.x): read when there's no new one, never written
-    LEGACY_META: 'theaya.autosave.meta',
+    // (World.installation: 'local' or 'global', where this copy runs; the beta's keys are its own: Channel.key)
+    KEY: Channel.key('theaya.save.' + World.installation),
+    META: Channel.key('theaya.save.' + World.installation) + '.meta',   // { savedAt, day, seed, difficulty, gameVersion, installation, slot, known, channel? ('beta'), world?, fallen? (Despair) }
+    LEGACY: Channel.beta ? null : 'theaya.autosave',                    // this browser's save before slots (1.0.x): read when there's no new one, never written
+    LEGACY_META: Channel.beta ? null : 'theaya.autosave.meta',
+    // the live game's keys, for the beta's Load list (it loads copies of the live save: liveMeta, copyLive)
+    LIVE: { key: 'theaya.save.' + World.installation, meta: 'theaya.save.' + World.installation + '.meta', legacy: 'theaya.autosave', legacyMeta: 'theaya.autosave.meta' },
     HIDE_GAP_MS: 10000,      // onHide skips a save this soon after the last one (pagehide right after leave())
     LEAVE_WAIT_MS: 8000,     // leave() waits at most this long for the slot's copy
     lastDay: null,           // the midnight count of the last tick: a different one means 00:00 passed
@@ -14087,8 +14251,8 @@ const AutoSave = {
     _newerWarned: false,
 
     /** A game is being played that can be saved (not the start menu, the tutorial, a save that failed to load, or a Despair
-     *  world that has fallen: its last save is the one made as it fell, Despair.die). */
-    can(){ return Theaya.ready && !Menu.active && SaveGame.canSave() && !Despair.over; },
+     *  world that has fallen: its last save is the one made as it fell, Despair.die; nor the beta before its door opens, BetaGate). */
+    can(){ return Theaya.ready && !Menu.active && SaveGame.canSave() && !Despair.over && !BetaGate.blocks(); },
 
     /** Every game tick (after the clock moves): in-game midnight (00:00) saves the game. */
     tick(){
@@ -14114,7 +14278,7 @@ const AutoSave = {
     metaOf(data){
         const d = data.despair;
         return { savedAt: data.savedAt, day: data.day, seed: data.seed, difficulty: data.difficulty, gameVersion: GAME_VERSION, installation: World.installation,
-                 world: d ? d.id : undefined, fallen: d && d.fallen ? d.fallen.day || 1 : undefined };
+                 channel: Channel.beta ? 'beta' : undefined, world: d ? d.id : undefined, fallen: d && d.fallen ? d.fallen.day || 1 : undefined };
     },
     /**
      * Saves the game being played now: in this browser, and in its online slot when it uses one. Returns { meta, slot
@@ -14166,15 +14330,32 @@ const AutoSave = {
     /** This browser's save meta (the one from before slots, marked legacy, when there's no new one), or null. fresh: read it again. */
     localMeta(fresh){
         if(this._local !== undefined && !fresh) return this._local;
-        const read = (key, metaKey, legacy) => {
-            try {
-                const m = JSON.parse(localStorage.getItem(metaKey) || 'null');
-                if(!m || !m.savedAt || !localStorage.getItem(key)) return null;
-                if(legacy) m.legacy = true;
-                return m;
-            } catch(e){ return null; }
-        };
-        return this._local = read(this.KEY, this.META, false) || read(this.LEGACY, this.LEGACY_META, true);
+        return this._local = this.readMeta(this.KEY, this.META, false) || (this.LEGACY ? this.readMeta(this.LEGACY, this.LEGACY_META, true) : null);
+    },
+    /** A save in this browser: its meta (legacy: the one from before slots, marked so), or null when there's none. */
+    readMeta(key, metaKey, legacy){
+        try {
+            const m = JSON.parse(localStorage.getItem(metaKey) || 'null');
+            if(!m || !m.savedAt || !localStorage.getItem(key)) return null;
+            if(legacy) m.legacy = true;
+            return m;
+        } catch(e){ return null; }
+    },
+    /** The beta: the live game's save in this browser (its meta; the one from before slots marked legacy), or null. */
+    liveMeta(){
+        const L = this.LIVE;
+        return this.readMeta(L.key, L.meta, false) || this.readMeta(L.legacy, L.legacyMeta, true);
+    },
+    /** The beta's Load list: loads a copy of the live game's save in this browser. The live save stays as it is: the copy
+     *  is a beta game, saved as the beta's (it uses no online slot until the player picks one). */
+    copyLive(){
+        const m = this.liveMeta();
+        if(!Channel.beta || !m || SaveSlots.problem(m)) return;
+        return SaveGame.loadBytes(() => {
+            const text = localStorage.getItem(m.legacy ? this.LIVE.legacy : this.LIVE.key);
+            if(!text) throw new Error('No live save in this browser');
+            return MALEngine_Encryption.fromBase64(text);
+        }, null, true);
     },
     /** This browser's save, as sealed bytes. */
     localBytes(){
@@ -14980,7 +15161,7 @@ const PadNav = {
     _cache: null,         // targets / groups of the last frame drawn (GameUI.regions is rebuilt every frame)
     /** A menu the controller can go through is open. */
     open(){
-        return !!(Menu.active || Despair.over || GameUI.paused || GameUI.choice || GameUI.wheel || GameUI.inventoryOpen || GameUI.station || GameUI.itemMenu || GameUI.confirmDelete);
+        return !!(Menu.active || Despair.over || BetaGate.blocks() || GameUI.paused || GameUI.choice || GameUI.wheel || GameUI.inventoryOpen || GameUI.station || GameUI.itemMenu || GameUI.confirmDelete);
     },
     on(){ return Pad.active && !Binds.listening && (this.hud || this.open()); },
     /** The backpack / a station is the menu on top (nothing over it: no pop-up, wheel, pause or level-up pick). */
@@ -16044,8 +16225,9 @@ window.addEventListener('pointerup', e => MobileFullscreen.release(e), true);
 window.addEventListener('pointercancel', () => { MobileFullscreen._down = null; }, true);
 /** Leaves the game for the home page (start menu / pause menu > Home Page): the whole page, the frame's holder too. */
 function goHome(){
-    if(PageShell){ PageShell.go('index.html'); return; }
-    window.location.href = 'index.html';
+    const url = Channel.url(Channel.id, 'index.html');   // (this version's home page: the beta's is its own, Channel)
+    if(PageShell){ PageShell.go(url); return; }
+    window.location.href = url;
 }
 
 /** The backpack on the hotbar's backpack button (MobileUI): centered on (cx, cy), about s across from the middle. */
@@ -18287,14 +18469,15 @@ const mobLayer = {
         if(!Theaya.ready) return;
         push();
         resetDrawModes();
-        // only the creatures in the render range are drawn (and their textures picked); the rest still move, think and fight (Mobs.tick)
+        // only the creatures in the render range are drawn (and their textures picked), and none in the dark of a cave
+        // (CaveCover.unseen); the rest still move, think and fight (Mobs.tick)
         const cam = World.camera;
         drawWindups();   // (under the creatures: where a slam is about to land)
         // (what the livestock happiness bars go by: Mobs.happyShown. Played by touch nothing is pointed at)
         const view = { pc: playerCell(), held: heldItem(), hover: MobileUI.hoverless() ? null : Mobs.nearPoint(mouse.x, mouse.y),
                        allExp: Settings.evolveBars() };   // (every evolution bar shows: Settings > Display)
         for(const m of Mobs.list){
-            if(!cam.inRenderRange(m.px, m.py, m.def.size * 2)) continue;
+            if(!cam.inRenderRange(m.px, m.py, m.def.size * 2) || CaveCover.unseen(m)) continue;
             drawMob(m, view);
         }
         // the creature you're fighting
@@ -18339,57 +18522,451 @@ function playerLightRadius(){
     return def && def.light && held.hasTag('light') ? Math.max(120, def.light * TORCH.heldLight / TORCH.light) : 120;
 }
 /**
- * The cave cover: the reverse of the outside fading while you're deep in a cave. From outside, a cave's inside is
- * almost black (CAVE_COVER, section 4: lighter at its mouth, darkest deep in), and only your own light sees into it,
- * within its radius. A torch, ore heart or lit station inside doesn't (nor does their glow), its zombies' eyes
- * don't glow through, and the cursor doesn't name what's hidden under it. Each cave is covered on its own
- * (CaveDepth.regionOf): walking into one lifts its cover (fading, CAVE_COVER.fade), walking out lays it back, and
- * every other cave stays covered. skyLayer._darkness draws it over everything else in the world.
+ * What stops light (LightReach; CAVE_COVER, LIGHT_LOOK): what creatures can't see through (blocksSight: rock, ore, ore
+ * hearts, walls, doors and plank blocks) and the solid soil (dirt, gravel and clay walls). Glass, fences and gates,
+ * stations, campfires, plants and loose sand let it through.
+ */
+const blocksLight = def => !!def && (blocksSight(def) || (def.kind === 'soil' && def.solid !== false));
+/**
+ * The cells a light reaches (its light: LightMap; which lights show: CaveCover): from its cell outward, cell by cell
+ * through what doesn't stop light (blocksLight), at most ceil(r / HEX_W) steps and only to cells whose middle is within
+ * r of its own cell's. A cell that stops light is reached (the face of the rock) but passes nothing on; the light's own
+ * cell always passes it on (an ore heart in the rock). So a light fills the tunnel or room it's in and lights the faces
+ * of the rock around it, never what's behind them.
+ * LightReach.of(cell, r) -> { has (a Set of the cells), cells (the same, as an array), region (its cell's cave, -1 =
+ * none), outside (it shows from outside its cave: it isn't in one, or it reaches an open cell out of the caves within
+ * CAVE_COVER.out of its radius) } (CaveCover.inSpace keeps on it whether it falls in the space you're in). Kept until a
+ * block changes (Theaya.blockGen) or the caves do (CaveDepth).
+ */
+const LightReach = {
+    memo: new Map(), gen: -1, caves: null,
+    cx: null, cy: null, nb: null,   // every cell's middle (world px) and its 6 neighbours (-1: off the map), made once
+    grid(){
+        if(this.nb) return;
+        const N = MAP_COLS * MAP_ROWS, zone = Theaya.zone;
+        this.cx = new Float32Array(N); this.cy = new Float32Array(N); this.nb = new Int32Array(N * 6).fill(-1);
+        for(let i = 0; i < N; i++){
+            const { x, y } = cellXY(i), p = zone.toWorld(x, y);
+            this.cx[i] = p.x; this.cy[i] = p.y;
+            zone.neighbors(x, y).forEach((n, k) => { if(k < 6) this.nb[i * 6 + k] = cellIndex(n.x, n.y); });
+        }
+    },
+    /** Does cell i's block stop light? */
+    stops(i){ const b = Theaya.blocks[i]; return !!b && blocksLight(Blocks.get(b.id)); },
+    /** Forget the reaches worked out before a block or the caves changed. */
+    fresh(){
+        this.grid();
+        CaveDepth.at(0);   // (the caves worked out)
+        if(this.gen === Theaya.blockGen && this.caves === CaveDepth.region && this.memo.size < 800) return;
+        this.memo.clear(); this.gen = Theaya.blockGen; this.caves = CaveDepth.region;
+    },
+    of(cell, r){
+        this.fresh();
+        const key = cell * 4096 + Math.round(r);
+        let R = this.memo.get(key);
+        if(!R){ R = this.search(cell, r); this.memo.set(key, R); }
+        return R;
+    },
+    search(cell, r){
+        const steps = Math.ceil(r / HEX_W), far = (r + 0.5) ** 2, near = (r * CAVE_COVER.out) ** 2;   // (+ 0.5: a cell right at r counts)
+        const x0 = this.cx[cell], y0 = this.cy[cell], region = CaveDepth.regionOf(cell);
+        const has = new Set([cell]), list = [cell], depth = [0];
+        let outside = region < 0;
+        for(let q = 0; q < list.length; q++){
+            const i = list[q];
+            if(depth[q] >= steps || (q > 0 && this.stops(i))) continue;   // as far as it goes / a face: lit, but the light stops there
+            for(let k = 0; k < 6; k++){
+                const j = this.nb[i * 6 + k];
+                if(j < 0 || has.has(j)) continue;
+                const dx = this.cx[j] - x0, dy = this.cy[j] - y0, d2 = dx * dx + dy * dy;
+                if(d2 > far) continue;
+                has.add(j); list.push(j); depth.push(depth[q] + 1);
+                if(!outside && d2 <= near && CaveDepth.regionOf(j) < 0 && !this.stops(j)) outside = true;
+            }
+        }
+        return { has, cells: list, region, outside };
+    },
+};
+/**
+ * The sun at the caves' mouths (CaveCover): by day (strength() at least CAVE_COVER.sunAt) it lights the very edge of a
+ * cave where it opens: the cave cells next to an open cell outside the caves that has an open cave cell beside it (the
+ * mouth's first cells in and the rock beside them), as far in as CAVE_COVER.sun: half a cell, the half of each that
+ * faces the outside (with CAVE_COVER.sun above 1 it goes on in, cell by cell, not through rock), seen from inside and
+ * outside alike. Where it falls they get the sky's light, as the outside does (LightMap: a cell it lights only part of
+ * is lit pixel by pixel, sunPixel). list(): those cells, with their `sides` (the cells the sun comes in from) and
+ * part(i) (how much of the cell it lights), kept until a block changes or the caves do.
+ */
+const CaveSun = {
+    gen: -1, caves: null, at: -1, cells: [],   // (list(): the cells, and the blocks, caves and CAVE_COVER.sun they're from)
+    steps: null,    // cell -> how many cells in it is (1: next to the outside), for the cells in list()
+    sides: null,    // cell -> the neighbours the sun comes into it from (bit k: LightReach.nb[cell * 6 + k])
+    list(){
+        LightReach.fresh();
+        if(this.gen === Theaya.blockGen && this.caves === CaveDepth.region && this.at === CAVE_COVER.sun) return this.cells;
+        this.gen = Theaya.blockGen; this.caves = CaveDepth.region; this.at = CAVE_COVER.sun;
+        const N = MAP_COLS * MAP_ROWS, nb = LightReach.nb, out = [];
+        const steps = this.steps = new Int8Array(N), sides = this.sides = new Uint8Array(N);
+        const cave = j => j >= 0 && CaveDepth.regionOf(j) >= 0;
+        const from = (j, i) => { for(let k = 0; k < 6; k++) if(nb[j * 6 + k] === i) sides[j] |= 1 << k; };   // (the sun comes into j from i)
+        for(let i = 0; i < N; i++){
+            if(cave(i) || LightReach.stops(i)) continue;   // an open cell outside the caves...
+            let mouth = false;
+            for(let k = 0; k < 6 && !mouth; k++){ const j = nb[i * 6 + k]; mouth = cave(j) && !LightReach.stops(j); }
+            if(!mouth) continue;   // ...at a cave's mouth (an open cave cell beside it): the cave cells next to it are lit, from its side
+            for(let k = 0; k < 6; k++){
+                const j = nb[i * 6 + k];
+                if(!cave(j)) continue;
+                if(!steps[j]){ steps[j] = 1; out.push(j); }
+                from(j, i);
+            }
+        }
+        for(let q = 0; q < out.length; q++){   // (further in, while CAVE_COVER.sun lets it)
+            const i = out[q];
+            if(steps[i] >= CAVE_COVER.sun || LightReach.stops(i)) continue;
+            for(let k = 0; k < 6; k++){
+                const j = nb[i * 6 + k];
+                if(!cave(j)) continue;
+                if(!steps[j]){ steps[j] = steps[i] + 1; out.push(j); }
+                if(steps[j] === steps[i] + 1) from(j, i);
+            }
+        }
+        return this.cells = out;
+    },
+    /** How much of sun cell i (one of list()'s) the sun lights: 0..1 of a cell, from the sides it comes in from. */
+    part(i){ return Math.min(1, CAVE_COVER.sun - this.steps[i] + 1); },
+    /** 0..1: how strong the sun is at the openings now (the daylight outside: none at night, less in a storm). */
+    strength(){ return Clock.light() * (1 - Weather.darkness()); },
+};
+/**
+ * Seeing in caves (CAVE_COVER, section 4): a cave is pitch black but for what's lit, from inside it and from outside
+ * alike. A cave cell (not a foundation: it shows only itself) gets no light from the sky (LightMap), only from these,
+ * each only as far as it reaches (LightReach: not through rock or walls):
+ *   - your own light, always;
+ *   - in a cave, the lights whose light falls in the tunnel or room you're in (`space`: the cave cells joined to yours
+ *     through what doesn't stop light; standing in a doorway, the rooms on both sides of it): its own lights, and a
+ *     light outside shining in. No other light shows, outside the caves or in them;
+ *   - out of the caves, every light outside them and a cave light whose light comes out of its cave (LightReach's
+ *     `outside`); no other cave light;
+ *   - by day, the sun at the caves' mouths (CaveSun), wherever you are.
+ * A light that starts or stops showing (as you come into or leave its tunnel or room, or a cave) fades in or out
+ * (`shows`, kept per light by its cell; CAVE_COVER.fade).
+ * Nothing in the dark shows: mobLayer doesn't draw a creature in it (unseen), its zombies' eyes don't glow through
+ * (hidden) and the cursor doesn't name what's under it. LightMap tells it how much light every cell on screen had
+ * (`see`, before the blur): less than LIGHT_LOOK.see is the dark.
  */
 const CaveCover = {
-    region: -1,     // the cave you're in, or were last in
-    open: 0,        // 0 (covered) .. 1 (lifted): that cave's cover
-    started: false, lastT: 0,
-    /** Once a frame (skyLayer._darkness): follow the cave you're in. */
+    space: null,    // cell -> the number of the last space found holding it (spaceId: the one you're in)
+    spaceId: 0,     // the space you're in (0: you're not in a cave)
+    spaces: 0, spaceFrom: -1, spaceGen: -1, spaceCaves: null,   // (how many were found; where yours was found from, when)
+    shown: null,    // a light's cell -> how much it showed (0..1) on frame shownAt[cell]
+    shownAt: null,
+    frame: 1, step: 1, started: false, lastT: 0,   // (frames drawn; how far a fade moves this frame)
+    on: false,      // were there covered cave cells on screen on the last frame drawn?
+    level: null,    // cell -> its light on frame levelAt[cell] (0..1: its brightest color; LightMap, the cells on screen)
+    levelAt: null,
+    sunAt: null,    // cell -> the frame the sun lit it (a covered cave cell at a mouth: CaveSun)
+    /** Cell i has this much light (0..1) this frame (LightMap). */
+    see(i, v){ this.level[i] = v; this.levelAt[i] = this.frame; },
+    /** The sun lights cell i this frame (if it's a covered one). */
+    sun(i){ if(this.covers(i)) this.sunAt[i] = this.frame; },
+    /** Does the sun light cell i this frame? */
+    sunny(i){ return this.sunAt[i] === this.frame; },
+    /** Did cell i have more light than `min` on the last frame drawn? */
+    lit(i, min){ return !!this.levelAt && this.levelAt[i] === this.frame && this.level[i] > min; },
+    /** Once a frame (skyLayer._darkness): this frame's fade step, and the space you're in. */
     update(){
-        const pc = playerCell(), r = pc ? CaveDepth.regionOf(cellIndex(pc.x, pc.y)) : -1, now = performance.now();
-        if(r >= 0 && r !== this.region){ this.region = r; this.open = this.started ? 0 : 1; }   // another cave: its cover starts down (in at once on the first frame)
-        const target = r >= 0 && r === this.region ? 1 : 0;
-        const frames = this.started ? Math.min(60, (now - this.lastT) / (1000 / 60)) : 60;   // (60 fps frames since the last one)
-        this.open += (target - this.open) * (1 - Math.pow(1 - CAVE_COVER.fade, frames));
-        this.lastT = now;
-        if(Math.abs(target - this.open) < 0.005) this.open = target;
-        this.started = true;
+        if(!this.level){ const N = MAP_COLS * MAP_ROWS; this.level = new Float32Array(N); this.levelAt = new Int32Array(N); this.sunAt = new Int32Array(N); }
+        const now = performance.now(), frames = this.started ? Math.min(60, (now - this.lastT) / (1000 / 60)) : 60;   // (60 fps frames since the last one)
+        this.step = 1 - Math.pow(1 - CAVE_COVER.fade, frames);
+        this.lastT = now; this.started = true; this.frame++;
+        const pc = playerCell(), i = pc ? cellIndex(pc.x, pc.y) : -1;
+        if(i < 0 || CaveDepth.regionOf(i) < 0){ this.spaceId = 0; return; }
+        const same = this.spaceId && this.space[i] === this.spaceId && this.spaceGen === Theaya.blockGen && this.spaceCaves === CaveDepth.region
+            && (i === this.spaceFrom || !LightReach.stops(this.spaceFrom));   // (found from a doorway it holds both rooms: stepping into one finds it alone)
+        if(!same) this.findSpace(i);
     },
-    /** 0..1: how covered cave cell i is (0 off the caves, on a foundation, and in the cave you're in). */
-    k(i){
-        if(Theaya.foundations.has(i)) return 0;   // a foundation shows nothing of the cave it was laid in
-        const r = CaveDepth.regionOf(i);
-        return r < 0 ? 0 : r === this.region ? 1 - this.open : 1;
+    /** The space you're in from cell `from`: the cave cells joined to it through what doesn't stop light (LightReach.stops;
+     *  `from` itself always passes it on, so a doorway joins the rooms on both sides). */
+    findSpace(from){
+        LightReach.grid();
+        const nb = LightReach.nb;
+        if(!this.space) this.space = new Int32Array(MAP_COLS * MAP_ROWS);
+        const sp = this.space, id = this.spaceId = ++this.spaces, q = [from];
+        sp[from] = id;
+        for(let k = 0; k < q.length; k++){
+            const c = q[k];
+            for(let n = 0; n < 6; n++){
+                const j = nb[c * 6 + n];
+                if(j < 0 || sp[j] === id || CaveDepth.regionOf(j) < 0 || LightReach.stops(j)) continue;
+                sp[j] = id; q.push(j);
+            }
+        }
+        this.spaceFrom = from; this.spaceGen = Theaya.blockGen; this.spaceCaves = CaveDepth.region;
     },
-    /** How dark cell i's cover is when it's fully down: CAVE_COVER.edge at a cave's mouth .. deep inside. */
-    dark(i){
-        const t = Math.max(0, Math.min(1, (CaveDepth.shade(i) - CaveDepth.edge) / (1 - CaveDepth.edge)));
-        return CAVE_COVER.edge + (CAVE_COVER.deep - CAVE_COVER.edge) * t;
+    /** Does a light's reach (LightReach) fall in the space you're in? (kept on the reach, per space) */
+    inSpace(R){
+        if(R.space !== this.spaceId){
+            R.space = this.spaceId; R.inSpace = false;
+            for(const c of R.cells) if(this.space[c] === this.spaceId){ R.inSpace = true; break; }
+        }
+        return R.inSpace;
     },
-    /** Is world point (x, y) hidden under the cover (a covered cave cell out of your own light)? */
+    /** 1 if light L (skyLayer._darkness's: `own`, `cave`, `reach`) should show from where you are, else 0 (see the list above). */
+    wants(L){
+        if(L.own) return 1;
+        if(this.spaceId) return L.reach && this.inSpace(L.reach) ? 1 : 0;
+        return !L.cave || (L.reach && L.reach.outside) ? 1 : 0;
+    },
+    /** 0..1: how much light L shows this frame, easing toward wants(L) (CAVE_COVER.fade). A light that wasn't drawn on the
+     *  last frame (just placed or lit, or come on screen) starts where it should be. */
+    shows(L){
+        const want = this.wants(L);
+        if(L.own || L.cell < 0) return want;
+        if(!this.shown){ const N = MAP_COLS * MAP_ROWS; this.shown = new Float32Array(N); this.shownAt = new Int32Array(N); }
+        const c = L.cell, at = this.shownAt[c];
+        if(at === this.frame) return this.shown[c];   // (a second light on the same cell goes with the first)
+        let v = at === this.frame - 1 ? this.shown[c] : want;
+        v += (want - v) * this.step;
+        if(Math.abs(want - v) < 0.005) v = want;
+        this.shown[c] = v; this.shownAt[c] = this.frame;
+        return v;
+    },
+    /** Is cell i covered by the dark (a cave cell, not a foundation)? */
+    covers(i){ return CaveDepth.regionOf(i) >= 0 && !isFoundation(i); },
+    /** Is world point (x, y) in the dark: on a covered cave cell with less light than LIGHT_LOOK.see on the last frame? */
     hidden(x, y){
         const c = Theaya.zone.toCell(x, y);
-        if(!c || this.k(cellIndex(c.x, c.y)) < 0.5) return false;
-        const p = player.transform.position;
-        return Math.hypot(x - p.x, y - p.y) > playerLightRadius() * 0.85;   // (the light's soft edge)
+        if(!c || !this.on) return false;
+        const i = cellIndex(c.x, c.y);
+        return this.covers(i) && !this.lit(i, LIGHT_LOOK.see);
+    },
+    /** Is creature m in the dark: on a covered cave cell that no light of the last frame lit, nor any cell next to it? (mobLayer doesn't draw it) */
+    unseen(m){
+        if(!this.on) return false;
+        const c = Theaya.zone.toCell(m.px, m.py);
+        if(!c) return false;
+        const i = cellIndex(c.x, c.y);
+        if(!this.covers(i) || this.lit(i, 0.005)) return false;
+        for(let k = 0; k < 6; k++){ const j = LightReach.nb[i * 6 + k]; if(j >= 0 && this.lit(j, 0.005)) return false; }
+        return true;
+    },
+};
+/**
+ * The light over the world (how it looks: LIGHT_LOOK, section 4; drawn by skyLayer._darkness). Every cell on screen gets
+ * its light (`light`: r, g, b): the sky's (the day's, going toward the moonlit night as it gets dark; none on a cave
+ * cell but the sun's at its mouths, CaveCover; the outside fades while you're deep in a cave) plus that of each light
+ * that shows, fading with the distance from it out to LIGHT_LOOK.reach times its radius, cell by cell (LightReach). That
+ * goes into a small image, one pixel every LIGHT_LOOK.px world px, which is blurred, stretched over the world and
+ * multiplied into it: black where there's no light, tinted by the light where there is, soft from cell to cell.
+ * The image's pixels sit on a grid fixed in the world, so a cell covers the same pixels every frame and nothing shimmers
+ * as the view moves: `rows` keeps which cell each pixel of the grid is in, a row at a time, worked out the first time
+ * the row is drawn. The blur lays the image over itself shifted (a 5-wide box, then 1-2-1, across and down), so it
+ * needs no canvas filter (Safari may have none). The glow of fires and crystals goes on the world before it's
+ * multiplied, so it shows only where their light is. A cave cell the sun lights only part of (CaveSun.part: the half
+ * facing the outside) gets the sky's light pixel by pixel, only on that part (sunPixel).
+ */
+const LightMap = {
+    U: 0, gx0: 0, gy0: 0, cols: 0, nrows: 0, rows: null,   // the grid: U world px a pixel, its first column and row, its size, its rows
+    xmin: 0, y0: 0, dx: 0, dy: 0,   // (where the cells' columns and rows start, and how far apart they are)
+    light: null, pix: null,         // cell -> its light this frame (r, g, b) and that as an RGBA pixel (the cells under the image; 0: one
+                                    // the sun lights only part of, worked out pixel by pixel: sunPixel)
+    sunPix: null,                   // such a cell -> its pixel without the sun (cell * 2) and with it (cell * 2 + 1)
+    a: null, b: null,               // the two small canvases the image is drawn and blurred in ({ cv, ctx })
+    img: null, data: null,          // the ImageData written into it, and its pixels as Uint32s
+    little: true,                   // (the platform's byte order: how a pixel's RGBA packs into a Uint32)
+    MARGIN: 6,                      // pixels past the view's edges, for the blur
+    BOX: [[-1, 1 / 2], [1, 1 / 3], [-2, 1 / 4], [2, 1 / 5]],   // the blur's passes: after a plain copy, the image laid over
+    TENT: [[-1, 1 / 3], [1, 1 / 4]],                         // shifted by this many pixels at this alpha (a 5-wide box, then 1-2-1)
+    /** The grid and the buffers, made once. */
+    setup(){
+        if(this.rows) return;
+        LightReach.grid();
+        const cx = LightReach.cx, cy = LightReach.cy, N = MAP_COLS * MAP_ROWS, U = this.U = LIGHT_LOOK.px;
+        let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+        for(let i = 0; i < N; i++){ l = Math.min(l, cx[i]); r = Math.max(r, cx[i]); t = Math.min(t, cy[i]); b = Math.max(b, cy[i]); }
+        this.gx0 = Math.floor((l - HEX_W) / U); this.cols = Math.ceil((r + HEX_W) / U) - this.gx0;
+        this.gy0 = Math.floor((t - HEX_H) / U); this.nrows = Math.ceil((b + HEX_H) / U) - this.gy0;
+        this.rows = new Array(this.nrows).fill(null);
+        this.xmin = Math.min(cx[0], cx[MAP_COLS]); this.y0 = cy[0]; this.dx = cx[1] - cx[0]; this.dy = cy[MAP_COLS] - cy[0];
+        this.light = new Float32Array(N * 3); this.pix = new Uint32Array(N); this.sunPix = new Uint32Array(N * 2);
+        this.little = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+        const canvas = () => { const cv = document.createElement('canvas'); return { cv, ctx: cv.getContext('2d') }; };
+        this.a = canvas(); this.b = canvas();
+    },
+    /** Grid row r: the cell each of its pixels is in (the nearest middle, if it's inside that cell's hex; else -1: off the map). */
+    row(r){
+        let R = this.rows[r];
+        if(R) return R;
+        R = this.rows[r] = new Int32Array(this.cols);
+        const cx = LightReach.cx, cy = LightReach.cy, U = this.U, y = (this.gy0 + r + 0.5) * U, ry = Math.round((y - this.y0) / this.dy);
+        const hw = HEX_W / 2 + 0.5, hh = HEX_H / 2 + 0.5, slope = HEX_H / (2 * HEX_W);
+        for(let k = 0; k < this.cols; k++){
+            const x = (this.gx0 + k + 0.5) * U;
+            let best = -1, bd = Infinity;
+            for(let yy = Math.max(0, ry - 1); yy <= Math.min(MAP_ROWS - 1, ry + 1); yy++){
+                const first = yy * MAP_COLS, c0 = Math.round((x - cx[first]) / this.dx);
+                for(let xx = Math.max(0, c0 - 1); xx <= Math.min(MAP_COLS - 1, c0 + 1); xx++){
+                    const i = first + xx, ex = x - cx[i], ey = y - cy[i], d = ex * ex + ey * ey;
+                    if(d < bd){ bd = d; best = i; }
+                }
+            }
+            if(best >= 0){
+                const ex = Math.abs(x - cx[best]), ey = Math.abs(y - cy[best]);
+                if(ex > hw || ey > hh - ex * slope) best = -1;
+            }
+            R[k] = best;
+        }
+        return R;
+    },
+    /** This frame's image: its pixels on the grid (gx, gy, w, h: the view and MARGIN more around it; the same size every
+     *  frame for a view's size), the world rect they cover (left, top, right, bottom), the cells under it (x0..x1,
+     *  y0..y1; none when x0 > x1) and the camera (canvas px = world px * s + o). */
+    view(){
+        this.setup();
+        const cam = World.camera, o = cam.toScreen(0, 0), s = cam.toScreen(1, 0).x - o.x, U = this.U, M = this.MARGIN;
+        const w = Math.ceil(width / s / U) + 2 * M + 1, h = Math.ceil(height / s / U) + 2 * M + 1;
+        const gx = Math.floor(-o.x / s / U) - M, gy = Math.floor(-o.y / s / U) - M;
+        const left = gx * U, top = gy * U, right = (gx + w) * U, bottom = (gy + h) * U;
+        const clampX = v => Math.max(0, Math.min(MAP_COLS - 1, v)), clampY = v => Math.max(0, Math.min(MAP_ROWS - 1, v));
+        let x0 = clampX(Math.floor((left - this.xmin) / this.dx) - 2), x1 = clampX(Math.ceil((right - this.xmin) / this.dx) + 2);
+        let y0 = clampY(Math.floor((top - this.y0) / this.dy) - 2), y1 = clampY(Math.ceil((bottom - this.y0) / this.dy) + 2);
+        if(right < this.xmin - HEX_W || left > this.xmin + MAP_COLS * this.dx + HEX_W || bottom < this.y0 - HEX_H || top > this.y0 + MAP_ROWS * this.dy + HEX_H){ x0 = 1; x1 = 0; y0 = 1; y1 = 0; }   // (not over the map at all)
+        return { gx, gy, w, h, left, top, right, bottom, x0, x1, y0, y1, o, s };
+    },
+    /** A light's color and strength (LIGHT_LOOK) by its kind, or its accent color, paled; a fire's flickers (L.fl). */
+    look(L){
+        const LK = LIGHT_LOOK, kind = L.tint ? 'accent' : L.own && !L.warm ? 'own' : L.kind;
+        L.col = L.tint ? this.paled(L.tint) : LK.colors[kind] || LK.colors.machine;
+        L.str = (LK.strength[kind] ?? 1) * (L.fl || 1);
+    },
+    /** An accent color as a light's: 70% it and 30% white, its brightest channel 1. */
+    paled: (() => {
+        const memo = new Map();
+        return hex => {
+            let c = memo.get(hex);
+            if(!c){
+                const p = color(hex), r = red(p) / 255 * 0.7 + 0.3, g = green(p) / 255 * 0.7 + 0.3, b = blue(p) / 255 * 0.7 + 0.3, m = Math.max(r, g, b);
+                memo.set(hex, c = [r / m, g / m, b / m]);
+            }
+            return c;
+        };
+    })(),
+    /** Light the cells under image V (dark: the sky's darkness, outDark: the outside's while you're in a cave; the lights
+     *  with their `vis`, `col` and `str`), tell CaveCover how lit each is, and draw it over the world (the glows first). */
+    draw(V, lights, dark, outDark){
+        const LK = LIGHT_LOOK, L3 = this.light, pix = this.pix, cx = LightReach.cx, cy = LightReach.cy, biome = Theaya.biome;
+        // the sky's light: toward the moonlit night as it gets dark (and darker in a storm at night); the outside fades
+        // while you're deep in a cave (outF); a cave cell gets none but where the sun comes in at its mouths
+        const nk = Math.min(1, dark / 0.74), deep = 1 - Math.max(0, dark - 0.74) * 2;
+        const ar = (1 + (LK.night[0] - 1) * nk) * deep, ag = (1 + (LK.night[1] - 1) * nk) * deep, ab = (1 + (LK.night[2] - 1) * nk) * deep;
+        const outF = dark < 0.999 ? Math.min(1, Math.max(0, (1 - outDark) / (1 - dark))) : 0;
+        const sky = i => CaveCover.covers(i) ? (CaveCover.sunny(i) ? outF : 0) : biome[i] === 'cave' ? 1 : outF;   // (a foundation laid in a cave: no fading, as on any foundation)
+        const part = i => CaveCover.sunny(i) && CaveSun.part(i) < 1;   // (a cell the sun lights only part of: its light goes on per pixel)
+        for(let y = V.y0; y <= V.y1; y++) for(let i = y * MAP_COLS + V.x0, e = y * MAP_COLS + V.x1; i <= e; i++){
+            const f = part(i) ? 0 : sky(i), k = i * 3;
+            L3[k] = ar * f; L3[k + 1] = ag * f; L3[k + 2] = ab * f;
+        }
+        // each light that shows, fading out with the distance from it (to LIGHT_LOOK.reach times its radius)
+        for(const L of lights){
+            if(!(L.vis > 0.005) || L.cell < 0) continue;
+            const rr = L.base * LK.reach, R = LightReach.of(L.cell, rr), c = L.col, s = L.str * L.vis;
+            for(const i of R.cells){
+                const x = i % MAP_COLS, y = (i - x) / MAP_COLS;
+                if(x < V.x0 || x > V.x1 || y < V.y0 || y > V.y1) continue;
+                const ex = cx[i] - L.x, ey = cy[i] - L.y, t2 = (ex * ex + ey * ey) / (rr * rr);
+                if(t2 >= 1) continue;
+                const f = (1 - t2) * (1 - t2) * s, k = i * 3;
+                L3[k] += c[0] * f; L3[k + 1] += c[1] * f; L3[k + 2] += c[2] * f;
+            }
+        }
+        // as pixels; and how lit each cell is (CaveCover: what can be seen in the dark)
+        const byte = v => v >= 1 ? 255 : v <= 0 ? 0 : (v * 255 + 0.5) | 0;
+        const pack = this.little ? (r, g, b) => 0xff000000 | b << 16 | g << 8 | r : (r, g, b) => r << 24 | g << 16 | b << 8 | 0xff;
+        const sr = ar * outF, sg = ag * outF, sb = ab * outF, SP = this.sunPix;   // (the outside's light: the sun's where it comes in)
+        for(let y = V.y0; y <= V.y1; y++) for(let i = y * MAP_COLS + V.x0, e = y * MAP_COLS + V.x1; i <= e; i++){
+            const k = i * 3, r = L3[k], g = L3[k + 1], b = L3[k + 2];
+            if(part(i)){   // (its pixel without the sun and with it: sunPixel picks one for each of the image's pixels; seen by its lit part)
+                SP[i * 2] = pack(byte(r), byte(g), byte(b)); SP[i * 2 + 1] = pack(byte(r + sr), byte(g + sg), byte(b + sb));
+                pix[i] = 0;
+                CaveCover.see(i, Math.min(1, Math.max(r + sr, g + sg, b + sb)));
+                continue;
+            }
+            pix[i] = pack(byte(r), byte(g), byte(b));
+            CaveCover.see(i, Math.min(1, Math.max(r, g, b)));
+        }
+        const off = pack(byte(sr), byte(sg), byte(sb));   // (off the map: the outside's light)
+        // the image (on the grid), then blurred: across and down
+        const W = V.w, H = V.h, A = this.a, B = this.b;
+        if(A.cv.width !== W || A.cv.height !== H){
+            for(const C of [A, B]){ C.cv.width = W; C.cv.height = H; }
+            this.img = A.ctx.createImageData(W, H); this.data = new Uint32Array(this.img.data.buffer);
+        }
+        const data = this.data, U = this.U, k0 = V.gx - this.gx0, lo = Math.max(0, -k0), hi = Math.min(W, this.cols - k0);
+        for(let r = 0, p = 0; r < H; r++, p += W){
+            const gr = V.gy - this.gy0 + r;
+            if(gr < 0 || gr >= this.nrows || hi <= lo){ data.fill(off, p, p + W); continue; }
+            const row = this.row(gr), y = (V.gy + r + 0.5) * U;
+            if(lo > 0) data.fill(off, p, p + lo);
+            for(let k = lo; k < hi; k++){
+                const c = row[k0 + k], v = c >= 0 ? pix[c] : off;
+                data[p + k] = v !== 0 ? v : this.sunPixel(c, (V.gx + k + 0.5) * U, y);
+            }
+            if(hi < W) data.fill(off, p + hi, p + W);
+        }
+        A.ctx.putImageData(this.img, 0, 0);
+        this.pass(A, B, 1, 0, this.BOX); this.pass(B, A, 0, 1, this.BOX);
+        this.pass(A, B, 1, 0, this.TENT); this.pass(B, A, 0, 1, this.TENT);
+        // on the world (world px: resetMatrix left canvas px): the glow of fires and crystals where it's dark (round; under
+        // the light, so it shows only in theirs), then the world multiplied by the light, stretched smooth over it
+        const dc = drawingContext, nightLum = (LK.night[0] + LK.night[1] + LK.night[2]) / 3, skyLum = (ar + ag + ab) / 3;
+        dc.save();
+        dc.translate(V.o.x, V.o.y); dc.scale(V.s, V.s);
+        dc.globalCompositeOperation = 'lighter';
+        for(const L of lights){
+            if(!(L.vis > 0.005) || !(L.warm || L.tint) || L.cell < 0) continue;
+            const gk = Math.min(1, Math.max(0, (1 - skyLum * sky(L.cell)) / (1 - nightLum)));   // (how dark it is where it stands: none by day)
+            const a = LK.glow.alpha * L.vis * gk, gr = L.base * LK.glow.size;
+            if(a < 0.004 || L.x + gr < V.left || L.x - gr > V.right || L.y + gr < V.top || L.y - gr > V.bottom) continue;
+            const c = L.col, g = dc.createRadialGradient(L.x, L.y, 0, L.x, L.y, gr);
+            g.addColorStop(0, `rgba(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)},${a.toFixed(3)})`);
+            g.addColorStop(1, 'rgba(0,0,0,0)');
+            dc.fillStyle = g; dc.beginPath(); dc.arc(L.x, L.y, gr, 0, Math.PI * 2); dc.fill();
+        }
+        dc.globalCompositeOperation = 'multiply'; dc.globalAlpha = 1;
+        dc.imageSmoothingEnabled = true; dc.imageSmoothingQuality = 'low';   // the image is blurred already: plain bilinear looks the same
+        dc.drawImage(A.cv, 0, 0, W, H, V.left, V.top, W * U, H * U);
+        dc.restore();
+    },
+    /** The image's pixel at world point (x, y), in cell c that the sun lights only part of (CaveSun.part): with the sun
+     *  where it's within that part of a cell from a side the sun comes in from (CaveSun.sides), else without it. */
+    sunPixel(c, x, y){
+        const cx = LightReach.cx, cy = LightReach.cy, nb = LightReach.nb, m = CaveSun.sides[c], ex = x - cx[c], ey = y - cy[c];
+        const t = 0.5 - CaveSun.part(c);   // (how far toward a side, as a share of the step to the cell there: its edge is at 0.5)
+        for(let k = 0; k < 6; k++){
+            if(!(m >> k & 1)) continue;
+            const j = nb[c * 6 + k], dx = cx[j] - cx[c], dy = cy[j] - cy[c];
+            if(ex * dx + ey * dy >= (dx * dx + dy * dy) * t) return this.sunPix[c * 2 + 1];
+        }
+        return this.sunPix[c * 2];
+    },
+    /** One blur pass, src onto dst: a plain copy, then each [shift, alpha] of taps laid over it along (ux, uy). */
+    pass(src, dst, ux, uy, taps){
+        const c = dst.ctx;
+        c.globalAlpha = 1; c.globalCompositeOperation = 'copy'; c.drawImage(src.cv, 0, 0);
+        c.globalCompositeOperation = 'source-over';
+        for(const [d, a] of taps){ c.globalAlpha = a; c.drawImage(src.cv, d * ux, d * uy); }
+        c.globalAlpha = 1;
     },
 };
 
 /**
- * Sky layer (screen space, over the world, under the HUD): rain / snow / hail,
- * lightning, drought haze, and the day / night darkness with light around the
- * player and lit forges, then the cave cover (CaveCover) over caves you're not in.
+ * Sky layer (screen space, over the world, under the HUD): rain / snow / hail, lightning, drought haze, and the light
+ * (LightMap): the world multiplied by every cell's light, the day's or the moonlit night's plus the lights', black in the
+ * caves but for what's lit in them (CaveCover).
  */
 const modp = (a, m) => ((a % m) + m) % m;
 const skyLayer = {
     id: 'theaya_sky', scenes: [SCENE_ID], layer: 500, deleted: false, tags: [],
-    gfx: null,
     render(){
         if(!Theaya.ready) return;
         push();
@@ -18477,115 +19054,70 @@ const skyLayer = {
         }
         return out;
     },
+    /**
+     * The light (LightMap): the world multiplied by every cell's light, the sky's plus that of the lights that show from
+     * where you are (CaveCover), soft from cell to cell: black in the caves but for what's lit in them, and while you're
+     * in a cave the outside fades (darker the deeper you are, and back as you leave). In broad day with no cave in sight
+     * it changes nothing, so nothing is drawn.
+     */
     _darkness(){
-        const pcD = playerCell(), iD = pcD ? cellIndex(pcD.x, pcD.y) : -1, inCaveD = iD >= 0 && Theaya.biome[iD] === 'cave' && !isFoundation(iD);
+        const pcD = playerCell(), iD = pcD ? cellIndex(pcD.x, pcD.y) : -1, inCave = iD >= 0 && Theaya.biome[iD] === 'cave', inCaveD = inCave && !isFoundation(iD);
         const dark = Math.min(0.82, (1 - Clock.light()) * 0.74 + (inCaveD ? 0 : Weather.darkness()));   // storm clouds don't darken a cave (a foundation laid in one: they do, as on any foundation)
-        // caves stay dark in daytime too: find the cave cells on screen
-        const zone = Theaya.zone, cam = World.camera.getBounds(HEX_W), caves = [], outside = [];
         // standing in a cave: the world outside it fades toward black, more the deeper in you are (and fades back in when you leave)
-        const pc = playerCell(), inCave = !!(pc && Theaya.biome[cellIndex(pc.x, pc.y)] === 'cave');
-        const caveTarget = inCave ? CaveDepth.shade(cellIndex(pc.x, pc.y)) : 0;
+        const caveTarget = inCave ? CaveDepth.shade(iD) : 0;
         this.caveK = (this.caveK || 0) + (caveTarget - (this.caveK || 0)) * 0.12;
         if(!inCave && this.caveK < 0.01) this.caveK = 0;
         const outK = this.caveK, outDark = Math.max(dark, CAVE_OUTSIDE_DARKNESS * outK);
         CaveCover.update();
-        const covered = [];   // cave cells under the cave cover (caves you're not in): { x, y, a }
-        {
-            const a = zone.toCell(cam.left, cam.top), b = zone.toCell(cam.right, cam.bottom);
-            const x0 = Math.max(0, (a ? a.x : 0) - 1), y0 = Math.max(0, (a ? a.y : 0) - 1);
-            const x1 = Math.min(MAP_COLS - 1, (b ? b.x : MAP_COLS - 1) + 1), y1 = Math.min(MAP_ROWS - 1, (b ? b.y : MAP_ROWS - 1) + 1);
-            for(let y = y0; y <= y1; y++) for(let x = x0; x <= x1; x++){
-                const i = cellIndex(x, y);
-                if(Theaya.biome[i] === 'cave'){
-                    const td = CAVE_DARKNESS * CaveDepth.shade(i); if(dark < td) caves.push({ x, y, td });   // heat map: lighter near the mouth
-                    const k = CaveCover.k(i); if(k > 0.01) covered.push({ x, y, a: k * CaveCover.dark(i) });
-                }
-                else if(outK > 0) outside.push({ x, y });
-            }
+        LightReach.fresh();   // (the cells' grid, and the caves worked out)
+        // the cells under the light's image: the caves' (dark but for their lights: not a foundation, CaveCover.covers) and the rest
+        const V = LightMap.view(), biome = Theaya.biome;
+        let caves = 0, outs = 0;
+        for(let y = V.y0; y <= V.y1; y++) for(let i = y * MAP_COLS + V.x0, e = y * MAP_COLS + V.x1; i <= e; i++){
+            if(biome[i] !== 'cave') outs++;
+            else if(CaveCover.covers(i)) caves++;
         }
-        if(dark < 0.01 && !caves.length && !outside.length && !covered.length) return;
-        const sc = 0.5, w = Math.ceil(width * sc), h = Math.ceil(height * sc);
-        if(!this.gfx || this.gfx.width !== w || this.gfx.height !== h){ this.gfx = createGraphics(w, h); this.gfx.pixelDensity(1); }
-        const g = this.gfx, cam2 = World.camera, z = cam2.scale, sp = cam2.superPosition;
-        const sx = x => (x - sp.x) * z, sy = y => (y - sp.y) * z;   // world -> screen
-        g.clear(); g.noStroke(); g.fill(6, 10, 30, 255 * dark); g.rect(0, 0, w, h);
-        if(caves.length){
-            // extra darkness so each cave cell ends up its own depth's darkness (td) overall
-            for(const c of caves){
-                g.fill(6, 10, 30, 255 * (1 - (1 - c.td) / (1 - dark)));
-                g.beginShape();
-                for(const p of zone.cellPolygon(c.x, c.y)){ const k = 1.06, wc = zone.toWorld(c.x, c.y); g.vertex(sx(wc.x + (p.x - wc.x) * k) * sc, sy(wc.y + (p.y - wc.y) * k) * sc); }
-                g.endShape(CLOSE);
-            }
-        }
-        if(outside.length && outDark > dark){
-            // extra darkness so outside cells end up outDark dark overall
-            g.fill(6, 10, 30, 255 * (1 - (1 - outDark) / (1 - dark)));
-            for(const c of outside){
-                g.beginShape();
-                for(const p of zone.cellPolygon(c.x, c.y)){ const k = 1.04, wc = zone.toWorld(c.x, c.y); g.vertex(sx(wc.x + (p.x - wc.x) * k) * sc, sy(wc.y + (p.y - wc.y) * k) * sc); }
-                g.endShape(CLOSE);
-            }
-        }
-        // holding a light (torch, grease torch, lamp) widens your own light: its glow x heldLight / light (playerLightRadius)
+        const outside = outK > 0 && outs > 0 && outDark > dark;
+        CaveCover.on = caves > 0;
+        if(dark < 0.01 && !caves && !outside) return;
+        // the lights: yours (holding a torch, grease torch or lamp widens it: playerLightRadius), lit stations (forges,
+        // cooking pots... by their `light`), torches, lamps, fires, ore hearts and the heart stone, wherever their light
+        // could fall on the image. `base` = its radius (`light`)
+        const cx = LightReach.cx, cy = LightReach.cy, far = LIGHT_LOOK.reach;
+        const near = (x, y, r) => x + r > V.left && x - r < V.right && y + r > V.top && y - r < V.bottom;
         const held = heldItem(), heldDef = held instanceof BlockItem ? Blocks.get(held.block) : null;
         const holdsLight = !!(heldDef && heldDef.light && held.hasTag('light'));
-        const heldR = playerLightRadius();
-        const lights = [{ x: player.transform.position.x, y: player.transform.position.y, r: heldR, warm: holdsLight }];
-        for(const M of Object.values(MACHINES)) for(const i of M.cells()){   // lit machines (forges, cooking pots...) glow by their `light`
+        const pp = player.transform.position;
+        const lights = [{ x: pp.x, y: pp.y, base: playerLightRadius(), cell: iD, own: true, warm: holdsLight, kind: holdsLight ? heldDef.kind : 'own' }];
+        for(const M of Object.values(MACHINES)) for(const i of M.cells()){
             const b = Theaya.blocks[i];
-            if(M.light && b && b.lit){ const { x, y } = cellXY(i), p = Theaya.zone.toWorld(x, y); if(World.camera.inRenderRange(p.x, p.y, M.light)) lights.push({ x: p.x, y: p.y, r: M.light, warm: true }); }
+            if(M.light && b && b.lit && near(cx[i], cy[i], M.light * far)) lights.push({ x: cx[i], y: cy[i], base: M.light, cell: i, warm: true, kind: 'machine' });
         }
         const flick = performance.now() / 1000;
-        for(const i of Theaya.lights){   // torches + ore hearts
+        for(const i of Theaya.lights){
             const b = Theaya.blocks[i], def = b && Blocks.get(b.id);
-            if(!def || !def.light) continue;
-            const { x, y } = cellXY(i), p = Theaya.zone.toWorld(x, y);
-            if(p.x < cam.left - def.light || p.x > cam.right + def.light || p.y < cam.top - def.light || p.y > cam.bottom + def.light) continue;
+            if(!def || !def.light || !near(cx[i], cy[i], def.light * far)) continue;
             const fire = def.kind === 'torch' || def.kind === 'lamp' || def.kind === 'campfire';
-            const r = fire ? def.light * (0.96 + 0.04 * Math.sin(flick * 9 + i)) : def.light;
-            lights.push({ x: p.x, y: p.y - (fire ? 9 : 0), r, warm: fire, tint: def.kind === 'ore_heart' ? def.accent : null });
+            lights.push({ x: cx[i], y: cy[i] - (fire ? 9 : 0), base: def.light, cell: i, warm: fire, kind: fire ? def.kind : 'machine',
+                          tint: fire ? null : def.accent || null, fl: fire ? 0.96 + 0.04 * Math.sin(flick * 9 + i) : 1 });
         }
-        g.erase(42, 0);
+        // how much each shows from where you are (CaveCover.shows: yours always; in a cave the lights whose light falls in
+        // your tunnel or room, out of the caves every light outside them and the cave lights whose light comes out), and
+        // its color and strength (LightMap.look)
         for(const L of lights){
-            const lx = sx(L.x) * sc, ly = sy(L.y) * sc, lr = L.r * z;
-            if(lx < -lr || ly < -lr || lx > w + lr || ly > h + lr) continue;
-            for(let k = 0; k < 12; k++) g.circle(lx, ly, 2 * lr * sc * (1 - k / 13));
+            L.cave = L.cell >= 0 && biome[L.cell] === 'cave';
+            L.reach = L.cell >= 0 && (L.cave || CaveCover.spaceId) ? LightReach.of(L.cell, L.base) : null;
+            L.vis = CaveCover.shows(L);
+            LightMap.look(L);
         }
-        g.noErase();
-        image(g, 0, 0, width, height);
-        noStroke();
-        const glow = Math.max(dark, caves.length ? CAVE_DARKNESS * 0.7 : 0);
-        for(const L of lights){   // warm glow around fires, colored glow around ore hearts
-            if(!cam2.inRenderRange(L.x, L.y, L.r)) continue;
-            if(L.tint){ const c = color(L.tint); c.setAlpha(55 * glow); fill(c); circle(sx(L.x), sy(L.y), L.r * 1.3 * z); continue; }
-            if(!L.warm) continue;
-            fill(255, 150, 60, 40 * glow); circle(sx(L.x), sy(L.y), L.r * 1.2 * z);
-        }
-        // the cave cover over everything else (the lights and their glow included): only your own light sees through it
-        if(covered.length){
-            if(!this.gfxCover || this.gfxCover.width !== w || this.gfxCover.height !== h){ this.gfxCover = createGraphics(w, h); this.gfxCover.pixelDensity(1); }
-            const gc = this.gfxCover, ctx = gc.drawingContext, levels = new Map();
-            gc.clear(); gc.noStroke();
-            // one path per darkness (to 1/64): far fewer draws than a shape per cell, and the cells' slightly
-            // enlarged hexes (no gaps between them) don't double up where they overlap
-            for(const c of covered){ const a = Math.round(c.a * 64) / 64; if(!levels.has(a)) levels.set(a, []); levels.get(a).push(c); }
-            for(const [a, cells] of levels){
-                ctx.fillStyle = `rgba(4, 6, 14, ${a})`;
-                ctx.beginPath();
-                for(const c of cells){
-                    const wc = zone.toWorld(c.x, c.y);
-                    zone.cellPolygon(c.x, c.y).forEach((p, k) => { const X = sx(wc.x + (p.x - wc.x) * 1.06) * sc, Y = sy(wc.y + (p.y - wc.y) * 1.06) * sc; if(k) ctx.lineTo(X, Y); else ctx.moveTo(X, Y); });
-                    ctx.closePath();
-                }
-                ctx.fill();
+        // by day, the sun at the caves' mouths (CaveSun): their very edge, half a cell in (CAVE_COVER.sun)
+        if(caves && CaveSun.strength() >= CAVE_COVER.sunAt){
+            for(const j of CaveSun.list()){
+                const x = j % MAP_COLS, y = (j - x) / MAP_COLS;
+                if(x >= V.x0 && x <= V.x1 && y >= V.y0 && y <= V.y1) CaveCover.sun(j);
             }
-            const me = lights[0], lx = sx(me.x) * sc, ly = sy(me.y) * sc, lr = me.r * z;
-            gc.erase(42, 0);
-            for(let k = 0; k < 12; k++) gc.circle(lx, ly, 2 * lr * sc * (1 - k / 13));
-            gc.noErase();
-            image(gc, 0, 0, width, height);
         }
+        LightMap.draw(V, lights, dark, outDark);
     },
     /** Zombie eyes glow through the dark. */
     _eyes(){
@@ -18595,7 +19127,7 @@ const skyLayer = {
         noStroke(); fill(255, 70, 50, 220 * dark);
         for(const m of Mobs.list){
             if(m.type !== 'zombie' || (Textures.replaces('zombie') && !Textures.entry('zombie').main?.eyes)) continue;   // a texture draws its own eyes (eyes:true keeps the glow)
-            if(!cam.inRenderRange(m.px, m.py, m.def.size) || CaveCover.hidden(m.px, m.py)) continue;   // (not through the cave cover)
+            if(!cam.inRenderRange(m.px, m.py, m.def.size) || CaveCover.hidden(m.px, m.py)) continue;   // (not in the dark of a cave)
             const fx = Math.cos(m.facing), fy = Math.sin(m.facing), s = m.def.size;
             for(const side of [-1, 1]) circle((m.px - sp.x + fx * s * 0.45 - fy * s * 0.13 * side) * z, (m.py - sp.y + fy * s * 0.45 + fx * s * 0.13 * side) * z, 3 * z);
         }
@@ -21496,11 +22028,13 @@ function openSlots(mode){
     SaveSlots.confirm = null;
     SaveSlots.refresh();
 }
-const SLOT_CARD_H = 66, SLOT_ROW_H = 74;
-/** How tall a slot list is: its header, the two online slots (accounts on), this browser's save and the file button ('load'). */
+const SLOT_CARD_H = 66, SLOT_ROW_H = 74, LIVE_HEAD_H = 50;
+/** How tall a slot list is: its header, the two online slots (accounts on), this browser's save and the file button ('load'),
+ *  and in the beta's Load list the live game's saves (drawLiveCopies). */
 function slotsPanelHeight(mode){
     const rows = (SaveSlots.on ? SaveSlots.IDS.length : 0) + (mode === 'load' ? 1 : 0);
-    return 124 + rows * SLOT_ROW_H + (mode === 'load' ? 44 : 0) + 34 + 52;
+    const live = mode === 'load' && Channel.beta ? LIVE_HEAD_H + (1 + (SaveSlots.on ? SaveSlots.LIVE.length : 0)) * SLOT_ROW_H : 0;
+    return 124 + rows * SLOT_ROW_H + (mode === 'load' ? 44 : 0) + live + 34 + 52;
 }
 /**
  * A slot list, top-left at (x, y). 'save': the online slot this game saves into (Use an empty one, Save into the one in
@@ -21526,6 +22060,7 @@ function drawSlotsPanel(x, y, w, h, mode, back){
         drawBrowserCard(bx, cy, bw); cy += SLOT_ROW_H;
         button(bx, cy, bw, 34, SaveGame.busy ? T('load.reading') : T('pause.chooseFile'), SaveGame.available() && !SaveGame.busy, () => SaveGame.chooseAndLoad(), true);
         cy += 44;
+        if(Channel.beta) cy = drawLiveCopies(bx, cy, bw);   // the beta: copies of the live game's saves
     }
     const st = SaveGame.shown();   // the last save / load message
     if(st){ noStroke(); fill(st.color); textSize(11.5); textAlign(CENTER, TOP); text(st.text, x + 16, cy, w - 32, 32); }
@@ -21546,21 +22081,26 @@ function slotCard(x, y, w, title, badge, line2, line3, warn){
     if(line3){ fill(warn ? '#ffb070' : 150); textSize(10.5); text(line3, x + 12, y + 47, w - 24, 16); }   // (under it: the whole width)
     return { x: x + w - 128, y: y + 10, w: 118, h: 30 };
 }
+/** What a card says about an online slot (info: what it holds, SaveSlots.shown / liveShown): { line2, line3, warn, problem }. */
+function slotLines(info){
+    const S = SaveSlots, out = { line2: '', line3: '', warn: false, problem: null };
+    if(!TheayaOnline.signedIn) out.line2 = T('slots.signIn');
+    else if(!S.list) out.line2 = S.error ? T('slots.lookupFailed', { why: S.why(S.error) }) : T('slots.lookingUp');
+    else if(!info) out.line2 = T('slots.empty');
+    else {
+        const m = info.meta || {};
+        out.line2 = S.details(Object.assign({ gameVersion: S.versionOf(info) }, m));
+        out.problem = S.problem(info);
+        if(out.problem){ out.line3 = S.problemText(out.problem, info); out.warn = true; }
+        else out.line3 = T(info.legacy ? 'slots.legacy' : 'slots.when', { when: S.when(m.savedAt || info.updatedAt) });
+    }
+    return out;
+}
 /** One online slot: what it holds (or why it can't be loaded), and its button. */
 function drawSlotCard(x, y, w, id, mode){
     const S = SaveSlots, info = S.shown(id), signed = TheayaOnline.signedIn;
     const inUse = !!(S.current && S.current.slot === id);
-    let line2, line3 = '', warn = false, problem = null;
-    if(!signed) line2 = T('slots.signIn');
-    else if(!S.list) line2 = S.error ? T('slots.lookupFailed', { why: S.why(S.error) }) : T('slots.lookingUp');
-    else if(!info) line2 = T('slots.empty');
-    else {
-        const m = info.meta || {};
-        line2 = S.details(Object.assign({ gameVersion: S.versionOf(info) }, m));
-        problem = S.problem(info);
-        if(problem){ line3 = S.problemText(problem, info); warn = true; }
-        else line3 = T(info.legacy ? 'slots.legacy' : 'slots.when', { when: S.when(m.savedAt || info.updatedAt) });
-    }
+    const { line2, line3, warn, problem } = slotLines(info);
     const b = slotCard(x, y, w, S.name(id), inUse ? T('slots.inUse') : null, line2, line3, warn);
     const busy = !!S.busy || SaveGame.busy;
     if(signed && !S.list && S.error){ button(b.x, b.y, b.w, b.h, T('slots.retry'), !S.loading, () => S.refresh(), true); return; }
@@ -21585,6 +22125,42 @@ function drawBrowserCard(x, y, w){
     }
     const b = slotCard(x, y, w, T('slots.browser'), null, line2, line3, warn);
     button(b.x, b.y, b.w, b.h, T('slots.load'), !!m && !problem && SaveGame.available() && !SaveGame.busy && !SaveSlots.busy, () => AutoSave.resume(), true);
+}
+/**
+ * The beta's Load list ends with the live game's saves: this browser's and (accounts on) its Slot 1 / Slot 2. Load a
+ * copy starts a beta game from one (AutoSave.copyLive, SaveSlots.loadCopy); the live save is never written. Top-left at
+ * (x, y), w wide; returns where it ends.
+ */
+function drawLiveCopies(x, y, w){
+    noStroke(); fill('#c9b6ff'); textStyle(BOLD); textSize(13); textAlign(LEFT, TOP);
+    text(T('slots.liveTitle'), x + 2, y + 2);
+    textStyle(NORMAL); fill(150); textSize(10.5);
+    text(T('slots.liveHelp'), x + 2, y + 20, w - 4, 28);   // (up to 2 lines)
+    y += LIVE_HEAD_H;
+    const idle = SaveGame.available() && !SaveGame.busy && !SaveSlots.busy;
+    // this browser's live save (the one the live game's Continue loads)
+    const m = AutoSave.liveMeta();
+    let line2 = T('slots.liveNoBrowser'), line3 = '', warn = false, problem = null;
+    if(m){
+        line2 = SaveSlots.details(m);
+        problem = SaveSlots.problem(m);
+        if(problem){ line3 = SaveSlots.problemText(problem, m); warn = true; }
+        else line3 = T(m.legacy ? 'slots.legacy' : 'slots.when', { when: SaveSlots.when(m.savedAt) });
+    }
+    let b = slotCard(x, y, w, T('slots.liveBrowser'), null, line2, line3, warn);
+    button(b.x, b.y, b.w, b.h, T('slots.loadCopy'), !!m && !problem && idle, () => AutoSave.copyLive(), true);
+    y += SLOT_ROW_H;
+    if(!SaveSlots.on) return y;
+    // the account's live slots
+    const S = SaveSlots, signed = TheayaOnline.signedIn;
+    S.LIVE.forEach((id, k) => {
+        const info = S.liveShown(id), L = slotLines(info);
+        b = slotCard(x, y, w, T('slots.liveSlot', { n: k + 1 }), null, L.line2, L.line3, L.warn);
+        if(signed && !S.list && S.error) button(b.x, b.y, b.w, b.h, T('slots.retry'), !S.loading, () => S.refresh(), true);
+        else button(b.x, b.y, b.w, b.h, T('slots.loadCopy'), signed && !!info && !L.problem && idle, () => S.loadCopy(id), true);
+        y += SLOT_ROW_H;
+    });
+    return y;
 }
 /** Online Save Slots: "replace this save?" before a slot holding another save is written over (SaveSlots.choose). */
 function drawSlotConfirm(){
@@ -22041,7 +22617,7 @@ function drawQuickHint(){
     const c = areaZones.home.toCell(mouse.x, mouse.y), q = c ? quickActionFor(c.x, c.y, mouse.x, mouse.y) : null;
     if(!q) return;
     const wc = areaZones.home.toWorld(c.x, c.y);
-    if(CaveCover.hidden(wc.x, wc.y)) return;   // under the cave cover: no label (or tool cursor) gives away what's there
+    if(CaveCover.hidden(wc.x, wc.y)) return;   // in the dark of a cave: no label (or tool cursor) gives away what's there
     GameUI.quick = { q, x: c.x, y: c.y };   // the mouse cursor shows the tool for it (Cursor.forAction)
     const t = q.reason ? T('quick.labelReason', { label: q.label, reason: q.reason }) : q.label;
     textSize(11.5); const w = textWidth(t) + 14;
@@ -22086,6 +22662,7 @@ const hudLayer = {
         GameUI.regions = [];
         textFont(hudFont());
         textWrap(currentLanguage() === 'japanese' ? CHAR : WORD);   // Japanese has no spaces: wrap boxed text between characters
+        if(BetaGate.blocks()){ drawBetaGate(); MobileUI.drawRotate(); PadSnap.drawFocus(); Cursor.update(); pop(); return; }   // the beta, until the account is a tester's (BetaGate, section 8)
         if(Menu.active){
             drawMenu();
             if(Menu.view === 'main') MobileFullscreen.drawCorner();   // a phone or tablet: the Fullscreen button, bottom right
@@ -22094,6 +22671,7 @@ const hudLayer = {
             PadSnap.drawFocus(); Cursor.update(); pop(); return;
         }
         DespairFlash.draw();   // a Despair world on low health: the screen's edges pulse red, under the HUD
+        drawBetaTag();   // the beta: a small tag at the top, so screenshots and bug reports show it (Channel)
         // the stats panel, clock (+ calendar) and controls list: smaller on a mobile device, hidden there behind an open
         // backpack / station (MobileUI.side, drawSmaller). Their boxes on screen are kept for what keeps clear of them.
         const side = MobileUI.side();
@@ -22298,10 +22876,11 @@ function drawMenuPanel(x, y, w, h, newView, resume, profile){
     noStroke(); fill('#ffd75e'); textAlign(CENTER, TOP); textStyle(BOLD); textSize(30);
     text(T('menu.title'), x + w / 2, y + 22);
     textStyle(NORMAL);
+    if(Channel.beta) betaBadge(x + w - 10, y + 10, 'right');   // the beta (Channel): its tag in the corner
     if(!newView){ fill('#8fe39a'); textSize(15); textAlign(CENTER, TOP); text(T('menu.release'), x + w / 2, y + 58); }   // the update's name, below the title (New Game has its own line there)
     // the version, and where this copy runs (World.installation: 'local' from disk, 'global' on the website)
     fill(115); textSize(10); textAlign(RIGHT, BOTTOM);
-    text(T('menu.versionWhere', { version: GAME_VERSION, where: T('slots.where.' + World.installation) }), x + w - 10, y + h - 6);
+    text(T(Channel.beta ? 'menu.versionWhereBeta' : 'menu.versionWhere', { version: GAME_VERSION, where: T('slots.where.' + World.installation) }), x + w - 10, y + h - 6);
     const account = TheayaOnline.accountText();   // signed in on the home page, or a guest (nothing when accounts are off)
     if(account){ textAlign(LEFT, BOTTOM); text(account, x + 10, y + h - 6, w - 110); }
     textAlign(CENTER, TOP);
@@ -22351,6 +22930,68 @@ function drawMenuPanel(x, y, w, h, newView, resume, profile){
     const half = (bw - 10) / 2;
     button(bx, y + h - 56, half, 36, T('ui.back'), true, () => { Menu.view = 'main'; }, true);
     button(bx + half + 10, y + h - 56, half, 36, T('menu.start'), true, () => Menu.startNew(), true);
+}
+
+/* ----- The beta (Channel, BetaGate in section 8) ----- */
+/** The beta's purple tag, its top at y and its left end, middle or right end at x (align 'left' | 'center' | 'right'). Returns its width. */
+function betaBadge(x, y, align = 'left'){
+    push();
+    textStyle(BOLD); textSize(11);
+    const label = T('beta.badge'), bw = textWidth(label) + 16, bx = align === 'center' ? x - bw / 2 : align === 'right' ? x - bw : x;
+    noStroke(); fill('#7e57c2'); rect(bx, y, bw, 19, 10);
+    fill(255); textAlign(CENTER, CENTER); text(label, bx + bw / 2, y + 10);
+    pop();
+    return bw;
+}
+/** In a game of the beta: a small tag at the top of the screen with the version, so screenshots and bug reports show it. */
+function drawBetaTag(){
+    if(!Channel.beta) return;
+    push();
+    textStyle(BOLD); textSize(10);
+    const label = T('beta.tag', { version: GAME_VERSION }), tw = textWidth(label) + 14, x = Math.round(width / 2 - tw / 2);
+    noStroke(); fill(126, 87, 194, 150); rect(x, 3, tw, 16, 8);
+    fill(255, 235); textAlign(CENTER, CENTER); text(label, width / 2, 11.5);
+    pop();
+}
+/**
+ * The beta's door (BetaGate), over everything until it opens: why the beta can't be played (yet), and the ways on: sign in
+ * (the beta's home page), Try again, the live game. A check still going on shows after BetaGate.quiet ms, and offers the
+ * live game after BetaGate.slow ms.
+ */
+function drawBetaGate(){
+    const G = BetaGate, s = G.state, age = performance.now() - G.since;
+    noStroke(); fill(6, 8, 14, 225); rect(0, 0, width, height);
+    region(0, 0, width, height, { kind:'pauseScreen' });   // nothing under it reacts
+    if(s === 'checking' && age < G.quiet) return;
+    const body = s === 'denied' ? T('beta.denied', { name: TheayaOnline.displayName() }) : T('beta.' + s);
+    const live = s !== 'checking' || age > G.slow;
+    const w = 420, tw = w - 48, lead = 18;
+    const bodyH = settingsHelpLines(body, tw, 13) * lead;
+    const h = 92 + bodyH + (live ? 64 : 14) + 20;
+    MenuView.draw('beta.gate', w, h, (x, y) => {
+        panel(x, y, w, h);
+        noStroke(); fill('#ffd75e'); textAlign(CENTER, TOP); textStyle(BOLD); textSize(26);
+        text(T('menu.title'), x + w / 2, y + 20);
+        textStyle(NORMAL);
+        betaBadge(x + w / 2, y + 58, 'center');
+        push();
+        noStroke(); fill(225); textSize(13); textLeading(lead); textAlign(CENTER, TOP);
+        text(body, x + 24, y + 92, tw, bodyH + 6);
+        pop();
+        const by = y + 92 + bodyH + 16, half = (w - 60) / 2, toLive = () => G.go('release', 'world_of_theaya.html');
+        if(s === 'signedOut'){
+            colorButton(x + 24, by, half, 36, T('beta.signIn'), true, () => G.go('beta', 'index.html'), '#5b3f9e');
+            button(x + 36 + half, by, half, 36, T('beta.toLive'), true, toLive, true);
+        } else if(s === 'unchecked'){
+            colorButton(x + 24, by, half, 36, G.busy ? T('beta.checkingShort') : T('slots.retry'), !G.busy, () => G.retry(), '#5b3f9e');
+            button(x + 36 + half, by, half, 36, T('beta.toLive'), true, toLive, true);
+        } else if(s === 'denied'){
+            button(x + 24, by, half, 36, T('beta.liveHome'), true, () => G.go('release', 'index.html'), true);
+            colorButton(x + 36 + half, by, half, 36, T('beta.toLive'), true, toLive, '#3d7347');
+        } else if(live) colorButton(x + 24, by, w - 48, 36, T('beta.toLive'), true, toLive, '#3d7347');   // 'off', or a slow check
+        fill(115); textSize(10); textAlign(RIGHT, BOTTOM);
+        text(T('menu.versionWhereBeta', { version: GAME_VERSION, where: T('slots.where.' + World.installation) }), x + w - 10, y + h - 6);
+    });
 }
 
 /* ----- Tutorial ----- */
@@ -22447,19 +23088,22 @@ function tutWalkCell(){
     }
     return null;
 }
-/** The nearest block the player can reach whose definition passes `test`, or null. */
+/** Can the player see cell (x, y) now: not in a cave's dark, or lit there (CaveCover.hidden, as of the last frame)? */
+const tutSeen = (x, y) =>{ const p = Theaya.zone.toWorld(x, y); return !CaveCover.hidden(p.x, p.y); };
+/** The nearest block the player can reach whose definition passes `test`, or null. One the player can see (tutSeen: not
+ *  in a cave's dark unless it's lit) when there's one. */
 function tutNearestBlock(test){
     const pc = playerCell();
     if(!pc) return null;
-    let best = null;
+    let best = null, seen = null;
     for(let i = 0; i < Theaya.blocks.length; i++){
         const b = Theaya.blocks[i], def = b && Blocks.get(b.id);
         if(!def || !test(def)) continue;
-        const c = cellXY(i), d = hexDist(pc, c);
-        if(d > 14 || (best && d >= best.d) || !findApproach(c)) continue;
-        best = { x: c.x, y: c.y, d };
+        const c = cellXY(i), d = hexDist(pc, c), dark = !tutSeen(c.x, c.y);
+        if(d > 14 || (dark ? (seen || (best && d >= best.d)) : (seen && d >= seen.d)) || !findApproach(c)) continue;
+        if(dark) best = { x: c.x, y: c.y, d }; else seen = { x: c.x, y: c.y, d };
     }
-    return best;
+    return seen || best;
 }
 /** The nearest fern (gathered by hand from the wheel). */
 const tutFernCell = () => tutNearestBlock(def => def.kind === 'fern');
@@ -22583,17 +23227,18 @@ const tutHolding = id =>{ const h = heldItem(); return !!h && h.id === id; };
 /**
  * An empty cell out in the open, minD-maxD cells from the player: no block or creature in it, every neighbor walkable
  * and free of creatures, and the player can walk up to it. `mover` must also be able to stand in it. Nearest first;
- * the range widens (up to 10) when nothing fits.
+ * the range widens (up to 10) when nothing fits. One the player can see (tutSeen: not in a cave's dark unless it's lit),
+ * unless there's none.
  */
 function tutOpenCell(minD, maxD, mover = 'player'){
     const pc = playerCell();
     if(!pc) return null;
     const free = (x, y) => Theaya.zone.inBounds(x, y) && !blockAt(x, y) && !Mobs.occ.has(cellIndex(x, y)) && isPassable(x, y) && isPassable(x, y, mover);
-    for(let hi = maxD; hi <= Math.max(maxD, 10); hi++){
+    for(const inDark of [false, true]) for(let hi = maxD; hi <= Math.max(maxD, 10); hi++){
         const found = [];
         for(let dy = -hi; dy <= hi; dy++) for(let dx = -hi - 1; dx <= hi + 1; dx++){
             const c = { x: pc.x + dx, y: pc.y + dy }, d = hexDist(pc, c);
-            if(d < minD || d > hi || !free(c.x, c.y)) continue;
+            if(d < minD || d > hi || !free(c.x, c.y) || tutSeen(c.x, c.y) === inDark) continue;
             const ns = areaZones.home.neighbors(c.x, c.y);
             if(ns.length < 6 || !ns.every(n => (n.x === pc.x && n.y === pc.y) || free(n.x, n.y))) continue;
             found.push({ c, d });

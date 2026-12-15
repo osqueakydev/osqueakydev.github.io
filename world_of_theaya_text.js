@@ -1360,6 +1360,7 @@ const THEAYA_TEXT = {
     // where a copy of the game runs (World.installation, user_presence.installation_location): from a computer's disk, or the website
     'slots.where.local':    { english:'local', japanese:'ローカル', dutch:'lokaal' },
     'slots.where.global':   { english:'global', japanese:'グローバル', dutch:'globaal' },
+    'slots.where.beta':     { english:'beta', japanese:'ベータ', dutch:'bèta' },   // (a save made in the beta: Channel)
     'slots.day':            { english:'Day {day}', japanese:'{day}日目', dutch:'Dag {day}' },
     'slots.when':           { english:'Saved {when}', japanese:'{when}にセーブ', dutch:'Opgeslagen {when}' },
     'slots.legacy':         { english:'Your earlier auto save · saved {when}', japanese:'以前のオートセーブ・{when}にセーブ', dutch:'Je eerdere automatische opslag · opgeslagen {when}' },
@@ -1382,6 +1383,13 @@ const THEAYA_TEXT = {
     'slots.confirmReplace': { english:'Replace', japanese:'置き換える', dutch:'Vervangen' },
     'slots.changedElsewhere':{ english:"Slot {n} was changed somewhere else, so this game stopped saving into it. It's still saved in this browser; pick a slot in Game Data to save online again.", japanese:'スロット{n}がほかの場所で変更されたので、このゲームはそこへのセーブをやめた。このブラウザにはセーブされている。オンラインに再びセーブするには「ゲームデータ」でスロットを選ぼう。', dutch:'Slot {n} is ergens anders gewijzigd, dus dit spel slaat er niet meer in op. Het staat nog in deze browser; kies een slot in Speldata om weer online op te slaan.' },
     'slots.newerElsewhere': { english:"Slot {n} now holds a save from a newer version, so this game stopped saving into it. It's still saved in this browser.", japanese:'スロット{n}に新しいバージョンのセーブが入ったので、このゲームはそこへのセーブをやめた。このブラウザにはセーブされている。', dutch:'Slot {n} bevat nu een opslag van een nieuwere versie, dus dit spel slaat er niet meer in op. Het staat nog in deze browser.' },
+    // the beta's Load list: copies of the live game's saves (drawLiveCopies; the live save is never written)
+    'slots.liveTitle':      { english:'From the live game', japanese:'通常版から', dutch:'Uit het gewone spel' },
+    'slots.liveHelp':       { english:'A copy plays here as a beta game; the live save stays as it is.', japanese:'コピーはここでベータのゲームとして遊べる。通常版のセーブはそのまま。', dutch:'Een kopie speel je hier als bètaspel; de gewone opslag blijft zoals hij is.' },
+    'slots.liveBrowser':    { english:'Live game · this browser', japanese:'通常版・このブラウザ', dutch:'Gewone spel · deze browser' },
+    'slots.liveSlot':       { english:'Live game · Slot {n}', japanese:'通常版・スロット{n}', dutch:'Gewone spel · slot {n}' },
+    'slots.liveNoBrowser':  { english:'No live save in this browser.', japanese:'このブラウザには通常版のセーブがない。', dutch:'Geen opslag van het gewone spel in deze browser.' },
+    'slots.loadCopy':       { english:'Load a copy', japanese:'コピーをロード', dutch:'Kopie laden' },
     // why an online slot wasn't written or read (an onlineError code from male/onlineServices.js), as part of a sentence
     'cloud.why.network':    { english:'no connection to your account right now', japanese:'今はアカウントに接続できない', dutch:'er is nu geen verbinding met je account' },
     'cloud.why.not_signed_in':{ english:'your sign-in has expired, sign in again on the home page', japanese:'サインインの期限が切れた。ホームページでもう一度サインインしよう', dutch:'je login is verlopen, log opnieuw in op de startpagina' },
@@ -1390,6 +1398,18 @@ const THEAYA_TEXT = {
     'cloud.why.not_set_up': { english:"online saves aren't set up on the server", japanese:'サーバーでオンラインセーブが設定されていない', dutch:'online opslaan is niet ingesteld op de server' },
     'cloud.why.other':      { english:'the server said no ({code})', japanese:'サーバーに拒否された（{code}）', dutch:'de server weigerde het ({code})' },
     'cloud.sessionExpired': { english:'Your sign-in has expired: sign in again on the home page to save online.', japanese:'サインインの期限が切れた。オンラインにセーブするにはホームページでもう一度サインインしよう。', dutch:'Je login is verlopen: log opnieuw in op de startpagina om online op te slaan.' },
+    // ----- the beta (Channel, BetaGate / drawBetaGate in world_of_theaya.js): the website's /beta/ copy, for testers -----
+    'beta.badge':           { english:'BETA', japanese:'ベータ', dutch:'BÈTA' },
+    'beta.tag':             { english:'BETA · v{version}', japanese:'ベータ・v{version}', dutch:'BÈTA · v{version}' },
+    'beta.checking':        { english:'Checking your beta access...', japanese:'ベータへのアクセスを確認中…', dutch:'Je bèta-toegang wordt gecontroleerd...' },
+    'beta.checkingShort':   { english:'Checking...', japanese:'確認中…', dutch:'Controleren...' },
+    'beta.signedOut':       { english:'This is the beta, where new things are tried out before everyone gets them. It is for testers only: sign in with a tester account to play it.', japanese:'ここはベータ版。みんなに届く前の新しい要素を試す場所で、テスター専用。テスターのアカウントでサインインすると遊べる。', dutch:'Dit is de bèta, waar nieuwe dingen worden uitgeprobeerd voordat iedereen ze krijgt. Hij is alleen voor testers: log in met een testeraccount om hem te spelen.' },
+    'beta.denied':          { english:"You're signed in as {name}, which isn't a beta tester account. Ask an admin for beta access, or play the live game.", japanese:'{name}としてサインイン中だが、このアカウントはベータのテスターではない。管理者にベータへのアクセスを頼むか、通常版で遊ぼう。', dutch:'Je bent ingelogd als {name}, en dat is geen testeraccount voor de bèta. Vraag een beheerder om bèta-toegang, of speel het gewone spel.' },
+    'beta.unchecked':       { english:"Your beta access couldn't be checked (no connection to your account?). Try again, or play the live game.", japanese:'ベータへのアクセスを確認できなかった（アカウントに接続できない？）。もう一度試すか、通常版で遊ぼう。', dutch:'Je bèta-toegang kon niet worden gecontroleerd (geen verbinding met je account?). Probeer het opnieuw, of speel het gewone spel.' },
+    'beta.off':             { english:"Accounts are off in this copy of the game, so nobody's beta access can be checked.", japanese:'このゲームではアカウントが使えないので、ベータへのアクセスを確認できない。', dutch:'Accounts staan uit in deze versie van het spel, dus bèta-toegang kan niet worden gecontroleerd.' },
+    'beta.signIn':          { english:'Sign in', japanese:'サインイン', dutch:'Inloggen' },
+    'beta.toLive':          { english:'Play the live game', japanese:'通常版で遊ぶ', dutch:'Speel het gewone spel' },
+    'beta.liveHome':        { english:'Home Page', japanese:'ホームページ', dutch:'Startpagina' },
     'ui.back':              { english:'Back', japanese:'戻る', dutch:'Terug' },
 
     // ----- saved games (.malengine files, see SaveGame in world_of_theaya.js) -----
@@ -1579,6 +1599,7 @@ const THEAYA_TEXT = {
     'menu.title':           { english:'World of Theaya', japanese:'World of Theaya', dutch:'World of Theaya' },
     'menu.release':         { english:'A Growing Danger', japanese:'増していく脅威', dutch:'Een groeiend gevaar' },
     'menu.versionWhere':    { english:'Version {version} · {where}', japanese:'バージョン {version}・{where}', dutch:'Versie {version} · {where}' },
+    'menu.versionWhereBeta':{ english:'Version {version} beta · {where}', japanese:'バージョン {version} ベータ・{where}', dutch:'Versie {version} bèta · {where}' },
     'menu.begin':           { english:'How would you like to begin?', japanese:'どのように始めますか？', dutch:'Hoe wil je beginnen?' },
     'menu.tutorial':        { english:'Play the Tutorial', japanese:'チュートリアルをプレイ', dutch:'Speel de tutorial' },
     'menu.tutorialDesc':    { english:'Learn to move, the action wheel, your inventory and armor, workbenches, mining, farming and combat.', japanese:'移動・ホイール・持ち物と防具・作業台・採掘・農業・戦闘を覚えよう。', dutch:'Leer bewegen, het actiewiel, je inventaris en harnas, werkbanken, mijnen, landbouw en gevechten.' },

@@ -3091,6 +3091,24 @@ const UnitTests = (function () {
                 finally { World._installation = before; }
             });
         });
+        suite("World: release channel", () => {
+            const of = u => World.channelOf(u);
+            test("the website's root and every local copy are 'release'", () => ['https://someone.github.io/index.html', 'https://someone.github.io/world_of_theaya.html#seed=1',
+                'file:///C:/game/index.html', 'file:///C:/beta/index.html', 'http://localhost:5500/beta/index.html'].every(u => of(u) === 'release'));
+            test("a website page in /beta/ is 'beta'", () => of('https://someone.github.io/beta/index.html') === 'beta' && of('https://someone.github.io/beta/world_of_theaya.html?frame#load') === 'beta');
+            test("?channel= picks one", () => of('file:///C:/game/index.html?channel=beta') === 'beta' && of('https://someone.github.io/beta/index.html?channel=release') === 'release');
+            test("only the beta folder itself: not /betamax/ or /x/beta/", () => of('https://someone.github.io/betamax/index.html') === 'release' && of('https://someone.github.io/x/beta/index.html') === 'release');
+            test("World.channel can be set for tests, and refuses other names", () => {
+                const before = World._channel;
+                try {
+                    World.channel = 'beta'; const b = World.channel === 'beta'; World.channel = null;
+                    let refused = false; try { World.channel = 'alpha'; } catch (e) { refused = e instanceof worldError; }
+                    return b && refused && World.channel === of(location.href);
+                } finally { World._channel = before; }
+            });
+            test("channelUrl on a local copy stays in its folder (?channel=beta for the beta)", () => World.installationOf(location.href) === 'global'
+                || (World.channelUrl('beta', 'index.html') === 'index.html?channel=beta' && World.channelUrl('release', 'world_of_theaya.html') === 'world_of_theaya.html'));
+        });
         suite("MALOnline: client", () => {
             test("connect() without url / key -> 'not_configured'", () => codeOf(() => new O({ supabase: fakeLib })) === 'not_configured');
             test("a library without createClient -> 'no_library'", () =>
