@@ -201,8 +201,15 @@ insert into public.permissions (id, description) values
     ('moderation.edit_profiles', 'Change other accounts'' username, display name, avatar and bio'),
     ('moderation.reset_stats',   'Delete other accounts'' statistics'),
     ('games.manage',             'Add and edit games (admins only)'),
-    ('users.manage',             'Change roles and permissions (admins only)')
+    ('users.manage',             'Change roles and permissions (admins only)'),
+    ('beta.access',              'Play the beta version of the games (the website''s /beta/): every admin has it, testers get it from an admin')
 on conflict (id) do update set description = excluded.description;
+-- beta.access: every admin account has it by its role (the admin row further down), with nothing to grant.
+-- A tester gets it from an admin, one account at a time:
+--   insert into public.user_permissions (user_id, permission, allowed)
+--   select id, 'beta.access', true from public.profiles where username = 'their_name'
+--   on conflict (user_id, permission) do update set allowed = true;
+-- (or from code signed in as an admin: online.admin.grant(user, 'beta.access'))
 
 insert into public.role_permissions (role, permission)
 select r.role, p.permission
@@ -216,7 +223,12 @@ insert into public.role_permissions (role, permission) values
     ('moderator', 'moderation.edit_profiles'),
     ('moderator', 'moderation.reset_stats')
 on conflict do nothing;
--- Admins need no rows here: has_permission() is always true for them.
+-- The admin role. Admins need no rows here to have a permission: has_permission() is always true for them. The
+-- rows below write out what every admin account has by its role, so it shows in this table too and stays if
+-- that rule ever changes: the beta.
+insert into public.role_permissions (role, permission) values
+    ('admin', 'beta.access')
+on conflict do nothing;
 
 
 -- ---------------------------------------------------------------------

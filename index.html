@@ -31,6 +31,7 @@
         --good: #8fe39a;
         --bad: #ff8a7a;
         --field: #141622;
+        --beta: #8a63d2;
       }
       * { box-sizing: border-box; }
       html, body { margin: 0; padding: 0; }
@@ -104,7 +105,8 @@
       /* ----- game list ----- */
       .games {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(260px, 368px));
+        justify-content: center;
         gap: 24px;
         width: 100%;
         max-width: 760px;
@@ -119,9 +121,10 @@
         border-radius: 12px;
         color: inherit;
         text-decoration: none;
+        cursor: pointer;
         transition: background 0.15s, border-color 0.15s, transform 0.15s;
       }
-      .game:hover, .game:focus-visible {
+      .game:hover, .game:focus-within {
         background: var(--panel-hover);
         border-color: var(--accent);
         transform: translateY(-3px);
@@ -138,7 +141,26 @@
         background: var(--accent);
         color: #1a1a1a;
         font-weight: 600;
+        text-decoration: none;
       }
+      /* the game's versions: the release and, for accounts with beta access, the beta (versions.js) */
+      .versions { flex-direction: row; align-items: center; gap: 10px; cursor: default; }
+      .versions select { flex: 1; min-width: 0; padding: 7px 10px; font-size: 0.9rem; cursor: pointer; }
+      .game.beta, .game.beta:hover, .game.beta:focus-within { border-color: var(--beta); }
+      .game.beta .play { background: var(--beta); color: #fff; }
+      .beta-tag {
+        display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 999px; background: var(--beta);
+        color: #fff; font-size: 0.6em; font-weight: 700; letter-spacing: 0.06em; vertical-align: middle;
+      }
+      .game h2 .beta-tag { font-size: 0.5em; }
+      /* the beta's own home page, for an account without beta access */
+      .beta-only {
+        width: 100%; max-width: 420px; display: flex; flex-direction: column; gap: 14px; align-items: flex-start;
+        background: var(--panel); border: 1px solid var(--beta); border-radius: 12px; padding: 24px 26px;
+      }
+      .beta-only h2 { margin: 0; font-size: 1.2rem; }
+      .beta-only p { margin: 0; color: var(--muted); line-height: 1.45; }
+      .beta-only a { text-decoration: none; }
       .checking { color: var(--muted); }
 
       /* ----- avatars (MALAvatars presets) ----- */
@@ -332,7 +354,6 @@
           <select name="about">
             <option value="engine">The MAL Engine / this website</option>
             <option value="world_of_theaya">World of Theaya</option>
-            <option value="shooter_demo">Shooter Demo</option>
           </select></label>
         <label>Your message <small id="fb-count"></small>
           <textarea name="message" rows="7" maxlength="5000"></textarea></label>
@@ -354,7 +375,7 @@
     </dialog>
 
     <header>
-      <h1>MAL Engine</h1>
+      <h1>MAL Engine<span class="beta-tag" id="beta-tag" hidden>BETA</span></h1>
       <p id="subtitle">Choose a game to play</p>
     </header>
 
@@ -412,17 +433,23 @@
       </div>
     </section>
 
+    <!-- The beta's copy of this page (the website's /beta/ folder), for an account without beta access -->
+    <section class="beta-only" id="beta-only" hidden>
+      <h2>Beta version</h2>
+      <p id="beta-only-text"></p>
+      <a class="btn" id="beta-only-live" href="../index.html">Go to the main site</a>
+    </section>
+
+    <!-- A game's card: data-game is its id in versions.js, data-page its page. Its version list shows when the account
+         can pick more than one (the beta: 'beta.access'); the small text is the release's version, for copies without
+         versions.js (run from disk) -->
     <main class="games" id="games" hidden>
-      <a class="game" href="shooter_demo.html">
-        <h2>Shooter Demo</h2>
-        <p>Survive waves of enemies with guns and a melee swing.</p>
-        <span class="play">Play</span>
-      </a>
-      <a class="game" href="world_of_theaya.html">
-        <h2>World of Theaya <small>v1.1.71</small></h2>
+      <div class="game" data-game="world_of_theaya" data-page="world_of_theaya.html">
+        <h2>World of Theaya <small data-version>v1.1.71</small></h2>
         <p>Explore, gather, farm and craft in an open world.</p>
-        <span class="play">Play</span>
-      </a>
+        <label class="versions" hidden>Version <select aria-label="Game version"></select></label>
+        <a class="play" href="world_of_theaya.html">Play</a>
+      </div>
     </main>
 
     <footer id="footer">Open a game's pause menu to come back here.</footer>
@@ -469,7 +496,7 @@
         $('auth-tabs').hidden = !tabbed;
         $('tab-signin').setAttribute('aria-selected', String(name === 'signin'));
         $('tab-signup').setAttribute('aria-selected', String(name === 'signup'));
-        el.guest.hidden = name === 'newpassword';
+        el.guest.hidden = name === 'newpassword' || BETA;   // (the beta has no guests)
         $('resend').hidden = true; pendingEmail = null;   // the "resend confirmation" offer is per-attempt
         const first = forms[name].querySelector('input');
         if (first) first.focus();
@@ -486,19 +513,27 @@
         return (me && (me.displayName || me.username)) || (user && user.email) || 'your account';
       }
 
-      /** Shows the sign-in card or the game list, and the account bar, from the current state. */
+      /** Shows the sign-in card or the game list, and the account bar, from the current state. The beta's copy of this
+       *  page (BETA: World.channel 'beta') is only for accounts with beta access: no guests, and a notice for anyone else. */
       function render() {
         el.checking.hidden = true;
-        if (!online) {   // accounts are off (or couldn't start): straight to the games
-          el.auth.hidden = true; el.games.hidden = false; el.account.hidden = true;
-          el.subtitle.textContent = 'Choose a game to play';
+        $('beta-tag').hidden = !BETA;
+        if (!online) {   // accounts are off (or couldn't start): straight to the games (the beta can't tell who's a tester)
+          el.auth.hidden = true; el.games.hidden = BETA; el.account.hidden = true;
+          showBetaNotice(BETA ? 'off' : null);
+          el.subtitle.textContent = BETA ? 'Beta version, for testers' : 'Choose a game to play';
+          renderVersions();
           return;
         }
         const signedIn = online.signedIn && !recovering;
-        const picking = signedIn || (guestChosen() && !recovering);
+        const picking = signedIn || (guestChosen() && !recovering && !BETA);
+        const shut = BETA && picking && !betaAccess();   // signed in, but not as a tester
         el.auth.hidden = picking;
-        el.games.hidden = !picking;
-        el.subtitle.textContent = picking ? 'Choose a game to play' : 'Sign in to keep your saves and stats on your account';
+        el.games.hidden = !picking || shut;
+        showBetaNotice(shut ? (online.me && online._permsLoaded !== false ? 'denied' : 'unchecked') : null);   // (permissions that didn't load aren't a no)
+        if (BETA) el.guest.hidden = true;   // (guests can't open the beta)
+        el.subtitle.textContent = !picking ? (BETA ? 'The beta is for testers: sign in with a tester account' : 'Sign in to keep your saves and stats on your account')
+                                           : BETA ? 'Beta version, for testers' : 'Choose a game to play';
         el.account.hidden = !picking;
         const avatarImg = $('account-avatar');
         $('profile-button').hidden = !signedIn;
@@ -516,6 +551,86 @@
           if (Me.dialog.open) Me.dialog.close();
         }
         if (!picking && view === 'newpassword' && !recovering) showView('signin');
+        renderVersions();
+      }
+
+      // ---- versions: the release and, for testers, the beta ----
+      // versions.js (made by the deploy, .github/workflows/static.yml, at the site's root) lists the versions the site
+      // holds: window.MALE_VERSIONS = [{ channel: 'release' | 'beta', games: { <game id>: '<version>' } }]. A copy run
+      // from disk has none: its cards just play the version they're part of.
+      const BETA = typeof World !== 'undefined' && World.channel === 'beta';   // this page is the beta's copy (the website's /beta/)
+      const PICKED_KEY = 'male.version.';   // localStorage + a game's id: the version picked last ('release' | 'beta')
+
+      /** Can the signed-in account open the beta? (the 'beta.access' permission: admins always can) */
+      function betaAccess() { return !!(online && online.signedIn && online.can('beta.access')); }
+
+      /** The versions of `game` this account can play, the release first. */
+      function versionsOf(game) {
+        const all = Array.isArray(window.MALE_VERSIONS) ? window.MALE_VERSIONS : [];
+        return all.filter(v => v && v.games && v.games[game] && (v.channel === 'release' || (v.channel === 'beta' && betaAccess())))
+                  .sort((a, b) => (a.channel === 'beta') - (b.channel === 'beta'));
+      }
+
+      /** Each game card's version list (shown when there's more than one to pick), its version and its Play link. */
+      function renderVersions() {
+        for (const card of document.querySelectorAll('.game[data-game]')) {
+          const game = card.dataset.game, list = versionsOf(game);
+          const label = card.querySelector('.versions'), select = label.querySelector('select');
+          const small = card.querySelector('[data-version]');
+          if (small.dataset.release === undefined) small.dataset.release = small.textContent;   // (the page's own, for copies without versions.js)
+          // the one picked last, else the version this page is part of (no versions.js: always that one)
+          const own = BETA ? 'beta' : 'release';
+          let picked = null;
+          try { picked = localStorage.getItem(PICKED_KEY + game); } catch (e) {}
+          if (!list.some(v => v.channel === picked)) picked = !list.length || list.some(v => v.channel === own) ? own : 'release';
+          const options = list.map(v => v.channel + ':' + v.games[game]).join('|');
+          if (select.dataset.options !== options) {   // (only rebuilt when the list changes: a rebuild would close it while open)
+            select.dataset.options = options;
+            select.replaceChildren(...list.map(v => new Option('v' + v.games[game] + (v.channel === 'beta' ? ' · Beta (testers only)' : ' · Release'), v.channel)));
+          }
+          label.hidden = list.length < 2;
+          if (list.length) select.value = picked;
+          const v = list.find(x => x.channel === picked);
+          small.textContent = v ? 'v' + v.games[game] : small.dataset.release;
+          let tag = small.nextElementSibling;
+          if (picked === 'beta' && !(tag && tag.classList.contains('beta-tag'))) {
+            tag = document.createElement('span'); tag.className = 'beta-tag'; tag.textContent = 'BETA'; small.after(tag);
+          } else if (picked !== 'beta' && tag && tag.classList.contains('beta-tag')) tag.remove();
+          card.classList.toggle('beta', picked === 'beta');
+          card.querySelector('.play').href = typeof World !== 'undefined' ? World.channelUrl(picked, card.dataset.page) : card.dataset.page;
+        }
+      }
+
+      /** The beta's copy of this page, for an account that can't open the beta: why ('off' | 'denied' | 'unchecked'), or null to hide it. */
+      function showBetaNotice(why) {
+        $('beta-only').hidden = !why;
+        if (!why) return;
+        const words = {
+          off: 'The beta is for testers, and accounts are off on this copy, so it can\'t tell who is one.',
+          denied: 'This is the beta version of the site, where new updates are tried out before everyone gets them. It\'s for testers only, and your account doesn\'t have beta access.',
+          unchecked: 'Your beta access couldn\'t be checked. Check your internet connection and reload the page.',
+        };
+        $('beta-only-text').textContent = words[why];
+        $('beta-only-live').href = typeof World !== 'undefined' ? World.channelUrl('release', 'index.html') : '../index.html';
+      }
+
+      for (const card of document.querySelectorAll('.game[data-game]')) {
+        card.querySelector('.versions select').addEventListener('change', e => {
+          try { localStorage.setItem(PICKED_KEY + card.dataset.game, e.target.value); } catch (err) {}
+          renderVersions();
+        });
+        // the whole card plays the picked version (but its version list and the Play link do their own thing)
+        card.addEventListener('click', e => { if (!e.target.closest('a, label, select')) card.querySelector('.play').click(); });
+      }
+
+      /** Loads versions.js from the site's root (at most a minute old: the site's files are cached for 10). */
+      function loadVersions() {
+        if (typeof World === 'undefined') return;
+        const s = document.createElement('script');
+        s.src = World.siteRoot + 'versions.js?t=' + Math.floor(Date.now() / 60000);
+        s.onload = renderVersions;
+        s.onerror = () => {};   // a copy run from disk: no other versions
+        document.head.appendChild(s);
       }
 
       // ---- errors -> words ----
@@ -1053,6 +1168,7 @@
       // ---- start ----
 
       function start() {
+        loadVersions();
         const cfg = typeof MALE_ONLINE_CONFIG !== 'undefined' ? MALE_ONLINE_CONFIG : null;
         if (typeof MALOnline === 'undefined' || !cfg || !cfg.url || !cfg.key) {
           el.footer.textContent = 'Accounts are off (no project in onlineConfig.js). Open a game\'s pause menu to come back here.';
@@ -1074,6 +1190,7 @@
         online.on('signedIn', () => { online.presence.start({ game: null }); render(); });
         online.on('signedOut', () => { online.presence.stop(); render(); });
         online.on('profile', render);
+        online.on('permissions', render);   // (beta access)
         el.checking.hidden = false;
         showView('signin');
         online.ready().then(() => {

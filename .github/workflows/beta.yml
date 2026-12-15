@@ -1,0 +1,21 @@
+name: Deploy the beta
+
+# A push to the `beta` branch puts it on the site, in its /beta/ folder: it runs the site's deploy
+# (.github/workflows/static.yml) on main, which checks the beta out into /beta/. The site always deploys from main
+# (GitHub Pages' environment only takes deployments from it), so this only asks main's workflow to run.
+
+on:
+  push:
+    branches: ["beta"]
+
+permissions:
+  actions: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run the site's deploy on main
+        run: gh workflow run static.yml --ref main --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

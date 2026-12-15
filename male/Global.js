@@ -352,6 +352,50 @@ class World {
         return 'global';
     }
 
+    /**
+     * Which version of the site this page belongs to, its release channel:
+     *   'release'  the site everyone plays: the website's root, and every local copy
+     *   'beta'     new code being tried out before it's released: the `beta` branch, published in the website's /beta/
+     *              folder (.github/workflows/static.yml), for accounts with the 'beta.access' permission
+     * Both share the website's browser storage, so games keep their saves apart by it (World of Theaya). Taken from the
+     * page's address (a website page in /beta/); ?channel=beta (or release) in it picks one, to try the beta's rules on a
+     * local copy, and setting World.channel = 'release' | 'beta' overrides it; null goes back to the address.
+     */
+    static get channel() {
+        if (World._channel) return World._channel;
+        return World.channelOf(typeof location !== 'undefined' ? location.href : '');
+    }
+    static set channel(v) {
+        if (v != null && v !== 'release' && v !== 'beta') throw new worldError("World.channel is 'release' or 'beta'");
+        World._channel = v || null;
+    }
+    /** The release channel of a page address: 'beta' for a website page in /beta/ (or ?channel=beta), else 'release'. */
+    static channelOf(url) {
+        let u;
+        try { u = new URL(String(url)); } catch (e) { return 'release'; }
+        const q = /[?&]channel=(release|beta)\b/.exec(u.search || '');
+        if (q) return q[1];
+        return World.inBetaFolder(url) ? 'beta' : 'release';
+    }
+    /** Is this address a page in the website's /beta/ folder (the beta's copy of the site)? */
+    static inBetaFolder(url) {
+        let u;
+        try { u = new URL(String(url)); } catch (e) { return false; }
+        return World.installationOf(url) === 'global' && /^\/beta\//.test(u.pathname);
+    }
+    /** The way from this page to the site's root: '../' from a page in the beta's folder, else ''. */
+    static get siteRoot() {
+        return World.inBetaFolder(typeof location !== 'undefined' ? location.href : '') ? '../' : '';
+    }
+    /** The address of `page` (from the site's root, like 'world_of_theaya.html') in a channel's copy of the site, from this
+     *  page: World.channelUrl('beta', 'index.html') is 'beta/index.html' from the root, 'index.html' from the beta. A
+     *  local copy has no beta folder: there it's the page in this folder, with '?channel=beta' for the beta. */
+    static channelUrl(channel, page) {
+        if (World.installationOf(typeof location !== 'undefined' ? location.href : '') !== 'global') return page + (channel === 'beta' ? '?channel=beta' : '');
+        const url = World.siteRoot + (channel === 'beta' ? 'beta/' : '') + page;
+        return url.replace(/^\.\.\/beta\//, '');   // (a beta page to another beta page: no need to go up and back down)
+    }
+
     // ---------- The player's device and screen (static, no instance needed) ----------
 
     /**
